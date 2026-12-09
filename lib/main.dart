@@ -1,0 +1,64 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:receive_sharing_intent/receive_sharing_intent.dart';
+import 'ui/screens/usher_home_shell.dart';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const UsherApp());
+}
+
+class UsherApp extends StatefulWidget {
+  const UsherApp({super.key});
+
+  @override
+  State<UsherApp> createState() => _UsherAppState();
+}
+
+class _UsherAppState extends State<UsherApp> {
+  StreamSubscription? _intentSub;
+  String? _sharedUrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _initSharing();
+  }
+
+  Future<void> _initSharing() async {
+    try {
+      _intentSub = ReceiveSharingIntent.instance.getMediaStream().listen(
+        (files) {
+          if (files.isNotEmpty && mounted) {
+            setState(() => _sharedUrl = files.first.path);
+          }
+        },
+        onError: (_) {},
+      );
+
+      final initialFiles = await ReceiveSharingIntent.instance
+          .getInitialMedia()
+          .timeout(const Duration(seconds: 2), onTimeout: () => []);
+      if (initialFiles.isNotEmpty && mounted) {
+        setState(() => _sharedUrl = initialFiles.first.path);
+        ReceiveSharingIntent.instance.reset();
+      }
+    } catch (_) {}
+  }
+
+  @override
+  void dispose() {
+    _intentSub?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Usher',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData.dark(useMaterial3: true),
+      home: UsherHomeShell(initialSharedUrl: _sharedUrl),
+    );
+  }
+}
