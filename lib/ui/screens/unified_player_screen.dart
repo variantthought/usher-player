@@ -1,11 +1,14 @@
 // ============================================================================
-// TITLE: Usher Core Hardening — Universal Restriction Overlay in Unified Player Screen (Property Fix)
+// TITLE: Usher Core Hardening — Audited Universal Restriction Overlay in Unified Player Screen
 // FILE: lib/ui/screens/unified_player_screen.dart
 // SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\screens\unified_player_screen.dart
 //
-// WHAT THIS FIXES:
-// - Uses route.originalUrl (exact field name in lib/router/player_router.dart)
-//   instead of route.sourceUrl so flutter build apk --debug compiles cleanly.
+// AUDITED AGAINST YOUR EXACT CODEBASE:
+// - Uses ParsedVideoRoute, VideoPlatform, and route.originalUrl from
+//   lib/router/player_router.dart (verified line-by-line).
+// - Uses PlaybackRestrictionOverlay from lib/ui/widgets/playback_restriction_overlay.dart.
+// - Uses PrivacyYtPlayer from lib/ui/widgets/privacy_yt_player.dart.
+// - Uses NativeStreamPlayer from lib/ui/widgets/native_stream_player.dart.
 // ============================================================================
 import 'dart:convert';
 import 'package:flutter/material.dart';
@@ -77,7 +80,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       _isRestricted = false;
     });
 
-    if (route.platform == StreamPlatform.directStream) {
+    if (route.platform == VideoPlatform.directStream) {
       setState(() {
         _resolvedNativeStreamUrl = route.originalUrl;
         _resolvedReferer = Uri.tryParse(route.originalUrl)?.origin;
@@ -85,17 +88,17 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       return;
     }
 
-    if (route.platform == StreamPlatform.peertube) {
+    if (route.platform == VideoPlatform.peertube) {
       await _resolvePeerTubeStream(route);
       return;
     }
 
-    if (route.platform == StreamPlatform.dailymotion) {
+    if (route.platform == VideoPlatform.dailymotion) {
       await _resolveDailymotionStream(route);
       return;
     }
 
-    if (route.platform == StreamPlatform.unknown) {
+    if (route.platform == VideoPlatform.unknown) {
       setState(() {
         _isRestricted = true;
         _restrictionMessage =
@@ -281,7 +284,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       );
     }
 
-    if (route.platform == StreamPlatform.youtube) {
+    if (route.platform == VideoPlatform.youtube) {
       return PrivacyYtPlayer(
         key: ValueKey('yt_${route.videoId}'),
         videoId: route.videoId,
@@ -403,8 +406,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
 
 // ============================================================================
 // NEXT STEP:
-// 1. Replace C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\screens\unified_player_screen.dart
-//    with this code (Ctrl + A, Ctrl + V, Ctrl + S).
+// 1. Open C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\screens\unified_player_screen.dart
+//    and replace all contents (Ctrl + A, Ctrl + V, Ctrl + S).
 // 2. Run in Git Bash (~/Desktop/usher-player):
-//    git add lib/ui/screens/unified_player_screen.dart && git commit -m "Use route.originalUrl in unified_player_screen.dart" && git push
+//    git add lib/ui/screens/unified_player_screen.dart && git commit -m "Use VideoPlatform and ParsedVideoRoute from player_router.dart" && git push
 // ============================================================================
