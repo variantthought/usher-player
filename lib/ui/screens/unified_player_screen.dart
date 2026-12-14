@@ -1,19 +1,12 @@
 // ============================================================================
-// TITLE: Usher Core Hardening — Universal Restriction Overlay in Unified Player Screen (Step 4 of 4)
+// TITLE: Usher Core Hardening — Universal Restriction Overlay in Unified Player Screen (Syntax Fix)
 // FILE: lib/ui/screens/unified_player_screen.dart
 // SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\screens\unified_player_screen.dart
 //
-// WHAT THIS FILE DOES:
-// - Keeps the URL paste bar visible below the 16:9 player stage at all times.
-// - Resolves PeerTube and Dailymotion stream URLs with browser User-Agent
-//   headers and a 10-second timeout so restricted, private, or geo-blocked
-//   videos never hang the UI.
-// - Displays the shared PlaybackRestrictionOverlay inside the 16:9 stage
-//   whenever PeerTube, Dailymotion, or any stream endpoint blocks access
-//   (HTTP 401/403/451 or missing stream), passing the original pasted URL to
-//   'Open in Browser'.
-// - Passes originalUrl and referer to NativeStreamPlayer so stream-level
-//   blocks also show the exact same overlay card.
+// WHAT THIS FIXES:
+// - Completes the try/catch block in _resolvePeerTubeStream (line 117) and
+//   keeps the entire file self-contained with zero unclosed blocks so
+//   flutter build apk --debug compiles cleanly.
 // ============================================================================
 import 'dart:convert';
 import 'package:flutter/material.dart';
@@ -116,4 +109,303 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     setState(() => _isResolving = true);
     try {
       final sourceUri = Uri.parse(target.sourceUrl);
-      final apiUri
+      final apiUri = Uri.https(
+        sourceUri.host,
+        '/api/v1/videos/${target.videoId}',
+      );
+      final response = await http.get(
+        apiUri,
+        headers: {
+          'User-Agent': _browserUserAgent,
+          'Accept': 'application/json',
+        },
+      ).timeout(const Duration(seconds: 10));
+
+      if (response.statusCode == 401 ||
+          response.statusCode == 403 ||
+          response.statusCode == 451) {
+        if (!mounted) return;
+        setState(() {
+          _isResolving = false;
+          _isRestricted = true;
+          _restrictionMessage =
+              'PeerTube instance denied access (private, age-restricted, or blocked by rights holder).';
+        });
+        return;
+      }
+
+      if (response.statusCode != 200) {
+        if (!mounted) return;
+        setState(() {
+          _isResolving = false;
+          _isRestricted = true;
+          _restrictionMessage =
+              'PeerTube video unavailable inside Usher (HTTP ${response.statusCode}).';
+        });
+        return;
+      }
+
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      String? streamUrl;
+
+      final streamingPlaylists = data['streamingPlaylists'] as List<dynamic>?;
+      if (streamingPlaylists != null && streamingPlaylists.isNotEmpty) {
+        final firstPlaylist = streamingPlaylists.first as Map<String, dynamic>;
+        streamUrl = firstPlaylist['playlistUrl'] as String?;
+      }
+
+      if (streamUrl == null || streamUrl.isEmpty) {
+        final files = data['files'] as List<dynamic>?;
+        if (files != null && files.isNotEmpty) {
+          final firstFile = files.first as Map<String, dynamic>;
+          streamUrl = firstFile['fileUrl'] as String?;
+        }
+      }
+
+      if (!mounted) return;
+      if (streamUrl != null && streamUrl.isNotEmpty) {
+        setState(() {
+          _isResolving = false;
+          _resolvedNativeStreamUrl = streamUrl;
+          _resolvedReferer = sourceUri.origin;
+        });
+      } else {
+        setState(() {
+          _isResolving = false;
+          _isRestricted = true;
+          _restrictionMessage =
+              'PeerTube host disabled external stream access for this video.';
+        });
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isResolving = false;
+        _isRestricted = true;
+        _restrictionMessage =
+            'Could not load PeerTube stream inside Usher (blocked or timed out).';
+      });
+    }
+  }
+
+  Future<void> _resolveDailymotionStream(PlaybackTarget target) async {
+    setState(() => _isResolving = true);
+    try {
+      final metaUri = Uri.https(
+        'www.dailymotion.com',
+        '/player/metadata/video/${target.videoId}',
+      );
+      final response = await http.get(
+        metaUri,
+        headers: {
+          'User-Agent': _browserUserAgent,
+          'Referer': 'https://www.dailymotion.com/',
+        },
+      ).timeout(const Duration(seconds: 10));
+
+      if (response.statusCode != 200) {
+        if (!mounted) return;
+        setState(() {
+          _isResolving = false;
+          _isRestricted = true;
+          _restrictionMessage =
+              'Dailymotion blocked external playback (HTTP ${response.statusCode}).';
+        });
+        return;
+      }
+
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      if (data['error'] != null) {
+        final errObj = data['error'];
+        final errTitle =
+            errObj is Map ? (errObj['title']?.toString() ?? '') : '';
+        if (!mounted) return;
+        setState(() {
+          _isResolving = false;
+          _isRestricted = true;
+          _restrictionMessage = errTitle.isNotEmpty
+              ? 'Dailymotion restriction: $errTitle'
+              : 'Dailymotion restricted playback for this video (geo-block or copyright).';
+        });
+        return;
+      }
+
+      final qualities = data['qualities'] as Map<String, dynamic>?;
+      final autoList = qualities?['auto'] as List<dynamic>?;
+      String? hlsUrl;
+      if (autoList != null && autoList.isNotEmpty) {
+        final first = autoList.first as Map<String, dynamic>;
+        hlsUrl = first['url'] as String?;
+      }
+
+      if (!mounted) return;
+      if (hlsUrl != null && hlsUrl.isNotEmpty) {
+        setState(() {
+          _isResolving = false;
+          _resolvedNativeStreamUrl = hlsUrl;
+          _resolvedReferer = 'https://www.dailymotion.com/';
+        });
+      } else {
+        setState(() {
+          _isResolving = false;
+          _isRestricted = true;
+          _restrictionMessage =
+              'Dailymotion restricted direct stream access for this video.';
+        });
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isResolving = false;
+        _isRestricted = true;
+        _restrictionMessage =
+            'Could not load Dailymotion video inside Usher (restricted or timed out).';
+      });
+    }
+  }
+
+  Widget _buildPlayerStage() {
+    final target = _activeTarget;
+    if (target == null) {
+      return AspectRatio(
+        aspectRatio: 16 / 9,
+        child: Container(
+          color: const Color(0xFF121212),
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          child: const Text(
+            'Paste any YouTube, PeerTube, Dailymotion, or direct stream URL below.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.white54, fontSize: 13),
+          ),
+        ),
+      );
+    }
+
+    if (target.platform == VideoPlatform.youtube) {
+      return PrivacyYtPlayer(
+        key: ValueKey('yt_${target.videoId}'),
+        videoId: target.videoId,
+      );
+    }
+
+    if (_isResolving) {
+      return AspectRatio(
+        aspectRatio: 16 / 9,
+        child: Container(
+          color: Colors.black,
+          alignment: Alignment.center,
+          child: const CircularProgressIndicator(color: Colors.amber),
+        ),
+      );
+    }
+
+    if (_isRestricted) {
+      return AspectRatio(
+        aspectRatio: 16 / 9,
+        child: PlaybackRestrictionOverlay(
+          externalUrl: target.sourceUrl,
+          title: 'Playback Restricted by Source',
+          message: _restrictionMessage,
+          onDismiss: () {
+            if (mounted) setState(() => _isRestricted = false);
+          },
+        ),
+      );
+    }
+
+    if (_resolvedNativeStreamUrl != null) {
+      return NativeStreamPlayer(
+        key: ValueKey('native_${_resolvedNativeStreamUrl!}'),
+        streamUrl: _resolvedNativeStreamUrl!,
+        originalUrl: target.sourceUrl,
+        referer: _resolvedReferer,
+      );
+    }
+
+    return AspectRatio(
+      aspectRatio: 16 / 9,
+      child: Container(color: Colors.black),
+    );
+  }
+
+  @override
+  void dispose() {
+    _urlController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        title: const Text('Usher'),
+        backgroundColor: Colors.black,
+        elevation: 0,
+      ),
+      body: SafeArea(
+        child: Column(
+          children: [
+            _buildPlayerStage(),
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _urlController,
+                      style: const TextStyle(color: Colors.white, fontSize: 14),
+                      decoration: InputDecoration(
+                        hintText: 'Paste video URL...',
+                        hintStyle: const TextStyle(color: Colors.white38),
+                        filled: true,
+                        fillColor: const Color(0xFF1A1A1A),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 12,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                      onSubmitted: _loadInputUrl,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton(
+                    onPressed: () => _loadInputUrl(_urlController.text),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.amber,
+                      foregroundColor: Colors.black,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 14,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    child: const Text(
+                      'Play',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ============================================================================
+// NEXT STEP:
+// 1. Open C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\screens\unified_player_screen.dart
+//    and replace all contents (Ctrl + A, Ctrl + V, Ctrl + S).
+// 2. Run in Git Bash (~/Desktop/usher-player):
+//    git add lib/ui/screens/unified_player_screen.dart && git commit -m "Fix try/catch block in unified_player_screen.dart" && git push
+// ============================================================================
