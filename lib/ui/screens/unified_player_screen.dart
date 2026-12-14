@@ -1,11 +1,11 @@
 // ============================================================================
-// TITLE: Usher Core Hardening — Universal Restriction Overlay in Unified Player Screen (Syntax Fix)
+// TITLE: Usher Core Hardening — Universal Restriction Overlay in Unified Player Screen (Type Fix)
 // FILE: lib/ui/screens/unified_player_screen.dart
 // SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\screens\unified_player_screen.dart
 //
 // WHAT THIS FIXES:
-// - Completes the try/catch block in _resolvePeerTubeStream (line 117) and
-//   keeps the entire file self-contained with zero unclosed blocks so
+// - Uses the exact class and enum names defined in lib/router/player_router.dart
+//   (ParsedVideoRoute and StreamPlatform) instead of mismatched type names so
 //   flutter build apk --debug compiles cleanly.
 // ============================================================================
 import 'dart:convert';
@@ -34,7 +34,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       '(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
 
   late final TextEditingController _urlController;
-  PlaybackTarget? _activeTarget;
+  ParsedVideoRoute? _activeRoute;
   String? _resolvedNativeStreamUrl;
   String? _resolvedReferer;
   bool _isResolving = false;
@@ -68,35 +68,35 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     if (cleanedInput.isEmpty) return;
 
     FocusScope.of(context).unfocus();
-    final target = PlayerRouter.parseUrl(cleanedInput);
+    final route = PlayerRouter.parseUrl(cleanedInput);
 
     setState(() {
-      _activeTarget = target;
+      _activeRoute = route;
       _resolvedNativeStreamUrl = null;
       _resolvedReferer = null;
       _isResolving = false;
       _isRestricted = false;
     });
 
-    if (target.platform == VideoPlatform.directStream) {
+    if (route.platform == StreamPlatform.directStream) {
       setState(() {
-        _resolvedNativeStreamUrl = target.sourceUrl;
-        _resolvedReferer = Uri.tryParse(target.sourceUrl)?.origin;
+        _resolvedNativeStreamUrl = route.sourceUrl;
+        _resolvedReferer = Uri.tryParse(route.sourceUrl)?.origin;
       });
       return;
     }
 
-    if (target.platform == VideoPlatform.peertube) {
-      await _resolvePeerTubeStream(target);
+    if (route.platform == StreamPlatform.peertube) {
+      await _resolvePeerTubeStream(route);
       return;
     }
 
-    if (target.platform == VideoPlatform.dailymotion) {
-      await _resolveDailymotionStream(target);
+    if (route.platform == StreamPlatform.dailymotion) {
+      await _resolveDailymotionStream(route);
       return;
     }
 
-    if (target.platform == VideoPlatform.unknown) {
+    if (route.platform == StreamPlatform.unknown) {
       setState(() {
         _isRestricted = true;
         _restrictionMessage =
@@ -105,13 +105,13 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     }
   }
 
-  Future<void> _resolvePeerTubeStream(PlaybackTarget target) async {
+  Future<void> _resolvePeerTubeStream(ParsedVideoRoute route) async {
     setState(() => _isResolving = true);
     try {
-      final sourceUri = Uri.parse(target.sourceUrl);
+      final sourceUri = Uri.parse(route.sourceUrl);
       final apiUri = Uri.https(
         sourceUri.host,
-        '/api/v1/videos/${target.videoId}',
+        '/api/v1/videos/${route.videoId}',
       );
       final response = await http.get(
         apiUri,
@@ -188,12 +188,12 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     }
   }
 
-  Future<void> _resolveDailymotionStream(PlaybackTarget target) async {
+  Future<void> _resolveDailymotionStream(ParsedVideoRoute route) async {
     setState(() => _isResolving = true);
     try {
       final metaUri = Uri.https(
         'www.dailymotion.com',
-        '/player/metadata/video/${target.videoId}',
+        '/player/metadata/video/${route.videoId}',
       );
       final response = await http.get(
         metaUri,
@@ -265,8 +265,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
   }
 
   Widget _buildPlayerStage() {
-    final target = _activeTarget;
-    if (target == null) {
+    final route = _activeRoute;
+    if (route == null) {
       return AspectRatio(
         aspectRatio: 16 / 9,
         child: Container(
@@ -282,10 +282,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       );
     }
 
-    if (target.platform == VideoPlatform.youtube) {
+    if (route.platform == StreamPlatform.youtube) {
       return PrivacyYtPlayer(
-        key: ValueKey('yt_${target.videoId}'),
-        videoId: target.videoId,
+        key: ValueKey('yt_${route.videoId}'),
+        videoId: route.videoId,
       );
     }
 
@@ -304,7 +304,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       return AspectRatio(
         aspectRatio: 16 / 9,
         child: PlaybackRestrictionOverlay(
-          externalUrl: target.sourceUrl,
+          externalUrl: route.sourceUrl,
           title: 'Playback Restricted by Source',
           message: _restrictionMessage,
           onDismiss: () {
@@ -318,7 +318,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       return NativeStreamPlayer(
         key: ValueKey('native_${_resolvedNativeStreamUrl!}'),
         streamUrl: _resolvedNativeStreamUrl!,
-        originalUrl: target.sourceUrl,
+        originalUrl: route.sourceUrl,
         referer: _resolvedReferer,
       );
     }
@@ -404,8 +404,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
 
 // ============================================================================
 // NEXT STEP:
-// 1. Open C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\screens\unified_player_screen.dart
-//    and replace all contents (Ctrl + A, Ctrl + V, Ctrl + S).
+// 1. Replace C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\screens\unified_player_screen.dart
+//    with this code (Ctrl + A, Ctrl + V, Ctrl + S).
 // 2. Run in Git Bash (~/Desktop/usher-player):
-//    git add lib/ui/screens/unified_player_screen.dart && git commit -m "Fix try/catch block in unified_player_screen.dart" && git push
+//    git add lib/ui/screens/unified_player_screen.dart && git commit -m "Match ParsedVideoRoute and StreamPlatform types" && git push
 // ============================================================================
