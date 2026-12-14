@@ -1,7 +1,18 @@
 // ============================================================================
-// TITLE: Usher Core Hardening — Restore 16:9 Stage + Reliable Restriction Overlay
+// TITLE: Usher Core Hardening — Active IFrame Restriction Overlay + 16:9 Stage
 // FILE: lib/ui/widgets/privacy_yt_player.dart
 // SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\widgets\privacy_yt_player.dart
+//
+// WHAT THIS FILE DOES:
+// 1. Wraps the WebView in AspectRatio(16 / 9) so the URL bar and Play button
+//    never get pushed off-screen.
+// 2. Wipes WebView cookies, cache, and localStorage BEFORE every video load
+//    (initState + didUpdateWidget) and on dispose() so one failed/restricted
+//    link never poisons subsequent links.
+// 3. Runs an active 400ms YouTube IFrame API 'listening' handshake so YouTube
+//    sends onError (100, 101, 150, 152, 153) when a copyright holder or creator
+//    blocks third-party playback, replacing the error with Usher's overlay card
+//    and one-tap 'Open in Browser' fallback.
 // ============================================================================
 import 'dart:async';
 import 'package:flutter/material.dart';
@@ -28,7 +39,6 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   final WebViewCookieManager _cookieManager = WebViewCookieManager();
   bool _isLoading = true;
   bool _isRestricted = false;
-  Timer? _restrictionCheckTimer;
 
   @override
   void initState() {
@@ -59,7 +69,6 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
           },
           onPageFinished: (_) {
             if (mounted) setState(() => _isLoading = false);
-            _schedulePlaybackVerification();
           },
           onWebResourceError: (WebResourceError error) {
             if (error.isForMainFrame == true && mounted) {
@@ -96,23 +105,6 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     }
   }
 
-  void _schedulePlaybackVerification() {
-    _restrictionCheckTimer?.cancel();
-    _restrictionCheckTimer = Timer(const Duration(seconds: 4), () async {
-      if (!mounted || _isRestricted) return;
-      try {
-        await _controller.runJavaScript('''
-          (function() {
-            var frame = document.getElementById('ytFrame');
-            if (!frame) {
-              UsherEmbedChannel.postMessage('restricted');
-            }
-          })();
-        ''');
-      } catch (_) {}
-    });
-  }
-
   Future<void> _wipeStorage() async {
     try {
       await _cookieManager.clearCookies();
@@ -122,7 +114,6 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   }
 
   Future<void> _wipeAndLoad(String rawVideoId) async {
-    _restrictionCheckTimer?.cancel();
     if (mounted) {
       setState(() {
         _isLoading = true;
@@ -148,28 +139,45 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
 <body>
   <iframe
     id="ytFrame"
-    src="https://www.youtube-nocookie.com/embed/$cleanId?autoplay=1&rel=0&modestbranding=1&playsinline=1&enablejsapi=1"
+    src="https://www.youtube-nocookie.com/embed/$cleanId?autoplay=1&rel=0&modestbranding=1&playsinline=1&enablejsapi=1&origin=https%3A%2F%2Fusherplayer.app"
     referrerpolicy="strict-origin-when-cross-origin"
     allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
     allowfullscreen>
   </iframe>
   <script>
+    var handshakeTimer = null;
+    var connected = false;
+
+    function pingIframe() {
+      if (connected) return;
+      var frame = document.getElementById('ytFrame');
+      if (frame && frame.contentWindow) {
+        frame.contentWindow.postMessage(
+          JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }),
+          '*'
+        );
+      }
+    }
+
     window.addEventListener('message', function(event) {
       try {
         var data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
-        if (data && data.event === 'onError') {
-          if (data.info === 100 || data.info === 101 || data.info === 150) {
+        if (!data) return;
+        if (data.event === 'onReady' || data.event === 'infoDelivery' || data.event === 'initialDelivery') {
+          connected = true;
+          if (handshakeTimer) clearInterval(handshakeTimer);
+        }
+        if (data.event === 'onError') {
+          var code = Number(data.info);
+          if (code === 100 || code === 101 || code === 150 || code === 152 || code === 153) {
             UsherEmbedChannel.postMessage('restricted');
           }
         }
       } catch (e) {}
     });
-    window.addEventListener('load', function() {
-      var frame = document.getElementById('ytFrame');
-      if (frame && frame.contentWindow) {
-        frame.contentWindow.postMessage(JSON.stringify({ event: 'listening' }), '*');
-      }
-    });
+
+    handshakeTimer = setInterval(pingIframe, 400);
+    setTimeout(function() { if (handshakeTimer) clearInterval(handshakeTimer); }, 15000);
   </script>
 </body>
 </html>
@@ -202,7 +210,6 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
 
   @override
   void dispose() {
-    _restrictionCheckTimer?.cancel();
     _wipeStorage();
     super.dispose();
   }
@@ -294,3 +301,8 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     );
   }
 }
+
+// ============================================================================
+// TERMINAL PUSH COMMAND (RUN ONCE AFTER SAVING THIS FILE):
+// git add lib/ui/widgets/privacy_yt_player.dart && git commit -m "Add active YouTube iframe restriction handshake" && git push
+// ============================================================================
