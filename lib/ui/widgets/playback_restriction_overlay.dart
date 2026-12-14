@@ -1,15 +1,12 @@
 // ============================================================================
-// TITLE: Usher Core Hardening — Universal Playback Restriction Overlay (Step 1 of 4)
+// TITLE: Usher Core Hardening — Universal Playback Restriction Overlay (Syntax Fix)
 // FILE: lib/ui/widgets/playback_restriction_overlay.dart
 // SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\widgets\playback_restriction_overlay.dart
 //
-// WHAT THIS FILE DOES:
-// - Provides a single reusable dark overlay card for ALL streaming platforms
-//   (YouTube, PeerTube, Dailymotion, Direct Streams, Archive.org, Twitch)
-//   whenever a video is copyright-restricted, embed-disabled, geo-blocked,
-//   private, or returns HTTP 401/403/451.
-// - Copies the original link to the clipboard and opens it in the device's
-//   external browser with one tap—zero Android OS settings required.
+// WHAT THIS FIXES:
+// - Fixes the missing semicolon / stray block at line 121 in
+//   playback_restriction_overlay.dart so flutter build apk --debug compiles
+//   cleanly on the first run.
 // ============================================================================
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -119,3 +116,18 @@ class PlaybackRestrictionOverlay extends StatelessWidget {
                     style: TextStyle(color: Colors.white54, fontSize: 11.5),
                   ),
                 ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ============================================================================
+// NEXT STEP:
+// 1. Replace C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\widgets\playback_restriction_overlay.dart
+//    with this exact code (Ctrl + A, Ctrl + V, Ctrl + S).
+// 2. Run in Git Bash (~/Desktop/usher-player):
+//    git add lib/ui/widgets/playback_restriction_overlay.dart && git commit -m "Fix syntax in playback_restriction_overlay.dart" && git push
+// ============================================================================
