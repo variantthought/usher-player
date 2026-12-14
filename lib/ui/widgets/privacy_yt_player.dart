@@ -1,17 +1,14 @@
 // ============================================================================
-// TITLE: Usher Core Hardening — Locked 16:9 Privacy YouTube Player + Instant Restriction Detection (Step 1 of 2)
+// TITLE: Usher Core Hardening — Privacy YouTube Player with 5-Second Playback Watchdog
 // FILE: lib/ui/widgets/privacy_yt_player.dart
 // SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\widgets\privacy_yt_player.dart
 //
-// WHAT THIS FIXES:
-// - Wraps the entire widget in a permanent AspectRatio(16 / 9) SizedBox so the
-//   top player stage NEVER collapses to 0 height or pushes the URL bar into
-//   the middle of the screen.
-// - Pre-checks YouTube's oEmbed endpoint (youtube.com/oembed) with a 6s
-//   timeout so embed-disabled, copyright-blocked, private, or invalid IDs
-//   immediately display PlaybackRestrictionOverlay instead of a black box.
-// - Also listens to YouTube IFrame API errors (100, 101, 150, 152, 153) and
-//   WebView load errors to trigger the exact same warning card.
+// INSTRUCTIONS:
+// 1. Open C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\widgets\privacy_yt_player.dart in Notepad.
+// 2. Press Ctrl + A (Select All), press Delete (so the window is blank),
+//    press Ctrl + V to paste this block, and press Ctrl + S to save.
+// 3. Run in Git Bash (~/Desktop/usher-player):
+//    git add lib/ui/widgets/privacy_yt_player.dart && git commit -m "Enforce 5s watchdog overlay in privacy_yt_player.dart" && git push
 // ============================================================================
 import 'dart:async';
 import 'dart:convert';
@@ -40,9 +37,11 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
 
   late final WebViewController _controller;
   final WebViewCookieManager _cookieManager = WebViewCookieManager();
+  Timer? _playbackWatchdog;
 
   bool _isChecking = true;
   bool _isRestricted = false;
+  bool _hasStartedPlaying = false;
   String _restrictionTitle = 'Playback Restricted by Source';
   String _restrictionMessage =
       'This YouTube video cannot play inside Usher because the creator, copyright holder, or region restricted third-party playback.';
@@ -64,6 +63,7 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
         NavigationDelegate(
           onWebResourceError: (WebResourceError error) {
             if (error.isForMainFrame == true && mounted && !_isRestricted) {
+              _playbackWatchdog?.cancel();
               setState(() {
                 _isChecking = false;
                 _isRestricted = true;
@@ -101,11 +101,40 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     }
   }
 
+  void _startPlaybackWatchdog() {
+    _playbackWatchdog?.cancel();
+    _playbackWatchdog = Timer(const Duration(seconds: 5), () {
+      if (!mounted || _hasStartedPlaying || _isRestricted) return;
+      setState(() {
+        _isChecking = false;
+        _isRestricted = true;
+        _restrictionTitle = 'Playback Restricted by Source';
+        _restrictionMessage =
+            'This video could not start inside Usher (third-party embed disabled, age-restricted, or region-locked). Tap Open in Browser to watch externally.';
+      });
+    });
+  }
+
   void _handleBridgeMessage(String raw) {
     if (!mounted) return;
     try {
       final data = jsonDecode(raw) as Map<String, dynamic>;
-      if (data['event'] == 'error') {
+      final event = data['event']?.toString() ?? '';
+
+      if (event == 'state') {
+        final stateCode = int.tryParse(data['state']?.toString() ?? '');
+        if (stateCode == 1 || stateCode == 3) {
+          _hasStartedPlaying = true;
+          _playbackWatchdog?.cancel();
+          if (_isRestricted) {
+            setState(() => _isRestricted = false);
+          }
+        }
+        return;
+      }
+
+      if (event == 'error') {
+        _playbackWatchdog?.cancel();
         final code = data['code']?.toString() ?? '';
         setState(() {
           _isChecking = false;
@@ -122,11 +151,13 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   }
 
   Future<void> _verifyAndLoad(String rawVideoId) async {
+    _playbackWatchdog?.cancel();
     final cleanId = rawVideoId.trim();
     if (mounted) {
       setState(() {
         _isChecking = true;
         _isRestricted = false;
+        _hasStartedPlaying = false;
       });
     }
 
@@ -147,8 +178,6 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
       return;
     }
 
-    // Check YouTube oEmbed endpoint first: returns 401/403 when embedding is
-    // disabled or copyright-blocked, and 404 when private/deleted/unavailable.
     try {
       final watchUrl = 'https://www.youtube.com/watch?v=$cleanId';
       final oembedUri = Uri.https(
@@ -159,7 +188,7 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
       final res = await http.get(
         oembedUri,
         headers: {'User-Agent': _chromeMobileUserAgent},
-      ).timeout(const Duration(seconds: 6));
+      ).timeout(const Duration(seconds: 5));
 
       if (!mounted) return;
 
@@ -184,12 +213,12 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
         });
         return;
       }
-    } catch (_) {
-      // If oEmbed times out on a slow network, still attempt WebView load below
-    }
+    } catch (_) {}
 
     if (!mounted) return;
     setState(() => _isChecking = false);
+
+    _startPlaybackWatchdog();
 
     await _controller.loadHtmlString(
       _buildEmbedHtml(cleanId),
@@ -233,17 +262,28 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
       }
       frame.addEventListener('load', function() {
         sendHandshake();
-        setTimeout(sendHandshake, 500);
-        setTimeout(sendHandshake, 1500);
+        setTimeout(sendHandshake, 400);
+        setTimeout(sendHandshake, 1200);
       });
       window.addEventListener('message', function(event) {
         if (!event.data) return;
         try {
           var payload = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
-          if (payload && payload.event === 'onError' && window.UsherYtBridge) {
+          if (!payload || !window.UsherYtBridge) return;
+          if (payload.event === 'onError') {
             window.UsherYtBridge.postMessage(JSON.stringify({
               event: 'error',
               code: payload.info
+            }));
+          } else if (payload.event === 'onStateChange') {
+            window.UsherYtBridge.postMessage(JSON.stringify({
+              event: 'state',
+              state: payload.info
+            }));
+          } else if (payload.event === 'infoDelivery' && payload.info && typeof payload.info.playerState !== 'undefined') {
+            window.UsherYtBridge.postMessage(JSON.stringify({
+              event: 'state',
+              state: payload.info.playerState
             }));
           }
         } catch (err) {}
@@ -257,6 +297,7 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
 
   @override
   void dispose() {
+    _playbackWatchdog?.cancel();
     _cookieManager.clearCookies();
     _controller.clearCache();
     _controller.clearLocalStorage();
@@ -298,10 +339,3 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     );
   }
 }
-
-// ============================================================================
-// NEXT STEP:
-// Save C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\widgets\privacy_yt_player.dart (Ctrl + S)
-// and reply "done" for Step 2 of 2 (lib/ui/screens/unified_player_screen.dart
-// layout & URL bar alignment fix).
-// ============================================================================
