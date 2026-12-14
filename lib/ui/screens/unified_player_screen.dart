@@ -1,12 +1,11 @@
 // ============================================================================
-// TITLE: Usher Core Hardening — Universal Restriction Overlay in Unified Player Screen (Type Fix)
+// TITLE: Usher Core Hardening — Universal Restriction Overlay in Unified Player Screen (Property Fix)
 // FILE: lib/ui/screens/unified_player_screen.dart
 // SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\screens\unified_player_screen.dart
 //
 // WHAT THIS FIXES:
-// - Uses the exact class and enum names defined in lib/router/player_router.dart
-//   (ParsedVideoRoute and StreamPlatform) instead of mismatched type names so
-//   flutter build apk --debug compiles cleanly.
+// - Uses route.originalUrl (exact field name in lib/router/player_router.dart)
+//   instead of route.sourceUrl so flutter build apk --debug compiles cleanly.
 // ============================================================================
 import 'dart:convert';
 import 'package:flutter/material.dart';
@@ -80,8 +79,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
 
     if (route.platform == StreamPlatform.directStream) {
       setState(() {
-        _resolvedNativeStreamUrl = route.sourceUrl;
-        _resolvedReferer = Uri.tryParse(route.sourceUrl)?.origin;
+        _resolvedNativeStreamUrl = route.originalUrl;
+        _resolvedReferer = Uri.tryParse(route.originalUrl)?.origin;
       });
       return;
     }
@@ -108,7 +107,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
   Future<void> _resolvePeerTubeStream(ParsedVideoRoute route) async {
     setState(() => _isResolving = true);
     try {
-      final sourceUri = Uri.parse(route.sourceUrl);
+      final sourceUri = Uri.parse(route.originalUrl);
       final apiUri = Uri.https(
         sourceUri.host,
         '/api/v1/videos/${route.videoId}',
@@ -304,7 +303,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       return AspectRatio(
         aspectRatio: 16 / 9,
         child: PlaybackRestrictionOverlay(
-          externalUrl: route.sourceUrl,
+          externalUrl: route.originalUrl,
           title: 'Playback Restricted by Source',
           message: _restrictionMessage,
           onDismiss: () {
@@ -318,7 +317,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       return NativeStreamPlayer(
         key: ValueKey('native_${_resolvedNativeStreamUrl!}'),
         streamUrl: _resolvedNativeStreamUrl!,
-        originalUrl: route.sourceUrl,
+        originalUrl: route.originalUrl,
         referer: _resolvedReferer,
       );
     }
@@ -407,5 +406,5 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
 // 1. Replace C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\screens\unified_player_screen.dart
 //    with this code (Ctrl + A, Ctrl + V, Ctrl + S).
 // 2. Run in Git Bash (~/Desktop/usher-player):
-//    git add lib/ui/screens/unified_player_screen.dart && git commit -m "Match ParsedVideoRoute and StreamPlatform types" && git push
+//    git add lib/ui/screens/unified_player_screen.dart && git commit -m "Use route.originalUrl in unified_player_screen.dart" && git push
 // ============================================================================
