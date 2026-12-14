@@ -2,13 +2,6 @@
 // TITLE: Usher Core Hardening Polish — Restricted / Copyright Video Overlay
 // FILE: lib/ui/widgets/privacy_yt_player.dart
 // SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\widgets\privacy_yt_player.dart
-// NOTE: Replaces lib/ui/widgets/privacy_yt_player.dart to add an in-app
-//       copyright / third-party playback restriction overlay with an
-//       "Open in Browser" escape button while preserving:
-//       1. Pre-load WebView cookie, cache, and local storage wipe (Rule 0).
-//       2. Clean mobile Chrome User-Agent (stripping Android's "; wv)" flag).
-//       3. Valid HTTPS origin/Referer (https://usherplayer.app) and external
-//          navigation lock.
 // ============================================================================
 import 'dart:async';
 import 'package:flutter/material.dart';
@@ -130,9 +123,7 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
       await _cookieManager.clearCookies();
       await _controller.clearCache();
       await _controller.clearLocalStorage();
-    } catch (_) {
-      // Ignore storage-clear errors on uninitialized platform views
-    }
+    } catch (_) {}
   }
 
   Future<void> _wipeAndLoad(String rawVideoId) async {
@@ -143,4 +134,173 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
         _isRestricted = false;
       });
     }
-    await _
+    await _wipeStorage();
+
+    final cleanId = Uri.encodeComponent(rawVideoId.trim());
+    final embedHtml = '''
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; background-color: #000000; overflow: hidden; }
+    iframe { position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: 0; }
+  </style>
+</head>
+<body>
+  <iframe
+    id="ytFrame"
+    src="https://www.youtube-nocookie.com/embed/$cleanId?autoplay=1&rel=0&modestbranding=1&playsinline=1&enablejsapi=1"
+    referrerpolicy="strict-origin-when-cross-origin"
+    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+    allowfullscreen>
+  </iframe>
+  <script>
+    window.addEventListener('message', function(event) {
+      try {
+        var data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+        if (data && data.event === 'onError') {
+          if (data.info === 100 || data.info === 101 || data.info === 150) {
+            UsherEmbedChannel.postMessage('restricted');
+          }
+        }
+      } catch (e) {}
+    });
+    window.addEventListener('load', function() {
+      var frame = document.getElementById('ytFrame');
+      if (frame && frame.contentWindow) {
+        frame.contentWindow.postMessage(JSON.stringify({ event: 'listening' }), '*');
+      }
+    });
+  </script>
+</body>
+</html>
+''';
+
+    await _controller.loadHtmlString(
+      embedHtml,
+      baseUrl: 'https://usherplayer.app',
+    );
+  }
+
+  Future<void> _openInExternalBrowser() async {
+    final cleanId = Uri.encodeComponent(widget.videoId.trim());
+    final watchUrl = 'https://www.youtube.com/watch?v=$cleanId';
+    await Clipboard.setData(ClipboardData(text: watchUrl));
+    try {
+      await _platformChannel.invokeMethod('openUrl', {'url': watchUrl});
+    } catch (_) {}
+
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'YouTube link copied to clipboard — paste in your browser to watch externally.',
+        ),
+        duration: Duration(seconds: 4),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _restrictionCheckTimer?.cancel();
+    _wipeStorage();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      alignment: Alignment.center,
+      children: [
+        WebViewWidget(controller: _controller),
+        if (_isLoading)
+          const CircularProgressIndicator(color: Colors.amber),
+        if (_isRestricted)
+          Positioned.fill(
+            child: Container(
+              color: const Color(0xFF101010),
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Colors.amber.withValues(alpha: 0.14),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.copyright_rounded,
+                      color: Colors.amber,
+                      size: 32,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Playback Restricted by Rights Holder',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'This video cannot play inside Usher because the copyright holder or creator disabled third-party playback.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Colors.white70,
+                      fontSize: 12.5,
+                      height: 1.35,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 6,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: _openInExternalBrowser,
+                        icon: const Icon(
+                          Icons.open_in_browser,
+                          size: 16,
+                          color: Colors.amber,
+                        ),
+                        label: const Text(
+                          'Open in Browser',
+                          style: TextStyle(color: Colors.amber, fontSize: 12.5),
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          side: const BorderSide(color: Colors.amber),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 6,
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () {
+                          if (mounted) setState(() => _isRestricted = false);
+                        },
+                        child: const Text(
+                          'Dismiss',
+                          style: TextStyle(color: Colors.white54, fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
