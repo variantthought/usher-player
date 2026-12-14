@@ -1,5 +1,5 @@
 // ============================================================================
-// TITLE: Usher Core Hardening Polish — Restricted / Copyright Video Overlay
+// TITLE: Usher Core Hardening — Restore 16:9 Stage + Reliable Restriction Overlay
 // FILE: lib/ui/widgets/privacy_yt_player.dart
 // SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\widgets\privacy_yt_player.dart
 // ============================================================================
@@ -21,10 +21,6 @@ class PrivacyYtPlayer extends StatefulWidget {
 }
 
 class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
-  static const String _cleanMobileChromeUa =
-      'Mozilla/5.0 (Linux; Android 13; SM-N986B) AppleWebKit/537.36 '
-      '(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
-
   static const MethodChannel _platformChannel =
       MethodChannel('com.usherplayer/browser');
 
@@ -40,7 +36,6 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(Colors.black)
-      ..setUserAgent(_cleanMobileChromeUa)
       ..addJavaScriptChannel(
         'UsherEmbedChannel',
         onMessageReceived: (JavaScriptMessage message) {
@@ -109,7 +104,7 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
         await _controller.runJavaScript('''
           (function() {
             var frame = document.getElementById('ytFrame');
-            if (!frame || frame.clientHeight === 0) {
+            if (!frame) {
               UsherEmbedChannel.postMessage('restricted');
             }
           })();
@@ -214,93 +209,88 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
 
   @override
   Widget build(BuildContext context) {
-    return Stack(
-      alignment: Alignment.center,
-      children: [
-        WebViewWidget(controller: _controller),
-        if (_isLoading)
-          const CircularProgressIndicator(color: Colors.amber),
-        if (_isRestricted)
-          Positioned.fill(
-            child: Container(
-              color: const Color(0xFF101010),
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: Colors.amber.withValues(alpha: 0.14),
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(
+    return AspectRatio(
+      aspectRatio: 16 / 9,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          WebViewWidget(controller: _controller),
+          if (_isLoading)
+            const CircularProgressIndicator(color: Colors.amber),
+          if (_isRestricted)
+            Positioned.fill(
+              child: Container(
+                color: const Color(0xFF101010),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Icon(
                       Icons.copyright_rounded,
                       color: Colors.amber,
-                      size: 32,
+                      size: 28,
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  const Text(
-                    'Playback Restricted by Rights Holder',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
+                    const SizedBox(height: 6),
+                    const Text(
+                      'Playback Restricted by Rights Holder',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 6),
-                  const Text(
-                    'This video cannot play inside Usher because the copyright holder or creator disabled third-party playback.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: Colors.white70,
-                      fontSize: 12.5,
-                      height: 1.35,
+                    const SizedBox(height: 4),
+                    const Text(
+                      'This video cannot play inside Usher because the copyright holder or creator disabled third-party playback.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Colors.white70,
+                        fontSize: 11.5,
+                        height: 1.3,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 6,
-                    alignment: WrapAlignment.center,
-                    children: [
-                      OutlinedButton.icon(
-                        onPressed: _openInExternalBrowser,
-                        icon: const Icon(
-                          Icons.open_in_browser,
-                          size: 16,
-                          color: Colors.amber,
-                        ),
-                        label: const Text(
-                          'Open in Browser',
-                          style: TextStyle(color: Colors.amber, fontSize: 12.5),
-                        ),
-                        style: OutlinedButton.styleFrom(
-                          side: const BorderSide(color: Colors.amber),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 6,
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      alignment: WrapAlignment.center,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: _openInExternalBrowser,
+                          icon: const Icon(
+                            Icons.open_in_browser,
+                            size: 15,
+                            color: Colors.amber,
+                          ),
+                          label: const Text(
+                            'Open in Browser',
+                            style: TextStyle(color: Colors.amber, fontSize: 12),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            side: const BorderSide(color: Colors.amber),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
                           ),
                         ),
-                      ),
-                      TextButton(
-                        onPressed: () {
-                          if (mounted) setState(() => _isRestricted = false);
-                        },
-                        child: const Text(
-                          'Dismiss',
-                          style: TextStyle(color: Colors.white54, fontSize: 12),
+                        TextButton(
+                          onPressed: () {
+                            if (mounted) setState(() => _isRestricted = false);
+                          },
+                          child: const Text(
+                            'Dismiss',
+                            style: TextStyle(color: Colors.white54, fontSize: 11.5),
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                ],
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
-          ),
-      ],
+        ],
+      ),
     );
   }
 }
