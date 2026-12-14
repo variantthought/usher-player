@@ -1,17 +1,18 @@
 // ============================================================================
-// TITLE: Usher Core Hardening Hotfix — Step 1 of 4 (Privacy YouTube Player)
+// TITLE: Usher Core Hardening Polish — Restricted / Copyright Video Overlay
 // FILE: lib/ui/widgets/privacy_yt_player.dart
 // SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\widgets\privacy_yt_player.dart
-// NOTE: Replaces lib/ui/widgets/privacy_yt_player.dart to enforce Rule 0
-//       (Zero-OS-Settings):
-//       1. Pre-load WebView cookie, cache, and local storage wipe before
-//          every video load (initState & didUpdateWidget) and on dispose().
-//       2. Clean mobile Chrome User-Agent (stripping Android's "; wv)" flag)
-//          to prevent poisoned YouTube anti-bot sessions.
+// NOTE: Replaces lib/ui/widgets/privacy_yt_player.dart to add an in-app
+//       copyright / third-party playback restriction overlay with an
+//       "Open in Browser" escape button while preserving:
+//       1. Pre-load WebView cookie, cache, and local storage wipe (Rule 0).
+//       2. Clean mobile Chrome User-Agent (stripping Android's "; wv)" flag).
 //       3. Valid HTTPS origin/Referer (https://usherplayer.app) and external
-//          navigation/pop-up lock.
+//          navigation lock.
 // ============================================================================
+import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 class PrivacyYtPlayer extends StatefulWidget {
@@ -31,9 +32,14 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
       'Mozilla/5.0 (Linux; Android 13; SM-N986B) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
 
+  static const MethodChannel _platformChannel =
+      MethodChannel('com.usherplayer/browser');
+
   late final WebViewController _controller;
   final WebViewCookieManager _cookieManager = WebViewCookieManager();
   bool _isLoading = true;
+  bool _isRestricted = false;
+  Timer? _restrictionCheckTimer;
 
   @override
   void initState() {
@@ -42,13 +48,38 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(Colors.black)
       ..setUserAgent(_cleanMobileChromeUa)
+      ..addJavaScriptChannel(
+        'UsherEmbedChannel',
+        onMessageReceived: (JavaScriptMessage message) {
+          if (message.message == 'restricted' && mounted) {
+            setState(() {
+              _isLoading = false;
+              _isRestricted = true;
+            });
+          }
+        },
+      )
       ..setNavigationDelegate(
         NavigationDelegate(
           onPageStarted: (_) {
-            if (mounted) setState(() => _isLoading = true);
+            if (mounted) {
+              setState(() {
+                _isLoading = true;
+                _isRestricted = false;
+              });
+            }
           },
           onPageFinished: (_) {
             if (mounted) setState(() => _isLoading = false);
+            _schedulePlaybackVerification();
+          },
+          onWebResourceError: (WebResourceError error) {
+            if (error.isForMainFrame == true && mounted) {
+              setState(() {
+                _isLoading = false;
+                _isRestricted = true;
+              });
+            }
           },
           onNavigationRequest: (NavigationRequest request) {
             final uri = Uri.tryParse(request.url);
@@ -77,6 +108,23 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     }
   }
 
+  void _schedulePlaybackVerification() {
+    _restrictionCheckTimer?.cancel();
+    _restrictionCheckTimer = Timer(const Duration(seconds: 4), () async {
+      if (!mounted || _isRestricted) return;
+      try {
+        await _controller.runJavaScript('''
+          (function() {
+            var frame = document.getElementById('ytFrame');
+            if (!frame || frame.clientHeight === 0) {
+              UsherEmbedChannel.postMessage('restricted');
+            }
+          })();
+        ''');
+      } catch (_) {}
+    });
+  }
+
   Future<void> _wipeStorage() async {
     try {
       await _cookieManager.clearCookies();
@@ -88,66 +136,11 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   }
 
   Future<void> _wipeAndLoad(String rawVideoId) async {
-    if (mounted) setState(() => _isLoading = true);
-    await _wipeStorage();
-
-    final cleanId = Uri.encodeComponent(rawVideoId.trim());
-    final embedHtml = '''
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <meta name="referrer" content="strict-origin-when-cross-origin" />
-  <style>
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    html, body { width: 100%; height: 100%; background-color: #000000; overflow: hidden; }
-    iframe { position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: 0; }
-  </style>
-</head>
-<body>
-  <iframe
-    src="https://www.youtube-nocookie.com/embed/$cleanId?autoplay=1&rel=0&modestbranding=1&playsinline=1"
-    referrerpolicy="strict-origin-when-cross-origin"
-    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-    allowfullscreen>
-  </iframe>
-</body>
-</html>
-''';
-
-    await _controller.loadHtmlString(
-      embedHtml,
-      baseUrl: 'https://usherplayer.app',
-    );
-  }
-
-  @override
-  void dispose() {
-    _wipeStorage();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Stack(
-      alignment: Alignment.center,
-      children: [
-        WebViewWidget(controller: _controller),
-        if (_isLoading)
-          const CircularProgressIndicator(color: Colors.amber),
-      ],
-    );
-  }
-}
-
-// ============================================================================
-// ENDING COMMENT — HOTFIX STEP 1 SAVE & NEXT STEP PROMPT
-// FILE SAVED: lib/ui/widgets/privacy_yt_player.dart
-//
-// NEXT STEP (HOTFIX STEP 2 OF 4):
-//   lib/router/player_router.dart (Clean URL extraction from multi-line share
-//   text, stripping ?si= / ?is= tracking params, and /shorts/ + /live/ support)
-//
-// Reply "done" or "next" once lib/ui/widgets/privacy_yt_player.dart is saved.
-// ============================================================================
+    _restrictionCheckTimer?.cancel();
+    if (mounted) {
+      setState(() {
+        _isLoading = true;
+        _isRestricted = false;
+      });
+    }
+    await _
