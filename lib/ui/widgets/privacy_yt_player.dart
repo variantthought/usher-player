@@ -1,23 +1,24 @@
 // ============================================================================
-// TITLE: Usher Core Hardening — Active IFrame Restriction Overlay + 16:9 Stage
+// TITLE: Usher Core Hardening — Locked 16:9 Privacy YouTube Player + Instant Restriction Detection (Step 1 of 2)
 // FILE: lib/ui/widgets/privacy_yt_player.dart
 // SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\widgets\privacy_yt_player.dart
 //
-// WHAT THIS FILE DOES:
-// 1. Wraps the WebView in AspectRatio(16 / 9) so the URL bar and Play button
-//    never get pushed off-screen.
-// 2. Wipes WebView cookies, cache, and localStorage BEFORE every video load
-//    (initState + didUpdateWidget) and on dispose() so one failed/restricted
-//    link never poisons subsequent links.
-// 3. Runs an active 400ms YouTube IFrame API 'listening' handshake so YouTube
-//    sends onError (100, 101, 150, 152, 153) when a copyright holder or creator
-//    blocks third-party playback, replacing the error with Usher's overlay card
-//    and one-tap 'Open in Browser' fallback.
+// WHAT THIS FIXES:
+// - Wraps the entire widget in a permanent AspectRatio(16 / 9) SizedBox so the
+//   top player stage NEVER collapses to 0 height or pushes the URL bar into
+//   the middle of the screen.
+// - Pre-checks YouTube's oEmbed endpoint (youtube.com/oembed) with a 6s
+//   timeout so embed-disabled, copyright-blocked, private, or invalid IDs
+//   immediately display PlaybackRestrictionOverlay instead of a black box.
+// - Also listens to YouTube IFrame API errors (100, 101, 150, 152, 153) and
+//   WebView load errors to trigger the exact same warning card.
 // ============================================================================
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:webview_flutter/webview_flutter.dart';
+import 'playback_restriction_overlay.dart';
 
 class PrivacyYtPlayer extends StatefulWidget {
   final String videoId;
@@ -32,13 +33,19 @@ class PrivacyYtPlayer extends StatefulWidget {
 }
 
 class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
-  static const MethodChannel _platformChannel =
-      MethodChannel('com.usherplayer/browser');
+  static const String _appOrigin = 'https://usherplayer.app';
+  static const String _chromeMobileUserAgent =
+      'Mozilla/5.0 (Linux; Android 13; SM-N981U) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
 
   late final WebViewController _controller;
   final WebViewCookieManager _cookieManager = WebViewCookieManager();
-  bool _isLoading = true;
+
+  bool _isChecking = true;
   bool _isRestricted = false;
+  String _restrictionTitle = 'Playback Restricted by Source';
+  String _restrictionMessage =
+      'This YouTube video cannot play inside Usher because the creator, copyright holder, or region restricted third-party playback.';
 
   @override
   void initState() {
@@ -46,35 +53,22 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(Colors.black)
+      ..setUserAgent(_chromeMobileUserAgent)
       ..addJavaScriptChannel(
-        'UsherEmbedChannel',
-        onMessageReceived: (JavaScriptMessage message) {
-          if (message.message == 'restricted' && mounted) {
-            setState(() {
-              _isLoading = false;
-              _isRestricted = true;
-            });
-          }
+        'UsherYtBridge',
+        onMessageReceived: (JavaScriptMessage msg) {
+          _handleBridgeMessage(msg.message);
         },
       )
       ..setNavigationDelegate(
         NavigationDelegate(
-          onPageStarted: (_) {
-            if (mounted) {
-              setState(() {
-                _isLoading = true;
-                _isRestricted = false;
-              });
-            }
-          },
-          onPageFinished: (_) {
-            if (mounted) setState(() => _isLoading = false);
-          },
           onWebResourceError: (WebResourceError error) {
-            if (error.isForMainFrame == true && mounted) {
+            if (error.isForMainFrame == true && mounted && !_isRestricted) {
               setState(() {
-                _isLoading = false;
+                _isChecking = false;
                 _isRestricted = true;
+                _restrictionMessage =
+                    'Unable to load YouTube player inside Usher (network or platform restriction).';
               });
             }
           },
@@ -82,227 +76,232 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
             final uri = Uri.tryParse(request.url);
             if (uri == null) return NavigationDecision.prevent;
             final host = uri.host.toLowerCase();
-            final isAllowed = host == 'usherplayer.app' ||
+            if (request.url == 'about:blank' ||
+                host.endsWith('usherplayer.app') ||
                 host.endsWith('youtube-nocookie.com') ||
                 host.endsWith('youtube.com') ||
+                host.endsWith('ytimg.com') ||
                 host.endsWith('googlevideo.com') ||
-                host.endsWith('ytimg.com');
-            return isAllowed
-                ? NavigationDecision.navigate
-                : NavigationDecision.prevent;
+                host.endsWith('ggpht.com')) {
+              return NavigationDecision.navigate;
+            }
+            return NavigationDecision.prevent;
           },
         ),
       );
 
-    _wipeAndLoad(widget.videoId);
+    _verifyAndLoad(widget.videoId);
   }
 
   @override
   void didUpdateWidget(covariant PrivacyYtPlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.videoId.trim() != widget.videoId.trim()) {
-      _wipeAndLoad(widget.videoId);
+      _verifyAndLoad(widget.videoId);
     }
   }
 
-  Future<void> _wipeStorage() async {
+  void _handleBridgeMessage(String raw) {
+    if (!mounted) return;
+    try {
+      final data = jsonDecode(raw) as Map<String, dynamic>;
+      if (data['event'] == 'error') {
+        final code = data['code']?.toString() ?? '';
+        setState(() {
+          _isChecking = false;
+          _isRestricted = true;
+          _restrictionTitle = 'Playback Restricted by Source';
+          _restrictionMessage = (code == '101' || code == '150')
+              ? 'The video owner or copyright holder disabled third-party playback for this video.'
+              : (code == '100')
+                  ? 'This video is private, removed, or unavailable.'
+                  : 'YouTube restricted embedded playback (Code $code). Tap Open in Browser to watch externally.';
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _verifyAndLoad(String rawVideoId) async {
+    final cleanId = rawVideoId.trim();
+    if (mounted) {
+      setState(() {
+        _isChecking = true;
+        _isRestricted = false;
+      });
+    }
+
     try {
       await _cookieManager.clearCookies();
       await _controller.clearCache();
       await _controller.clearLocalStorage();
     } catch (_) {}
+
+    if (cleanId.isEmpty) {
+      if (!mounted) return;
+      setState(() {
+        _isChecking = false;
+        _isRestricted = true;
+        _restrictionMessage =
+            'Invalid or unsupported YouTube link format. Tap Open in Browser to view externally.';
+      });
+      return;
+    }
+
+    // Check YouTube oEmbed endpoint first: returns 401/403 when embedding is
+    // disabled or copyright-blocked, and 404 when private/deleted/unavailable.
+    try {
+      final watchUrl = 'https://www.youtube.com/watch?v=$cleanId';
+      final oembedUri = Uri.https(
+        'www.youtube.com',
+        '/oembed',
+        {'url': watchUrl, 'format': 'json'},
+      );
+      final res = await http.get(
+        oembedUri,
+        headers: {'User-Agent': _chromeMobileUserAgent},
+      ).timeout(const Duration(seconds: 6));
+
+      if (!mounted) return;
+
+      if (res.statusCode == 401 || res.statusCode == 403) {
+        setState(() {
+          _isChecking = false;
+          _isRestricted = true;
+          _restrictionTitle = 'Playback Restricted by Source';
+          _restrictionMessage =
+              'The creator or copyright holder disabled third-party playback for this video.';
+        });
+        return;
+      }
+
+      if (res.statusCode == 404 || res.statusCode == 400) {
+        setState(() {
+          _isChecking = false;
+          _isRestricted = true;
+          _restrictionTitle = 'Video Unavailable or Restricted';
+          _restrictionMessage =
+              'This video is private, age-restricted, deleted, or blocked from external players.';
+        });
+        return;
+      }
+    } catch (_) {
+      // If oEmbed times out on a slow network, still attempt WebView load below
+    }
+
+    if (!mounted) return;
+    setState(() => _isChecking = false);
+
+    await _controller.loadHtmlString(
+      _buildEmbedHtml(cleanId),
+      baseUrl: _appOrigin,
+    );
   }
 
-  Future<void> _wipeAndLoad(String rawVideoId) async {
-    if (mounted) {
-      setState(() {
-        _isLoading = true;
-        _isRestricted = false;
-      });
-    }
-    await _wipeStorage();
-
-    final cleanId = Uri.encodeComponent(rawVideoId.trim());
-    final embedHtml = '''
+  String _buildEmbedHtml(String videoId) {
+    final encodedId = Uri.encodeComponent(videoId.trim());
+    return '''
 <!DOCTYPE html>
-<html lang="en">
+<html>
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <meta name="referrer" content="strict-origin-when-cross-origin" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
-    html, body { width: 100%; height: 100%; background-color: #000000; overflow: hidden; }
-    iframe { position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: 0; }
+    html, body { width: 100%; height: 100%; background-color: #000; overflow: hidden; }
+    iframe { width: 100%; height: 100%; border: 0; display: block; }
   </style>
 </head>
 <body>
   <iframe
-    id="ytFrame"
-    src="https://www.youtube-nocookie.com/embed/$cleanId?autoplay=1&rel=0&modestbranding=1&playsinline=1&enablejsapi=1&origin=https%3A%2F%2Fusherplayer.app"
+    id="usher-yt-frame"
+    src="https://www.youtube-nocookie.com/embed/$encodedId?autoplay=1&rel=0&modestbranding=1&playsinline=1&enablejsapi=1&origin=$_appOrigin"
     referrerpolicy="strict-origin-when-cross-origin"
-    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
     allowfullscreen>
   </iframe>
   <script>
-    var handshakeTimer = null;
-    var connected = false;
-
-    function pingIframe() {
-      if (connected) return;
-      var frame = document.getElementById('ytFrame');
-      if (frame && frame.contentWindow) {
-        frame.contentWindow.postMessage(
-          JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }),
-          '*'
-        );
+    (function() {
+      var frame = document.getElementById('usher-yt-frame');
+      function sendHandshake() {
+        if (!frame || !frame.contentWindow) return;
+        try {
+          frame.contentWindow.postMessage(
+            JSON.stringify({ event: 'listening', id: 1 }),
+            'https://www.youtube-nocookie.com'
+          );
+        } catch (e) {}
       }
-    }
-
-    window.addEventListener('message', function(event) {
-      try {
-        var data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
-        if (!data) return;
-        if (data.event === 'onReady' || data.event === 'infoDelivery' || data.event === 'initialDelivery') {
-          connected = true;
-          if (handshakeTimer) clearInterval(handshakeTimer);
-        }
-        if (data.event === 'onError') {
-          var code = Number(data.info);
-          if (code === 100 || code === 101 || code === 150 || code === 152 || code === 153) {
-            UsherEmbedChannel.postMessage('restricted');
+      frame.addEventListener('load', function() {
+        sendHandshake();
+        setTimeout(sendHandshake, 500);
+        setTimeout(sendHandshake, 1500);
+      });
+      window.addEventListener('message', function(event) {
+        if (!event.data) return;
+        try {
+          var payload = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+          if (payload && payload.event === 'onError' && window.UsherYtBridge) {
+            window.UsherYtBridge.postMessage(JSON.stringify({
+              event: 'error',
+              code: payload.info
+            }));
           }
-        }
-      } catch (e) {}
-    });
-
-    handshakeTimer = setInterval(pingIframe, 400);
-    setTimeout(function() { if (handshakeTimer) clearInterval(handshakeTimer); }, 15000);
+        } catch (err) {}
+      });
+    })();
   </script>
 </body>
 </html>
 ''';
-
-    await _controller.loadHtmlString(
-      embedHtml,
-      baseUrl: 'https://usherplayer.app',
-    );
-  }
-
-  Future<void> _openInExternalBrowser() async {
-    final cleanId = Uri.encodeComponent(widget.videoId.trim());
-    final watchUrl = 'https://www.youtube.com/watch?v=$cleanId';
-    await Clipboard.setData(ClipboardData(text: watchUrl));
-    try {
-      await _platformChannel.invokeMethod('openUrl', {'url': watchUrl});
-    } catch (_) {}
-
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text(
-          'YouTube link copied to clipboard — paste in your browser to watch externally.',
-        ),
-        duration: Duration(seconds: 4),
-      ),
-    );
   }
 
   @override
   void dispose() {
-    _wipeStorage();
+    _cookieManager.clearCookies();
+    _controller.clearCache();
+    _controller.clearLocalStorage();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final watchUrl =
+        'https://www.youtube.com/watch?v=${Uri.encodeComponent(widget.videoId.trim())}';
+
     return AspectRatio(
       aspectRatio: 16 / 9,
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          WebViewWidget(controller: _controller),
-          if (_isLoading)
-            const CircularProgressIndicator(color: Colors.amber),
-          if (_isRestricted)
-            Positioned.fill(
-              child: Container(
-                color: const Color(0xFF101010),
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const Icon(
-                      Icons.copyright_rounded,
-                      color: Colors.amber,
-                      size: 28,
-                    ),
-                    const SizedBox(height: 6),
-                    const Text(
-                      'Playback Restricted by Rights Holder',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    const Text(
-                      'This video cannot play inside Usher because the copyright holder or creator disabled third-party playback.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: Colors.white70,
-                        fontSize: 11.5,
-                        height: 1.3,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      alignment: WrapAlignment.center,
-                      children: [
-                        OutlinedButton.icon(
-                          onPressed: _openInExternalBrowser,
-                          icon: const Icon(
-                            Icons.open_in_browser,
-                            size: 15,
-                            color: Colors.amber,
-                          ),
-                          label: const Text(
-                            'Open in Browser',
-                            style: TextStyle(color: Colors.amber, fontSize: 12),
-                          ),
-                          style: OutlinedButton.styleFrom(
-                            side: const BorderSide(color: Colors.amber),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 4,
-                            ),
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: () {
-                            if (mounted) setState(() => _isRestricted = false);
-                          },
-                          child: const Text(
-                            'Dismiss',
-                            style: TextStyle(color: Colors.white54, fontSize: 11.5),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
+      child: Container(
+        width: double.infinity,
+        color: Colors.black,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            WebViewWidget(controller: _controller),
+            if (_isChecking)
+              Container(
+                color: Colors.black,
+                alignment: Alignment.center,
+                child: const CircularProgressIndicator(color: Colors.amber),
               ),
-            ),
-        ],
+            if (_isRestricted)
+              PlaybackRestrictionOverlay(
+                externalUrl: watchUrl,
+                title: _restrictionTitle,
+                message: _restrictionMessage,
+                onDismiss: () {
+                  if (mounted) setState(() => _isRestricted = false);
+                },
+              ),
+          ],
+        ),
       ),
     );
   }
 }
 
 // ============================================================================
-// TERMINAL PUSH COMMAND (RUN ONCE AFTER SAVING THIS FILE):
-// git add lib/ui/widgets/privacy_yt_player.dart && git commit -m "Add active YouTube iframe restriction handshake" && git push
+// NEXT STEP:
+// Save C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\widgets\privacy_yt_player.dart (Ctrl + S)
+// and reply "done" for Step 2 of 2 (lib/ui/screens/unified_player_screen.dart
+// layout & URL bar alignment fix).
 // ============================================================================
