@@ -112,7 +112,7 @@ class AiContentDetector {
       caseSensitive: false,
     ),
     RegExp(
-      r'(?:^|[\s,])#(ai|aigenerated|aivideo|aifilm|aiart|sora|veo|veo2|veo3|midjourney|runway|runwayml|kling|klingai|pika|hailuo|luma|elevenlabs)\b',
+      r'(?:^|[\s,(\[\|•\-])#(ai|aigenerated|aivideo|aifilm|aiart|sora|veo|veo2|veo3|midjourney|runway|runwayml|kling|klingai|pika|hailuo|luma|elevenlabs)\b',
       caseSensitive: false,
     ),
   ];

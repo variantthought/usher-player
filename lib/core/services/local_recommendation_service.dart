@@ -709,6 +709,22 @@ class LocalRecommendationService {
       }
     }
 
+    // Handle ISO-8601 durations like PT1H2M30S / PT4M12S / PT45S
+    final isoMatch = RegExp(
+      r'^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$',
+      caseSensitive: false,
+    ).firstMatch(text);
+    if (isoMatch != null &&
+        (isoMatch.group(1) != null ||
+            isoMatch.group(2) != null ||
+            isoMatch.group(3) != null)) {
+      final h = int.tryParse(isoMatch.group(1) ?? '0') ?? 0;
+      final m = int.tryParse(isoMatch.group(2) ?? '0') ?? 0;
+      final s = int.tryParse(isoMatch.group(3) ?? '0') ?? 0;
+      final total = h * 3600 + m * 60 + s;
+      return total > 0 ? Duration(seconds: total) : null;
+    }
+
     // Handle "1h 23m 45s" / "45m" / "90 min"
     final hMatch = RegExp(r'(\d+)\s*h', caseSensitive: false).firstMatch(text);
     final mMatch =
@@ -1188,7 +1204,22 @@ class LocalRecommendationService {
           if (res.statusCode != 200) return null;
           final match = RegExp(r'"lengthSeconds"\s*:\s*"(\d+)"')
               .firstMatch(res.body);
-          final dur = _parseFlexibleDuration(match?.group(1));
+          var dur = _parseFlexibleDuration(match?.group(1));
+          if (dur == null || dur.inSeconds <= 0) {
+            final msMatch = RegExp(r'"approxDurationMs"\s*:\s*"(\d+)"')
+                .firstMatch(res.body);
+            final ms = int.tryParse(msMatch?.group(1) ?? '');
+            if (ms != null && ms >= 1000) {
+              dur = Duration(seconds: (ms / 1000).round());
+            }
+          }
+          if (dur == null || dur.inSeconds <= 0) {
+            final isoAttr = RegExp(
+              r'itemprop="duration"\s+content="(PT[^"]+)"',
+              caseSensitive: false,
+            ).firstMatch(res.body);
+            dur = _parseFlexibleDuration(isoAttr?.group(1));
+          }
           if (dur == null || dur.inSeconds <= 0) return null;
           return (
             duration: dur,

@@ -23,7 +23,7 @@ class _PrivacyDmPlayerState extends State<PrivacyDmPlayer> {
       'Mozilla/5.0 (Linux; Android 13; SM-N986B) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 
-  static const Duration _watchdogTimeout = Duration(seconds: 8);
+  static const Duration _watchdogTimeout = Duration(seconds: 5);
 
   late final WebViewController _controller;
   final WebViewCookieManager _cookieManager = WebViewCookieManager();
@@ -123,7 +123,7 @@ class _PrivacyDmPlayerState extends State<PrivacyDmPlayer> {
     _playbackWatchdog = Timer(_watchdogTimeout, () {
       if (!mounted || _hasStartedPlaying || _isRestricted) return;
       _triggerRestriction(
-        'Dailymotion playback did not start within 8 seconds (geo-blocked, embed disabled, or unavailable). Tap Open in Browser to watch externally.',
+        'Dailymotion playback did not start within 5 seconds (geo-blocked, embed disabled, or unavailable). Tap Open in Browser to watch externally.',
       );
     });
   }
@@ -263,10 +263,10 @@ class _PrivacyDmPlayerState extends State<PrivacyDmPlayer> {
             }
           } catch (_) {}
         }
-        setTimeout(scanVideosAndDom, 1000);
-        setTimeout(scanVideosAndDom, 2500);
-        setTimeout(scanVideosAndDom, 4500);
-        setTimeout(scanVideosAndDom, 6500);
+        setTimeout(scanVideosAndDom, 800);
+        setTimeout(scanVideosAndDom, 1800);
+        setTimeout(scanVideosAndDom, 3200);
+        setTimeout(scanVideosAndDom, 4400);
       })();
     ''';
     try {
