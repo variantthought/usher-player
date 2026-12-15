@@ -1,8 +1,13 @@
 // ============================================================================
-// TITLE: Usher Phase 2 Step 5B — Local Library & Bookmark Storage
+// TITLE: Usher Thumbnail Fix — LocalLibrary URL Bookmark Helpers
 // FILE: lib/core/storage/local_library.dart
-// NOTE: Save this note in NotebookLM as: lib/core/storage/local_library.dart
-//       Requires dependency: path_provider: ^2.1.3 in pubspec.yaml
+// SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\core\storage\local_library.dart
+//
+// WHAT THIS FIXES:
+// - Adds String-URL-compatible isBookmarked(String url), addBookmark(VideoItem),
+//   and removeBookmark(String url) methods alongside your existing JSON
+//   persistence and history tracking so the thumbnail feed and player compile
+//   cleanly.
 // ============================================================================
 import 'dart:convert';
 import 'dart:io';
@@ -63,25 +68,39 @@ class LocalLibrary {
     await file.writeAsString(exportToJsonString(), flush: true);
   }
 
-  bool isBookmarked(VideoItem item) {
-    return _bookmarks.contains(item);
+  bool isBookmarked(String url) {
+    final target = url.trim();
+    if (target.isEmpty) return false;
+    return _bookmarks.any((v) => v.originalUrl.trim() == target);
+  }
+
+  Future<void> addBookmark(VideoItem item) async {
+    await init();
+    _bookmarks.removeWhere((v) => v.originalUrl.trim() == item.originalUrl.trim());
+    _bookmarks.insert(0, item.copyWith(isBookmarked: true));
+    await _persist();
+  }
+
+  Future<void> removeBookmark(String url) async {
+    await init();
+    final target = url.trim();
+    _bookmarks.removeWhere((v) => v.originalUrl.trim() == target);
+    await _persist();
   }
 
   Future<void> toggleBookmark(VideoItem item) async {
     await init();
-    final existingIndex = _bookmarks.indexOf(item);
-    if (existingIndex >= 0) {
-      _bookmarks.removeAt(existingIndex);
+    if (isBookmarked(item.originalUrl)) {
+      await removeBookmark(item.originalUrl);
     } else {
-      _bookmarks.insert(0, item.copyWith(isBookmarked: true));
+      await addBookmark(item);
     }
-    await _persist();
   }
 
   Future<void> recordWatch(VideoItem item) async {
     await init();
-    _history.remove(item);
-    _history.insert(0, item.copyWith(isBookmarked: isBookmarked(item)));
+    _history.removeWhere((v) => v.originalUrl.trim() == item.originalUrl.trim());
+    _history.insert(0, item.copyWith(isBookmarked: isBookmarked(item.originalUrl)));
     if (_history.length > _maxHistoryEntries) {
       _history = _history.sublist(0, _maxHistoryEntries);
     }
@@ -124,12 +143,12 @@ class LocalLibrary {
       _history = incomingHistory.take(_maxHistoryEntries).toList();
     } else {
       for (final item in incomingBookmarks.reversed) {
-        if (!_bookmarks.contains(item)) {
+        if (!isBookmarked(item.originalUrl)) {
           _bookmarks.insert(0, item);
         }
       }
       for (final item in incomingHistory.reversed) {
-        _history.remove(item);
+        _history.removeWhere((v) => v.originalUrl.trim() == item.originalUrl.trim());
         _history.insert(0, item);
       }
       if (_history.length > _maxHistoryEntries) {
@@ -142,14 +161,7 @@ class LocalLibrary {
 }
 
 // ============================================================================
-// ENDING COMMENT — SAVE INSTRUCTIONS & NEXT STEP
-// SAVE NOTE AS: lib/core/storage/local_library.dart
-// DEPENDENCIES: path_provider: ^2.1.3 in pubspec.yaml
-//               Imports lib/core/models/video_item.dart (Step 4B)
-// VERIFY:       flutter pub get && flutter analyze lib/core/storage/local_library.dart
-// NEXT FILE:    Phase 2 Step 6 — lib/providers/peertube_provider.dart
-//               (PeerTube OAuth 2.0 & API Provider)
-//               Reply "next" or "yes" when ready for me to display Step 6.
+// PAUSE HERE:
+// Save C:\Users\SDH-ATX\Desktop\usher-player\lib\core\storage\local_library.dart
+// Reply "done" when saved, and I will give you the single Git push command.
 // ============================================================================
-
-
