@@ -1,15 +1,17 @@
 // ============================================================================
-// TITLE: Usher Core Hardening — Universal Playback Restriction Overlay (Syntax Fix)
+// TITLE: Usher Core Hardening — Justify Restriction Message Text (lib/ui/widgets/playback_restriction_overlay.dart)
 // FILE: lib/ui/widgets/playback_restriction_overlay.dart
 // SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\widgets\playback_restriction_overlay.dart
 //
-// WHAT THIS FIXES:
-// - Fixes the missing semicolon / stray block at line 121 in
-//   playback_restriction_overlay.dart so flutter build apk --debug compiles
-//   cleanly on the first run.
+// WHAT THIS UPDATES:
+// - Changes `textAlign: TextAlign.center` to `textAlign: TextAlign.justify` on
+//   the restriction message (`This video could not start inside Usher ...
+//   Tap Open in Browser to watch externally.`) inside PlaybackRestrictionOverlay
+//   while keeping `url_launcher` (`LaunchMode.externalApplication`) intact.
 // ============================================================================
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 class PlaybackRestrictionOverlay extends StatelessWidget {
   final String externalUrl;
@@ -17,28 +19,35 @@ class PlaybackRestrictionOverlay extends StatelessWidget {
   final String message;
   final VoidCallback? onDismiss;
 
-  static const MethodChannel _platformChannel =
-      MethodChannel('com.usherplayer/browser');
-
   const PlaybackRestrictionOverlay({
     super.key,
     required this.externalUrl,
     this.title = 'Playback Restricted by Source',
     this.message =
-        'This video cannot play inside Usher because the rights holder, platform, or region restricted third-party playback.',
+        'This video could not start inside Usher (third-party embed disabled, age-restricted, or region-locked). Tap Open in Browser to watch externally.',
     this.onDismiss,
   });
 
   Future<void> _openInExternalBrowser(BuildContext context) async {
     final cleanUrl = externalUrl.trim();
-    if (cleanUrl.isNotEmpty) {
-      await Clipboard.setData(ClipboardData(text: cleanUrl));
+    if (cleanUrl.isEmpty) return;
+
+    await Clipboard.setData(ClipboardData(text: cleanUrl));
+
+    bool launched = false;
+    final uri = Uri.tryParse(cleanUrl);
+    if (uri != null) {
       try {
-        await _platformChannel.invokeMethod('openUrl', {'url': cleanUrl});
-      } catch (_) {}
+        launched = await launchUrl(
+          uri,
+          mode: LaunchMode.externalApplication,
+        );
+      } catch (_) {
+        launched = false;
+      }
     }
 
-    if (!context.mounted) return;
+    if (!context.mounted || launched) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         content: Text(
@@ -75,13 +84,13 @@ class PlaybackRestrictionOverlay extends StatelessWidget {
           const SizedBox(height: 4),
           Text(
             message,
-            textAlign: TextAlign.center,
-            maxLines: 3,
+            textAlign: TextAlign.justify,
+            maxLines: 4,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(
               color: Colors.white70,
               fontSize: 11.5,
-              height: 1.3,
+              height: 1.35,
             ),
           ),
           const SizedBox(height: 8),
@@ -126,8 +135,7 @@ class PlaybackRestrictionOverlay extends StatelessWidget {
 
 // ============================================================================
 // NEXT STEP:
-// 1. Replace C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\widgets\playback_restriction_overlay.dart
-//    with this exact code (Ctrl + A, Ctrl + V, Ctrl + S).
-// 2. Run in Git Bash (~/Desktop/usher-player):
-//    git add lib/ui/widgets/playback_restriction_overlay.dart && git commit -m "Fix syntax in playback_restriction_overlay.dart" && git push
+// 1. Replace and save C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\widgets\playback_restriction_overlay.dart (Ctrl + A, Ctrl + V, Ctrl + S).
+// 2. Include lib/ui/widgets/playback_restriction_overlay.dart when you push your pending Phase 4 + Phase 6 files:
+//    git add lib/ui/widgets/playback_restriction_overlay.dart lib/core/services/local_recommendation_service.dart lib/ui/screens/subscriptions_feed_screen.dart lib/ui/screens/unified_player_screen.dart lib/ui/screens/usher_home_shell.dart && git commit -m "Justify restriction message & complete Phase 4 + Phase 6" && git push
 // ============================================================================
