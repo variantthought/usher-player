@@ -1,15 +1,3 @@
-// ============================================================================
-// TITLE: Usher Core Hardening — Privacy YouTube Player with 5-Second Playback Watchdog
-// FILE: lib/ui/widgets/privacy_yt_player.dart
-// SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\widgets\privacy_yt_player.dart
-//
-// INSTRUCTIONS:
-// 1. Open C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\widgets\privacy_yt_player.dart in Notepad.
-// 2. Press Ctrl + A (Select All), press Delete (so the window is blank),
-//    press Ctrl + V to paste this block, and press Ctrl + S to save.
-// 3. Run in Git Bash (~/Desktop/usher-player):
-//    git add lib/ui/widgets/privacy_yt_player.dart && git commit -m "Enforce 5s watchdog overlay in privacy_yt_player.dart" && git push
-// ============================================================================
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
@@ -42,7 +30,7 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   bool _isChecking = true;
   bool _isRestricted = false;
   bool _hasStartedPlaying = false;
-  String _restrictionTitle = 'Playback Restricted by Source';
+  String _restrictionTitle = PlaybackRestrictionOverlay.defaultTitle;
   String _restrictionMessage =
       'This YouTube video cannot play inside Usher because the creator, copyright holder, or region restricted third-party playback.';
 
@@ -61,15 +49,23 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
       )
       ..setNavigationDelegate(
         NavigationDelegate(
+          onHttpError: (HttpResponseError error) {
+            final status = error.response?.statusCode ?? 0;
+            final reqUri = error.request?.uri;
+            final isEmbedDoc = reqUri == null ||
+                reqUri.path.contains('/embed/') ||
+                reqUri.host.contains('youtube');
+            if (status >= 400 && isEmbedDoc) {
+              _triggerRestriction(
+                'YouTube returned HTTP $status for this embedded video. Tap Open in Browser to watch externally.',
+              );
+            }
+          },
           onWebResourceError: (WebResourceError error) {
-            if (error.isForMainFrame == true && mounted && !_isRestricted) {
-              _playbackWatchdog?.cancel();
-              setState(() {
-                _isChecking = false;
-                _isRestricted = true;
-                _restrictionMessage =
-                    'Unable to load YouTube player inside Usher (network or platform restriction).';
-              });
+            if (error.isForMainFrame == true) {
+              _triggerRestriction(
+                'Unable to load YouTube player inside Usher (network or platform restriction). Tap Open in Browser to watch externally.',
+              );
             }
           },
           onNavigationRequest: (NavigationRequest request) {
@@ -101,17 +97,24 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     }
   }
 
+  void _triggerRestriction(String message) {
+    _playbackWatchdog?.cancel();
+    if (!mounted || _isRestricted) return;
+    setState(() {
+      _isChecking = false;
+      _isRestricted = true;
+      _restrictionTitle = PlaybackRestrictionOverlay.defaultTitle;
+      _restrictionMessage = message;
+    });
+  }
+
   void _startPlaybackWatchdog() {
     _playbackWatchdog?.cancel();
-    _playbackWatchdog = Timer(const Duration(seconds: 5), () {
+    _playbackWatchdog = Timer(const Duration(seconds: 6), () {
       if (!mounted || _hasStartedPlaying || _isRestricted) return;
-      setState(() {
-        _isChecking = false;
-        _isRestricted = true;
-        _restrictionTitle = 'Playback Restricted by Source';
-        _restrictionMessage =
-            'This video could not start inside Usher (third-party embed disabled, age-restricted, or region-locked). Tap Open in Browser to watch externally.';
-      });
+      _triggerRestriction(
+        'This video could not start inside Usher (third-party embed disabled, age-restricted, timed out, or region-locked). Tap Open in Browser to watch externally.',
+      );
     });
   }
 
@@ -134,18 +137,13 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
       }
 
       if (event == 'error') {
-        _playbackWatchdog?.cancel();
         final code = data['code']?.toString() ?? '';
-        setState(() {
-          _isChecking = false;
-          _isRestricted = true;
-          _restrictionTitle = 'Playback Restricted by Source';
-          _restrictionMessage = (code == '101' || code == '150')
-              ? 'The video owner or copyright holder disabled third-party playback for this video.'
-              : (code == '100')
-                  ? 'This video is private, removed, or unavailable.'
-                  : 'YouTube restricted embedded playback (Code $code). Tap Open in Browser to watch externally.';
-        });
+        final message = (code == '101' || code == '150' || code == '153')
+            ? 'The video owner or copyright holder disabled third-party playback for this video. Tap Open in Browser to watch externally.'
+            : (code == '100')
+                ? 'This video is private, removed, or unavailable. Tap Open in Browser to check externally.'
+                : 'YouTube restricted embedded playback (Code $code). Tap Open in Browser to watch externally.';
+        _triggerRestriction(message);
       }
     } catch (_) {}
   }
@@ -168,13 +166,9 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     } catch (_) {}
 
     if (cleanId.isEmpty) {
-      if (!mounted) return;
-      setState(() {
-        _isChecking = false;
-        _isRestricted = true;
-        _restrictionMessage =
-            'Invalid or unsupported YouTube link format. Tap Open in Browser to view externally.';
-      });
+      _triggerRestriction(
+        'Invalid or unsupported YouTube link format. Tap Open in Browser to view externally.',
+      );
       return;
     }
 
@@ -193,24 +187,16 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
       if (!mounted) return;
 
       if (res.statusCode == 401 || res.statusCode == 403) {
-        setState(() {
-          _isChecking = false;
-          _isRestricted = true;
-          _restrictionTitle = 'Playback Restricted by Source';
-          _restrictionMessage =
-              'The creator or copyright holder disabled third-party playback for this video.';
-        });
+        _triggerRestriction(
+          'The creator or copyright holder disabled third-party playback for this video. Tap Open in Browser to watch externally.',
+        );
         return;
       }
 
       if (res.statusCode == 404 || res.statusCode == 400) {
-        setState(() {
-          _isChecking = false;
-          _isRestricted = true;
-          _restrictionTitle = 'Video Unavailable or Restricted';
-          _restrictionMessage =
-              'This video is private, age-restricted, deleted, or blocked from external players.';
-        });
+        _triggerRestriction(
+          'This video is private, age-restricted, deleted, or blocked from external players. Tap Open in Browser to check externally.',
+        );
         return;
       }
     } catch (_) {}
@@ -265,6 +251,14 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
         setTimeout(sendHandshake, 400);
         setTimeout(sendHandshake, 1200);
       });
+      frame.addEventListener('error', function() {
+        if (window.UsherYtBridge) {
+          window.UsherYtBridge.postMessage(JSON.stringify({
+            event: 'error',
+            code: 'load'
+          }));
+        }
+      });
       window.addEventListener('message', function(event) {
         if (!event.data) return;
         try {
@@ -317,7 +311,7 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
         fit: StackFit.expand,
         children: [
           WebViewWidget(controller: _controller),
-          if (_isChecking)
+          if (_isChecking && !_isRestricted)
             Container(
               color: Colors.black,
               alignment: Alignment.center,
@@ -328,9 +322,7 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
               externalUrl: watchUrl,
               title: _restrictionTitle,
               message: _restrictionMessage,
-              onDismiss: () {
-                if (mounted) setState(() => _isRestricted = false);
-              },
+              onRetry: () => _verifyAndLoad(widget.videoId),
             ),
         ],
       ),

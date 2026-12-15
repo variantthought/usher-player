@@ -4,8 +4,11 @@ import 'package:http/http.dart' as http;
 import '../../router/player_router.dart';
 import '../models/video_item.dart';
 import '../storage/local_library.dart';
+import 'ai_content_detector.dart';
 
 class LocalRecommendationService {
+  static const int favoriteChannelUploadLimit = 2;
+
   static const String _browserUserAgent =
       'Mozilla/5.0 (Linux; Android 13; SM-N986B) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
@@ -108,6 +111,8 @@ class LocalRecommendationService {
     caseSensitive: false,
   );
 
+  static final RegExp _quotedPhraseRegex = RegExp(r'["“]([^"”]+)["”]');
+
   final LocalLibrary library;
   List<String>? _cachedDynamicInvidious;
 
@@ -117,6 +122,69 @@ class LocalRecommendationService {
         'User-Agent': _browserUserAgent,
         'Accept': 'application/json',
       };
+
+  /// Extracts exact quoted phrases ("...") from a manual search query.
+  static List<String> extractQuotedPhrases(String rawQuery) {
+    final phrases = <String>[];
+    final seen = <String>{};
+    for (final match in _quotedPhraseRegex.allMatches(rawQuery)) {
+      final phrase = (match.group(1) ?? '')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      if (phrase.isNotEmpty && seen.add(phrase.toLowerCase())) {
+        phrases.add(phrase);
+      }
+    }
+    return phrases;
+  }
+
+  /// Strips quotation marks for upstream provider APIs that do not parse quotes cleanly.
+  static String stripQuotesForUpstream(String rawQuery) {
+    return rawQuery
+        .replaceAll(RegExp(r'["“”]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  /// Strictly filters candidate videos so every exact quoted phrase appears in metadata.
+  static List<VideoItem> filterByQuotedPhrases(
+    List<VideoItem> items,
+    List<String> quotedPhrases,
+  ) {
+    if (quotedPhrases.isEmpty) return items;
+    final normalizedPhrases = quotedPhrases
+        .map((p) => p.replaceAll(RegExp(r'\s+'), ' ').trim().toLowerCase())
+        .where((p) => p.isNotEmpty)
+        .toList();
+    if (normalizedPhrases.isEmpty) return items;
+
+    return items.where((item) {
+      final haystack = [
+        item.title,
+        item.channelName,
+        item.description ?? '',
+        item.tags.join(' '),
+      ]
+          .join(' ')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .toLowerCase();
+      return normalizedPhrases.every(haystack.contains);
+    }).toList();
+  }
+
+  /// Sorts Feed items newest-first (publishedAt descending), with undated items last.
+  static void sortNewestFirst(List<VideoItem> items) {
+    items.sort((a, b) {
+      final aTime = a.publishedAt;
+      final bTime = b.publishedAt;
+      if (aTime != null && bTime != null) {
+        return bTime.compareTo(aTime);
+      }
+      if (bTime != null) return 1;
+      if (aTime != null) return -1;
+      return 0;
+    });
+  }
 
   /// Extracts pure subject/topic keywords from watched and bookmarked video
   /// titles while stripping channel names, raw IDs, brackets, and filler words.
@@ -336,21 +404,27 @@ class LocalRecommendationService {
   }) async {
     final hasExplicitQuery = query != null && query.trim().isNotEmpty;
     final effectiveQuery = deriveQueryFromHistory(explicitQuery: query);
+    final quotedPhrases = hasExplicitQuery
+        ? extractQuotedPhrases(effectiveQuery)
+        : const <String>[];
+    final upstreamQuery = hasExplicitQuery && quotedPhrases.isNotEmpty
+        ? stripQuotesForUpstream(effectiveQuery)
+        : effectiveQuery;
     final normalizedFilter = platformFilter.toLowerCase().trim();
 
     final topicFutures = <Future<List<VideoItem>>>[];
 
     if (normalizedFilter == 'all' || normalizedFilter == 'youtube') {
-      topicFutures.add(_searchYouTubeMirrors(effectiveQuery));
+      topicFutures.add(_searchYouTubeMirrors(upstreamQuery));
     }
     if (normalizedFilter == 'all' || normalizedFilter == 'dailymotion') {
-      topicFutures.add(_searchDailymotion(effectiveQuery));
+      topicFutures.add(_searchDailymotion(upstreamQuery));
     }
     if (normalizedFilter == 'all' || normalizedFilter == 'peertube') {
       final hosts = connectedPeerTubeHosts.isNotEmpty
           ? connectedPeerTubeHosts
           : _defaultPeerTubeHosts;
-      topicFutures.add(_searchPeerTube(effectiveQuery, hosts));
+      topicFutures.add(_searchPeerTube(upstreamQuery, hosts));
     }
     if (normalizedFilter == 'all' || normalizedFilter == 'archive') {
       topicFutures.add(_searchInternetArchive(effectiveQuery));
@@ -371,7 +445,6 @@ class LocalRecommendationService {
     final merged = <VideoItem>[];
     final seenUrls = <String>{};
 
-    // Place latest uploads from starred channels naturally at the top of Feed
     for (final item in favoriteItems) {
       if (seenUrls.add(item.originalUrl)) {
         merged.add(item);
@@ -394,7 +467,12 @@ class LocalRecommendationService {
       }
     }
 
-    return merged;
+    final filtered = quotedPhrases.isNotEmpty
+        ? filterByQuotedPhrases(merged, quotedPhrases)
+        : merged;
+
+    sortNewestFirst(filtered);
+    return filtered;
   }
 
   bool _channelMatchesFilter(
@@ -433,24 +511,14 @@ class LocalRecommendationService {
     final allUploads = <VideoItem>[];
     final seenUrls = <String>{};
     for (final list in perChannelLists) {
-      for (final item in list) {
+      for (final item in list.take(favoriteChannelUploadLimit)) {
         if (seenUrls.add(item.originalUrl)) {
           allUploads.add(item);
         }
       }
     }
 
-    allUploads.sort((a, b) {
-      final aTime = a.publishedAt;
-      final bTime = b.publishedAt;
-      if (aTime != null && bTime != null) {
-        return bTime.compareTo(aTime);
-      }
-      if (bTime != null) return 1;
-      if (aTime != null) return -1;
-      return 0;
-    });
-
+    sortNewestFirst(allUploads);
     return allUploads;
   }
 
@@ -484,6 +552,129 @@ class LocalRecommendationService {
       return code != null ? String.fromCharCode(code) : m.group(0)!;
     });
     return result.trim();
+  }
+
+  DateTime? _parseRelativeDateText(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return null;
+    final lower = raw.trim().toLowerCase();
+    final now = DateTime.now().toUtc();
+    if (lower.contains('just now') || lower.contains('today')) {
+      return now;
+    }
+    if (lower.contains('yesterday')) {
+      return now.subtract(const Duration(days: 1));
+    }
+    final match = RegExp(
+      r'(\d+)\s*(second|sec|minute|min|hour|hr|day|week|wk|month|mo|year|yr)s?',
+    ).firstMatch(lower);
+    if (match == null) return null;
+    final value = int.tryParse(match.group(1) ?? '');
+    final unit = match.group(2) ?? '';
+    if (value == null || value < 0) return null;
+
+    if (unit.startsWith('sec')) {
+      return now.subtract(Duration(seconds: value));
+    }
+    if (unit.startsWith('min')) {
+      return now.subtract(Duration(minutes: value));
+    }
+    if (unit.startsWith('hour') || unit == 'hr') {
+      return now.subtract(Duration(hours: value));
+    }
+    if (unit.startsWith('day')) {
+      return now.subtract(Duration(days: value));
+    }
+    if (unit.startsWith('week') || unit == 'wk') {
+      return now.subtract(Duration(days: value * 7));
+    }
+    if (unit.startsWith('month') || unit == 'mo') {
+      return now.subtract(Duration(days: value * 30));
+    }
+    if (unit.startsWith('year') || unit == 'yr') {
+      return now.subtract(Duration(days: value * 365));
+    }
+    return null;
+  }
+
+  DateTime? _parseFlexibleDate(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    final direct = DateTime.tryParse(trimmed);
+    if (direct != null) return direct.toUtc();
+    final yearOnly = RegExp(r'^(\d{4})$').firstMatch(trimmed);
+    if (yearOnly != null) {
+      final year = int.tryParse(yearOnly.group(1)!);
+      if (year != null) return DateTime.utc(year, 1, 1);
+    }
+    return _parseRelativeDateText(trimmed);
+  }
+
+  Duration? _parseFlexibleDuration(dynamic raw) {
+    if (raw == null) return null;
+    if (raw is num) {
+      final sec = raw.round();
+      return sec > 0 ? Duration(seconds: sec) : null;
+    }
+    final text = raw.toString().trim();
+    if (text.isEmpty) return null;
+
+    final asNum = double.tryParse(text);
+    if (asNum != null) {
+      final sec = asNum.round();
+      return sec > 0 ? Duration(seconds: sec) : null;
+    }
+
+    // Handle HH:MM:SS or MM:SS
+    final parts = text.split(':');
+    if (parts.length == 2 || parts.length == 3) {
+      final parsed = parts.map((p) => double.tryParse(p.trim())).toList();
+      if (parsed.every((v) => v != null && v >= 0)) {
+        int totalSec = 0;
+        if (parsed.length == 3) {
+          totalSec = (parsed[0]!.round() * 3600) +
+              (parsed[1]!.round() * 60) +
+              parsed[2]!.round();
+        } else {
+          totalSec = (parsed[0]!.round() * 60) + parsed[1]!.round();
+        }
+        return totalSec > 0 ? Duration(seconds: totalSec) : null;
+      }
+    }
+
+    // Handle "1h 23m 45s" / "45m" / "90 min"
+    final hMatch = RegExp(r'(\d+)\s*h', caseSensitive: false).firstMatch(text);
+    final mMatch =
+        RegExp(r'(\d+)\s*(?:m|min)', caseSensitive: false).firstMatch(text);
+    final sMatch =
+        RegExp(r'(\d+)\s*(?:s|sec)', caseSensitive: false).firstMatch(text);
+    if (hMatch != null || mMatch != null || sMatch != null) {
+      final h = int.tryParse(hMatch?.group(1) ?? '0') ?? 0;
+      final m = int.tryParse(mMatch?.group(1) ?? '0') ?? 0;
+      final s = int.tryParse(sMatch?.group(1) ?? '0') ?? 0;
+      final total = h * 3600 + m * 60 + s;
+      return total > 0 ? Duration(seconds: total) : null;
+    }
+
+    return null;
+  }
+
+  List<String> _parseStringList(dynamic raw) {
+    if (raw == null) return const [];
+    if (raw is List) {
+      return raw
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+    }
+    if (raw is String) {
+      return raw
+          .split(RegExp(r'[,;]'))
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+    }
+    return const [];
   }
 
   Future<List<VideoItem>> _fetchYouTubeChannelRss(
@@ -541,6 +732,20 @@ class LocalRecommendationService {
           final publishedAt =
               rawPublished != null ? DateTime.tryParse(rawPublished) : null;
 
+          final rawDescription =
+              RegExp(r'<media:description>([\s\S]*?)</media:description>')
+                  .firstMatch(block)
+                  ?.group(1);
+          final description =
+              (rawDescription != null && rawDescription.trim().isNotEmpty)
+                  ? _unescapeXml(rawDescription)
+                  : null;
+
+          final rawDuration = RegExp(r'duration="(\d+)"')
+              .firstMatch(block)
+              ?.group(1);
+          final duration = _parseFlexibleDuration(rawDuration);
+
           final rawThumb =
               RegExp(r'<media:thumbnail[^>]*url="([^"]+)"')
                   .firstMatch(block)
@@ -550,6 +755,12 @@ class LocalRecommendationService {
               ? _unescapeXml(rawThumb)
               : 'https://i.ytimg.com/vi/$videoId/hqdefault.jpg';
 
+          final possibleAi = AiContentDetector.isPossibleAiMetadata(
+            title: title,
+            description: description,
+            channelName: author,
+          );
+
           results.add(
             VideoItem(
               id: 'yt_$videoId',
@@ -558,11 +769,14 @@ class LocalRecommendationService {
               channelId: channelId,
               thumbnailUrl: thumbUrl,
               originalUrl: 'https://www.youtube.com/watch?v=$videoId',
+              duration: duration,
               publishedAt: publishedAt,
+              description: description,
               source: VideoPlatform.youtube,
+              isPossibleAi: possibleAi,
             ),
           );
-          if (results.length >= 5) break;
+          if (results.length >= favoriteChannelUploadLimit) break;
         }
 
         if (results.isNotEmpty) return results;
@@ -592,8 +806,23 @@ class LocalRecommendationService {
           if (videoId.isEmpty) continue;
           final title = raw['title']?.toString().trim() ?? 'YouTube Video';
           final author = raw['author']?.toString().trim() ?? channel.name;
-          final publishedSec = raw['published'] as int?;
+          final publishedSec = raw['published'];
+          final publishedAt = (publishedSec is num && publishedSec > 0)
+              ? DateTime.fromMillisecondsSinceEpoch(
+                  publishedSec.round() * 1000,
+                  isUtc: true,
+                )
+              : _parseRelativeDateText(raw['publishedText']?.toString());
+          final duration = _parseFlexibleDuration(raw['lengthSeconds']);
+          final description = raw['description']?.toString().trim();
+          final tags = _parseStringList(raw['keywords']);
           final thumb = _extractInvidiousThumb(raw, videoId);
+          final possibleAi = AiContentDetector.isPossibleAiMetadata(
+            title: title,
+            description: description,
+            tags: tags,
+            channelName: author,
+          );
           results.add(
             VideoItem(
               id: 'yt_$videoId',
@@ -602,16 +831,15 @@ class LocalRecommendationService {
               channelId: channelId,
               thumbnailUrl: thumb,
               originalUrl: 'https://www.youtube.com/watch?v=$videoId',
-              publishedAt: publishedSec != null
-                  ? DateTime.fromMillisecondsSinceEpoch(
-                      publishedSec * 1000,
-                      isUtc: true,
-                    )
-                  : null,
+              duration: duration,
+              publishedAt: publishedAt,
+              description: description,
+              tags: tags,
               source: VideoPlatform.youtube,
+              isPossibleAi: possibleAi,
             ),
           );
-          if (results.length >= 5) break;
+          if (results.length >= favoriteChannelUploadLimit) break;
         }
         return results;
       } catch (_) {
@@ -636,7 +864,10 @@ class LocalRecommendationService {
       final uri = Uri.https(
         host,
         '/api/v1/video-channels/$handle/videos',
-        {'count': '5', 'sort': '-publishedAt'},
+        {
+          'count': '$favoriteChannelUploadLimit',
+          'sort': '-publishedAt',
+        },
       );
       final res = await http
           .get(uri, headers: _headers)
@@ -657,7 +888,7 @@ class LocalRecommendationService {
             ),
           );
         }
-        if (results.length >= 5) break;
+        if (results.length >= favoriteChannelUploadLimit) break;
       }
       return results;
     } catch (_) {
@@ -677,8 +908,8 @@ class LocalRecommendationService {
         '/user/$userId/videos',
         {
           'fields':
-              'id,title,thumbnail_720_url,thumbnail_480_url,thumbnail_url,owner,owner.screenname,url,created_time',
-          'limit': '5',
+              'id,title,thumbnail_720_url,thumbnail_480_url,thumbnail_url,owner,owner.screenname,url,created_time,duration,description,tags',
+          'limit': '$favoriteChannelUploadLimit',
           'sort': 'recent',
         },
       );
@@ -700,7 +931,10 @@ class LocalRecommendationService {
         final channelName =
             raw['owner.screenname']?.toString().trim() ?? channel.name;
         final ownerId = raw['owner']?.toString().trim() ?? userId;
-        final createdTime = raw['created_time'] as int?;
+        final createdTime = raw['created_time'];
+        final duration = _parseFlexibleDuration(raw['duration']);
+        final description = raw['description']?.toString().trim();
+        final tags = _parseStringList(raw['tags']);
         final thumb = (raw['thumbnail_480_url'] ??
                 raw['thumbnail_720_url'] ??
                 raw['thumbnail_url'])
@@ -709,6 +943,12 @@ class LocalRecommendationService {
             '';
         final url = raw['url']?.toString().trim() ??
             'https://www.dailymotion.com/video/$id';
+        final possibleAi = AiContentDetector.isPossibleAiMetadata(
+          title: title,
+          description: description,
+          tags: tags,
+          channelName: channelName,
+        );
 
         results.add(
           VideoItem(
@@ -718,15 +958,20 @@ class LocalRecommendationService {
             channelId: ownerId,
             thumbnailUrl: thumb,
             originalUrl: url,
-            publishedAt: createdTime != null
+            duration: duration,
+            publishedAt: (createdTime is num && createdTime > 0)
                 ? DateTime.fromMillisecondsSinceEpoch(
-                    createdTime * 1000,
+                    createdTime.round() * 1000,
                     isUtc: true,
                   )
                 : null,
+            description: description,
+            tags: tags,
             source: VideoPlatform.dailymotion,
+            isPossibleAi: possibleAi,
           ),
         );
+        if (results.length >= favoriteChannelUploadLimit) break;
       }
       return results;
     } catch (_) {
@@ -749,9 +994,19 @@ class LocalRecommendationService {
         '/advancedsearch.php',
         <String, dynamic>{
           'q': 'creator:("$sanitized") AND mediatype:(movies)',
-          'fl[]': <String>['identifier', 'title', 'creator', 'publicdate'],
+          'fl[]': <String>[
+            'identifier',
+            'title',
+            'creator',
+            'publicdate',
+            'addeddate',
+            'date',
+            'runtime',
+            'description',
+            'subject',
+          ],
           'sort[]': 'addeddate desc',
-          'rows': '5',
+          'rows': '$favoriteChannelUploadLimit',
           'page': '1',
           'output': 'json',
         },
@@ -775,7 +1030,18 @@ class LocalRecommendationService {
 
         final title = _firstString(raw['title']) ?? identifier;
         final creator = _firstString(raw['creator']) ?? channel.name;
-        final rawDate = _firstString(raw['publicdate']);
+        final rawDate = _firstString(raw['publicdate']) ??
+            _firstString(raw['addeddate']) ??
+            _firstString(raw['date']);
+        final duration = _parseFlexibleDuration(_firstString(raw['runtime']));
+        final description = _firstString(raw['description']);
+        final tags = _parseStringList(raw['subject']);
+        final possibleAi = AiContentDetector.isPossibleAiMetadata(
+          title: title,
+          description: description,
+          tags: tags,
+          channelName: creator,
+        );
 
         results.add(
           VideoItem(
@@ -786,10 +1052,15 @@ class LocalRecommendationService {
             thumbnailUrl: 'https://archive.org/services/img/$identifier',
             originalUrl: 'https://archive.org/details/$identifier',
             instanceHost: 'archive.org',
-            publishedAt: rawDate != null ? DateTime.tryParse(rawDate) : null,
+            duration: duration,
+            publishedAt: _parseFlexibleDate(rawDate),
+            description: description,
+            tags: tags,
             source: VideoPlatform.directStream,
+            isPossibleAi: possibleAi,
           ),
         );
+        if (results.length >= favoriteChannelUploadLimit) break;
       }
       return results;
     } catch (_) {
@@ -926,6 +1197,21 @@ class LocalRecommendationService {
             ? rawThumb
             : 'https://i.ytimg.com/vi/$videoId/hqdefault.jpg';
 
+        final duration = _parseFlexibleDuration(raw['duration']);
+        final uploadedRaw = raw['uploaded'];
+        final publishedAt = (uploadedRaw is num && uploadedRaw > 0)
+            ? DateTime.fromMillisecondsSinceEpoch(
+                uploadedRaw.round(),
+                isUtc: true,
+              )
+            : _parseRelativeDateText(raw['uploadedDate']?.toString());
+        final description = raw['shortDescription']?.toString().trim();
+        final possibleAi = AiContentDetector.isPossibleAiMetadata(
+          title: title,
+          description: description,
+          channelName: uploader,
+        );
+
         results.add(
           VideoItem(
             id: 'yt_$videoId',
@@ -934,7 +1220,11 @@ class LocalRecommendationService {
             channelId: channelId,
             thumbnailUrl: thumb,
             originalUrl: 'https://www.youtube.com/watch?v=$videoId',
+            duration: duration,
+            publishedAt: publishedAt,
+            description: description,
             source: VideoPlatform.youtube,
+            isPossibleAi: possibleAi,
           ),
         );
         if (results.length >= 10) break;
@@ -970,6 +1260,22 @@ class LocalRecommendationService {
         final author = raw['author']?.toString().trim() ?? 'YouTube';
         final authorId = raw['authorId']?.toString().trim();
         final thumb = _extractInvidiousThumb(raw, videoId);
+        final duration = _parseFlexibleDuration(raw['lengthSeconds']);
+        final publishedSec = raw['published'];
+        final publishedAt = (publishedSec is num && publishedSec > 0)
+            ? DateTime.fromMillisecondsSinceEpoch(
+                publishedSec.round() * 1000,
+                isUtc: true,
+              )
+            : _parseRelativeDateText(raw['publishedText']?.toString());
+        final description = raw['description']?.toString().trim();
+        final tags = _parseStringList(raw['keywords']);
+        final possibleAi = AiContentDetector.isPossibleAiMetadata(
+          title: title,
+          description: description,
+          tags: tags,
+          channelName: author,
+        );
 
         results.add(
           VideoItem(
@@ -981,7 +1287,12 @@ class LocalRecommendationService {
                 : null,
             thumbnailUrl: thumb,
             originalUrl: 'https://www.youtube.com/watch?v=$videoId',
+            duration: duration,
+            publishedAt: publishedAt,
+            description: description,
+            tags: tags,
             source: VideoPlatform.youtube,
+            isPossibleAi: possibleAi,
           ),
         );
         if (results.length >= 10) break;
@@ -1097,7 +1408,12 @@ class LocalRecommendationService {
         .trim();
     final channelId =
         (channelMap?['name'] ?? channelMap?['uuid'])?.toString().trim();
-    final publishedRaw = raw['publishedAt']?.toString().trim();
+    final publishedRaw =
+        (raw['publishedAt'] ?? raw['createdAt'])?.toString().trim();
+    final duration = _parseFlexibleDuration(raw['duration']);
+    final description =
+        (raw['description'] ?? raw['truncatedDescription'])?.toString().trim();
+    final tags = _parseStringList(raw['tags']);
 
     final directThumb = raw['thumbnailUrl']?.toString().trim() ??
         raw['previewUrl']?.toString().trim() ??
@@ -1115,6 +1431,14 @@ class LocalRecommendationService {
         ? watchUrlRaw
         : 'https://$host/w/$uuid';
 
+    final possibleAi = AiContentDetector.isPossibleAiMetadata(
+      title: title,
+      description: description,
+      tags: tags,
+      channelName: channel,
+      peerTubeAiFlag: AiContentDetector.hasPeerTubeAiUsage(raw),
+    );
+
     return VideoItem(
       id: 'pt_${host}_$uuid',
       title: title,
@@ -1123,8 +1447,12 @@ class LocalRecommendationService {
       thumbnailUrl: thumbUrl,
       originalUrl: watchUrl,
       instanceHost: host,
+      duration: duration,
       publishedAt: publishedRaw != null ? DateTime.tryParse(publishedRaw) : null,
+      description: description,
+      tags: tags,
       source: VideoPlatform.peertube,
+      isPossibleAi: possibleAi,
     );
   }
 
@@ -1132,7 +1460,7 @@ class LocalRecommendationService {
     final encoded = Uri.encodeQueryComponent(query);
     try {
       final uri = Uri.parse(
-        'https://api.dailymotion.com/videos?search=$encoded&fields=id,title,thumbnail_720_url,thumbnail_480_url,thumbnail_url,owner,owner.screenname,url&limit=10',
+        'https://api.dailymotion.com/videos?search=$encoded&fields=id,title,thumbnail_720_url,thumbnail_480_url,thumbnail_url,owner,owner.screenname,url,duration,created_time,description,tags&limit=10',
       );
       final res = await http
           .get(uri, headers: _headers)
@@ -1152,6 +1480,10 @@ class LocalRecommendationService {
         final channel =
             raw['owner.screenname']?.toString().trim() ?? 'Dailymotion';
         final ownerId = raw['owner']?.toString().trim();
+        final duration = _parseFlexibleDuration(raw['duration']);
+        final createdTime = raw['created_time'];
+        final description = raw['description']?.toString().trim();
+        final tags = _parseStringList(raw['tags']);
         final thumb = (raw['thumbnail_480_url'] ??
                 raw['thumbnail_720_url'] ??
                 raw['thumbnail_url'])
@@ -1160,6 +1492,12 @@ class LocalRecommendationService {
             '';
         final url = raw['url']?.toString().trim() ??
             'https://www.dailymotion.com/video/$id';
+        final possibleAi = AiContentDetector.isPossibleAiMetadata(
+          title: title,
+          description: description,
+          tags: tags,
+          channelName: channel,
+        );
 
         results.add(
           VideoItem(
@@ -1169,7 +1507,17 @@ class LocalRecommendationService {
             channelId: (ownerId != null && ownerId.isNotEmpty) ? ownerId : null,
             thumbnailUrl: thumb,
             originalUrl: url,
+            duration: duration,
+            publishedAt: (createdTime is num && createdTime > 0)
+                ? DateTime.fromMillisecondsSinceEpoch(
+                    createdTime.round() * 1000,
+                    isUtc: true,
+                  )
+                : null,
+            description: description,
+            tags: tags,
             source: VideoPlatform.dailymotion,
+            isPossibleAi: possibleAi,
           ),
         );
       }
@@ -1180,19 +1528,47 @@ class LocalRecommendationService {
   }
 
   Future<List<VideoItem>> _searchInternetArchive(String query) async {
-    final sanitized = query
-        .replaceAll(RegExp(r'[+\-&|!(){}\[\]^"~*?:\\/]'), ' ')
+    final quotedPhrases = extractQuotedPhrases(query);
+    final withoutQuotes = query.replaceAll(_quotedPhraseRegex, ' ');
+    final sanitizedRemainder = withoutQuotes
+        .replaceAll(RegExp(r'[+\-&|!(){}\[\]^"“”~*?:\\/]'), ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
-    if (sanitized.isEmpty) return const [];
+
+    final clauses = <String>[];
+    for (final phrase in quotedPhrases) {
+      final cleanPhrase = phrase
+          .replaceAll(RegExp(r'[+\-&|!(){}\[\]^"“”~*?:\\/]'), ' ')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      if (cleanPhrase.isNotEmpty) {
+        clauses.add('"$cleanPhrase"');
+      }
+    }
+    if (sanitizedRemainder.isNotEmpty) {
+      clauses.add('($sanitizedRemainder)');
+    }
+    if (clauses.isEmpty) return const [];
+
+    final luceneQuery = '${clauses.join(' AND ')} AND mediatype:(movies)';
 
     try {
       final uri = Uri.https(
         'archive.org',
         '/advancedsearch.php',
         <String, dynamic>{
-          'q': '($sanitized) AND mediatype:(movies)',
-          'fl[]': <String>['identifier', 'title', 'creator'],
+          'q': luceneQuery,
+          'fl[]': <String>[
+            'identifier',
+            'title',
+            'creator',
+            'publicdate',
+            'addeddate',
+            'date',
+            'runtime',
+            'description',
+            'subject',
+          ],
           'sort[]': 'downloads desc',
           'rows': '10',
           'page': '1',
@@ -1220,6 +1596,18 @@ class LocalRecommendationService {
         final title = _firstString(raw['title']) ?? identifier;
         final creatorRaw = _firstString(raw['creator']);
         final creator = creatorRaw ?? 'Internet Archive';
+        final rawDate = _firstString(raw['publicdate']) ??
+            _firstString(raw['addeddate']) ??
+            _firstString(raw['date']);
+        final duration = _parseFlexibleDuration(_firstString(raw['runtime']));
+        final description = _firstString(raw['description']);
+        final tags = _parseStringList(raw['subject']);
+        final possibleAi = AiContentDetector.isPossibleAiMetadata(
+          title: title,
+          description: description,
+          tags: tags,
+          channelName: creator,
+        );
 
         results.add(
           VideoItem(
@@ -1230,7 +1618,12 @@ class LocalRecommendationService {
             thumbnailUrl: 'https://archive.org/services/img/$identifier',
             originalUrl: 'https://archive.org/details/$identifier',
             instanceHost: 'archive.org',
+            duration: duration,
+            publishedAt: _parseFlexibleDate(rawDate),
+            description: description,
+            tags: tags,
             source: VideoPlatform.directStream,
+            isPossibleAi: possibleAi,
           ),
         );
         if (results.length >= 10) break;

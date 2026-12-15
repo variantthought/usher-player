@@ -1,16 +1,6 @@
-// ============================================================================
-// TITLE: Usher Thumbnail Fix — Step 2 of 3 (Subscriptions & Discovery Feed)
-// FILE: lib/ui/screens/subscriptions_feed_screen.dart
-// SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\screens\subscriptions_feed_screen.dart
-//
-// WHAT THIS FIXES:
-// - Updates SubscriptionsFeedScreen to use your exact VideoItem fields
-//   (source: VideoPlatform.*, originalUrl) and LocalLibrary bookmark calls
-//   so thumbnail cards, platform badges (YT, PT, DM), filter chips, and
-//   search compile cleanly.
-// ============================================================================
 import 'package:flutter/material.dart';
 import '../../core/models/video_item.dart';
+import '../../core/services/ai_content_detector.dart';
 import '../../core/services/local_recommendation_service.dart';
 import '../../core/storage/local_library.dart';
 import '../../core/storage/secure_vault.dart';
@@ -22,12 +12,14 @@ class SubscriptionsFeedScreen extends StatefulWidget {
   final LocalLibrary library;
   final SecureVault vault;
   final ValueChanged<String> onPlayUrl;
+  final ValueChanged<VideoItem>? onPlayVideo;
 
   const SubscriptionsFeedScreen({
     super.key,
     required this.library,
     required this.vault,
     required this.onPlayUrl,
+    this.onPlayVideo,
   });
 
   @override
@@ -118,6 +110,9 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         }
       }
 
+      // Enforce newest-first (publishedAt descending) across all merged sources.
+      LocalRecommendationService.sortNewestFirst(combined);
+
       if (!mounted) return;
       setState(() {
         _items = combined;
@@ -203,6 +198,77 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     }
   }
 
+  String? _formatDuration(Duration? duration) {
+    if (duration == null || duration.inSeconds <= 0) return null;
+    final hours = duration.inHours;
+    final minutes = duration.inMinutes.remainder(60);
+    final seconds = duration.inSeconds.remainder(60);
+    final secStr = seconds.toString().padLeft(2, '0');
+    if (hours > 0) {
+      final minStr = minutes.toString().padLeft(2, '0');
+      return '$hours:$minStr:$secStr';
+    }
+    return '${duration.inMinutes}:$secStr';
+  }
+
+  ({String label, Color bg, Color fg})? _formatTagStyle(VideoItem item) {
+    final duration = item.duration;
+    if (duration == null || duration.inSeconds <= 0) return null;
+
+    if (duration.inSeconds <= 60) {
+      return (
+        label: 'SHORT',
+        bg: const Color(0xFF6A1B9A),
+        fg: Colors.white,
+      );
+    }
+
+    if (duration.inMinutes >= 45) {
+      final titleLower = item.title.toLowerCase();
+      final tagsLower = item.tags.join(' ').toLowerCase();
+      final isMovie = duration.inMinutes >= 75 ||
+          item.instanceHost == 'archive.org' ||
+          titleLower.contains('movie') ||
+          titleLower.contains('film') ||
+          titleLower.contains('feature') ||
+          tagsLower.contains('movie') ||
+          tagsLower.contains('film');
+      return isMovie
+          ? (
+              label: 'MOVIE',
+              bg: const Color(0xFF1A237E),
+              fg: Colors.amberAccent,
+            )
+          : (
+              label: 'LONG',
+              bg: const Color(0xFF37474F),
+              fg: Colors.white,
+            );
+    }
+
+    return null;
+  }
+
+  String? _formatRelativePublishedAt(DateTime? publishedAt) {
+    if (publishedAt == null) return null;
+    final diff = DateTime.now().toUtc().difference(publishedAt.toUtc());
+    if (diff.isNegative || diff.inMinutes < 1) return 'Just now';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+    if (diff.inHours < 24) return '${diff.inHours}h ago';
+    if (diff.inDays < 7) return '${diff.inDays}d ago';
+    if (diff.inDays < 30) return '${(diff.inDays / 7).floor()}w ago';
+    if (diff.inDays < 365) return '${(diff.inDays / 30).floor()}mo ago';
+    return '${(diff.inDays / 365).floor()}y ago';
+  }
+
+  void _handleCardTap(VideoItem item) {
+    if (widget.onPlayVideo != null) {
+      widget.onPlayVideo!(item);
+    } else {
+      widget.onPlayUrl(item.originalUrl);
+    }
+  }
+
   @override
   void dispose() {
     _searchController.dispose();
@@ -238,7 +304,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                     style: const TextStyle(color: Colors.white, fontSize: 14),
                     decoration: InputDecoration(
                       hintText:
-                          'Search YouTube, PeerTube, Dailymotion, Archive...',
+                          'Search videos (use "quotes" for exact phrase)...',
                       hintStyle: const TextStyle(
                         color: Colors.white38,
                         fontSize: 13,
@@ -331,7 +397,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                     child: Text(
                       _searchController.text.trim().isEmpty
                           ? 'Suggested from local history: "$_activeTopicLabel"'
-                          : 'Results for: "$_activeTopicLabel"',
+                          : 'Results for: $_activeTopicLabel',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
@@ -376,7 +442,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                             child: Padding(
                               padding: const EdgeInsets.all(24),
                               child: Text(
-                                'No thumbnails found for "$_activeTopicLabel". Try another search term or switch platforms.',
+                                'No results found for $_activeTopicLabel. Try another search term or switch platforms.',
                                 textAlign: TextAlign.center,
                                 style: const TextStyle(color: Colors.white54),
                               ),
@@ -420,6 +486,10 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
 
   Widget _buildVideoCard(VideoItem item) {
     final badge = _badgeStyle(item);
+    final formatTag = _formatTagStyle(item);
+    final durationLabel = _formatDuration(item.duration);
+    final relativeTime = _formatRelativePublishedAt(item.publishedAt);
+    final isPossibleAi = AiContentDetector.isPossibleAiItem(item);
     final isSaved = widget.library.isBookmarked(item.originalUrl);
     final isFavoriteChannel = widget.library.isFavoriteVideo(item);
     final thumbUrl = item.thumbnailUrl?.trim() ?? '';
@@ -435,11 +505,11 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
             : BorderSide.none,
       ),
       child: InkWell(
-        onTap: () => widget.onPlayUrl(item.originalUrl),
+        onTap: () => _handleCardTap(item),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // 16:9 Thumbnail + Platform Identification & Favorite Badges
+            // 16:9 Thumbnail + Platform/Format Tags, Favorite Badge & Duration Pill
             AspectRatio(
               aspectRatio: 16 / 9,
               child: Stack(
@@ -472,24 +542,55 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                   Positioned(
                     top: 8,
                     left: 8,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: badge.bg.withValues(alpha: 0.92),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        badge.label,
-                        style: TextStyle(
-                          color: badge.fg,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 0.5,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: badge.bg.withValues(alpha: 0.92),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            badge.label,
+                            style: TextStyle(
+                              color: badge.fg,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.5,
+                            ),
+                          ),
                         ),
-                      ),
+                        if (formatTag != null) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: formatTag.bg.withValues(alpha: 0.92),
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: Colors.white24,
+                                width: 0.6,
+                              ),
+                            ),
+                            child: Text(
+                              formatTag.label,
+                              style: TextStyle(
+                                color: formatTag.fg,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.5,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
                   if (isFavoriteChannel)
@@ -516,11 +617,35 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                         ),
                       ),
                     ),
+                  if (durationLabel != null)
+                    Positioned(
+                      bottom: 8,
+                      right: 8,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.84),
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                        child: Text(
+                          durationLabel,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.3,
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),
 
-            // Title, Channel & Bookmark Action
+            // Title, Channel, Relative Timestamp + Inline Possible AI Pill & Bookmark Action
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
               child: Row(
@@ -547,10 +672,52 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                            color: Colors.white54,
+                            color: Colors.white60,
                             fontSize: 12.5,
                           ),
                         ),
+                        if (relativeTime != null || isPossibleAi) ...[
+                          const SizedBox(height: 4),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              if (relativeTime != null)
+                                Text(
+                                  relativeTime,
+                                  style: const TextStyle(
+                                    color: Colors.white54,
+                                    fontSize: 11.5,
+                                  ),
+                                ),
+                              if (isPossibleAi)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.amber.withValues(alpha: 0.16),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                      color: Colors.amber.withValues(alpha: 0.8),
+                                      width: 0.9,
+                                    ),
+                                  ),
+                                  child: const Text(
+                                    AiContentDetector.badgeLabel,
+                                    style: TextStyle(
+                                      color: Colors.amber,
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: 0.2,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
                       ],
                     ),
                   ),

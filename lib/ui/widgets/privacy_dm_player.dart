@@ -26,10 +26,12 @@ class _PrivacyDmPlayerState extends State<PrivacyDmPlayer> {
 
   late final WebViewController _controller;
   final WebViewCookieManager _cookieManager = WebViewCookieManager();
+  Timer? _loadWatchdog;
 
   bool _isLoading = true;
   bool _isRestricted = false;
-  String _restrictionTitle = 'Playback Restricted by Source';
+  bool _isPlayerReady = false;
+  String _restrictionTitle = PlaybackRestrictionOverlay.defaultTitle;
   String _restrictionMessage =
       'This Dailymotion video is geo-restricted or disabled for third-party playback. Tap Open in Browser to watch externally.';
 
@@ -53,15 +55,23 @@ class _PrivacyDmPlayerState extends State<PrivacyDmPlayer> {
             setState(() => _isLoading = false);
             _injectRestrictionDetector();
           },
+          onHttpError: (HttpResponseError error) {
+            final status = error.response?.statusCode ?? 0;
+            final reqUri = error.request?.uri;
+            final isMainPlayer = reqUri == null ||
+                reqUri.host.toLowerCase() == 'geo.dailymotion.com' ||
+                reqUri.path.contains('player.html');
+            if (status >= 400 && isMainPlayer) {
+              _triggerRestriction(
+                'Dailymotion returned HTTP $status for this embedded player. Tap Open in Browser to watch externally.',
+              );
+            }
+          },
           onWebResourceError: (WebResourceError error) {
-            if (error.isForMainFrame == true && mounted && !_isRestricted) {
-              setState(() {
-                _isLoading = false;
-                _isRestricted = true;
-                _restrictionTitle = 'Playback Restricted by Source';
-                _restrictionMessage =
-                    'Unable to load the Dailymotion player inside Usher (network or platform restriction). Tap Open in Browser to watch externally.';
-              });
+            if (error.isForMainFrame == true) {
+              _triggerRestriction(
+                'Unable to load the Dailymotion player inside Usher (network or platform restriction). Tap Open in Browser to watch externally.',
+              );
             }
           },
           onNavigationRequest: (NavigationRequest request) {
@@ -92,20 +102,47 @@ class _PrivacyDmPlayerState extends State<PrivacyDmPlayer> {
     }
   }
 
-  void _handleBridgeMessage(String raw) {
+  void _triggerRestriction(String message) {
+    _loadWatchdog?.cancel();
     if (!mounted || _isRestricted) return;
+    setState(() {
+      _isLoading = false;
+      _isRestricted = true;
+      _restrictionTitle = PlaybackRestrictionOverlay.defaultTitle;
+      _restrictionMessage = message;
+    });
+  }
+
+  void _startLoadWatchdog() {
+    _loadWatchdog?.cancel();
+    _loadWatchdog = Timer(const Duration(seconds: 10), () {
+      if (!mounted || _isPlayerReady || _isRestricted) return;
+      _triggerRestriction(
+        'Dailymotion playback timed out or was blocked inside Usher. Tap Open in Browser to watch externally.',
+      );
+    });
+  }
+
+  void _handleBridgeMessage(String raw) {
+    if (!mounted) return;
     try {
       final data = jsonDecode(raw) as Map<String, dynamic>;
-      if (data['event']?.toString() == 'restricted') {
+      final event = data['event']?.toString() ?? '';
+      if (event == 'ready') {
+        _isPlayerReady = true;
+        _loadWatchdog?.cancel();
+        if (_isLoading) {
+          setState(() => _isLoading = false);
+        }
+        return;
+      }
+      if (event == 'restricted') {
         final reason = data['reason']?.toString().trim();
-        setState(() {
-          _isLoading = false;
-          _isRestricted = true;
-          _restrictionTitle = 'Playback Restricted by Source';
-          _restrictionMessage = (reason != null && reason.isNotEmpty)
+        _triggerRestriction(
+          (reason != null && reason.isNotEmpty)
               ? reason
-              : 'This Dailymotion video is geo-restricted or disabled for third-party playback. Tap Open in Browser to watch externally.';
-        });
+              : 'This Dailymotion video is geo-restricted or disabled for third-party playback. Tap Open in Browser to watch externally.',
+        );
       }
     } catch (_) {}
   }
@@ -115,6 +152,14 @@ class _PrivacyDmPlayerState extends State<PrivacyDmPlayer> {
       (function() {
         if (window.__usherDmHooked) return;
         window.__usherDmHooked = true;
+        var notifiedReady = false;
+        function notifyReady() {
+          if (notifiedReady || !window.UsherDmBridge) return;
+          notifiedReady = true;
+          try {
+            window.UsherDmBridge.postMessage(JSON.stringify({ event: 'ready' }));
+          } catch (_) {}
+        }
         function notifyRestricted(reason) {
           if (!window.UsherDmBridge) return;
           try {
@@ -128,37 +173,84 @@ class _PrivacyDmPlayerState extends State<PrivacyDmPlayer> {
           try {
             var payload = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
             if (!payload || typeof payload !== 'object') return;
+            var evName = String(payload.event || payload.type || '').toLowerCase();
+            if (evName === 'apiready' || evName === 'playback_ready' ||
+                evName === 'video_start' || evName === 'playing' ||
+                evName === 'start' || evName === 'ad_start') {
+              notifyReady();
+            }
             var code = String(payload.code || (payload.error && payload.error.code) || '').toUpperCase();
             var rawMsg = String(payload.message || (payload.error && payload.error.message) || '');
             var lower = rawMsg.toLowerCase();
-            if (code === 'DM002' || code === 'DM004' || code === 'DM005' ||
-                code === 'DM006' || code === 'DM007' || code === 'DM008' ||
+            if (code === 'DM001' || code === 'DM002' || code === 'DM003' ||
+                code === 'DM004' || code === 'DM005' || code === 'DM006' ||
+                code === 'DM007' || code === 'DM008' || code === 'DM009' ||
+                evName === 'error' ||
                 lower.indexOf('geo') !== -1 ||
                 lower.indexOf('syndication') !== -1 ||
                 lower.indexOf('not available in your country') !== -1 ||
-                lower.indexOf('embed') !== -1) {
+                lower.indexOf('embed') !== -1 ||
+                lower.indexOf('blocked') !== -1 ||
+                lower.indexOf('forbidden') !== -1) {
               notifyRestricted(rawMsg || 'This Dailymotion video is geo-restricted or disabled for third-party playback.');
             }
           } catch (_) {}
         });
-        function scanDomForRestriction() {
+        function attachVideoErrorHooks() {
           try {
+            var videos = document.querySelectorAll('video');
+            for (var i = 0; i < videos.length; i++) {
+              var v = videos[i];
+              if (!v.__usherBound) {
+                v.__usherBound = true;
+                v.addEventListener('error', function() {
+                  notifyRestricted('Dailymotion stream failed to play inside Usher. Tap Open in Browser to watch externally.');
+                });
+                v.addEventListener('loadeddata', notifyReady);
+                v.addEventListener('playing', notifyReady);
+              }
+              if (v.readyState >= 1 || (v.videoWidth > 0 && v.videoHeight > 0)) {
+                notifyReady();
+              }
+            }
+          } catch (_) {}
+        }
+        function scanDomForRestriction(isFinalCheck) {
+          try {
+            attachVideoErrorHooks();
             var text = (document.body && document.body.innerText) ? document.body.innerText.toLowerCase() : '';
-            if (!text) return;
-            if (text.indexOf('not available in your country') !== -1 ||
+            if (text && (
+                text.indexOf('not available in your country') !== -1 ||
                 text.indexOf('geographically restricted') !== -1 ||
                 text.indexOf('geo-restricted') !== -1 ||
                 text.indexOf('embedding disabled') !== -1 ||
                 text.indexOf('cannot be embedded') !== -1 ||
                 text.indexOf('syndication') !== -1 ||
                 text.indexOf('this video is private') !== -1 ||
-                text.indexOf('content has been deleted') !== -1) {
+                text.indexOf('content has been deleted') !== -1 ||
+                text.indexOf('content is not available') !== -1 ||
+                text.indexOf('video unavailable') !== -1 ||
+                text.indexOf('playback error') !== -1 ||
+                text.indexOf('access denied') !== -1)) {
               notifyRestricted('This Dailymotion video is geo-restricted, private, or disabled for third-party playback.');
+              return;
+            }
+            var mediaEl = document.querySelector('video, iframe, [class*="player"], [id*="player"]');
+            if (mediaEl) {
+              var rect = mediaEl.getBoundingClientRect();
+              if (rect && rect.width > 40 && rect.height > 40) {
+                notifyReady();
+                return;
+              }
+            }
+            if (isFinalCheck && !notifiedReady) {
+              notifyRestricted('Dailymotion player failed to initialize inside Usher. Tap Open in Browser to watch externally.');
             }
           } catch (_) {}
         }
-        setTimeout(scanDomForRestriction, 1800);
-        setTimeout(scanDomForRestriction, 4000);
+        setTimeout(function() { scanDomForRestriction(false); }, 1500);
+        setTimeout(function() { scanDomForRestriction(false); }, 4000);
+        setTimeout(function() { scanDomForRestriction(true); }, 7500);
       })();
     ''';
     try {
@@ -175,24 +267,22 @@ class _PrivacyDmPlayerState extends State<PrivacyDmPlayer> {
   }
 
   Future<void> _verifyAndLoad(String rawVideoId) async {
+    _loadWatchdog?.cancel();
     final cleanId = rawVideoId.trim();
     if (mounted) {
       setState(() {
         _isLoading = true;
         _isRestricted = false;
+        _isPlayerReady = false;
       });
     }
 
     await _clearSession();
 
     if (cleanId.isEmpty) {
-      if (!mounted) return;
-      setState(() {
-        _isLoading = false;
-        _isRestricted = true;
-        _restrictionMessage =
-            'Invalid Dailymotion link format. Tap Open in Browser to view externally.';
-      });
+      _triggerRestriction(
+        'Invalid Dailymotion link format. Tap Open in Browser to view externally.',
+      );
       return;
     }
 
@@ -214,14 +304,10 @@ class _PrivacyDmPlayerState extends State<PrivacyDmPlayer> {
 
       if (!mounted) return;
 
-      if (res.statusCode == 404) {
-        setState(() {
-          _isLoading = false;
-          _isRestricted = true;
-          _restrictionTitle = 'Video Unavailable';
-          _restrictionMessage =
-              'This Dailymotion video has been deleted or is unavailable.';
-        });
+      if (res.statusCode == 404 || res.statusCode == 403) {
+        _triggerRestriction(
+          'This Dailymotion video is unavailable, geo-blocked, or deleted. Tap Open in Browser to check externally.',
+        );
         return;
       }
 
@@ -232,23 +318,15 @@ class _PrivacyDmPlayerState extends State<PrivacyDmPlayer> {
           final isPrivate = decoded['private'] == true;
           final status = decoded['status']?.toString().toLowerCase() ?? '';
           if (allowEmbed == false) {
-            setState(() {
-              _isLoading = false;
-              _isRestricted = true;
-              _restrictionTitle = 'Playback Restricted by Source';
-              _restrictionMessage =
-                  'The video owner disabled third-party syndication/embedding on Dailymotion. Tap Open in Browser to watch externally.';
-            });
+            _triggerRestriction(
+              'The video owner disabled third-party syndication/embedding on Dailymotion. Tap Open in Browser to watch externally.',
+            );
             return;
           }
           if (isPrivate || status == 'deleted' || status == 'rejected') {
-            setState(() {
-              _isLoading = false;
-              _isRestricted = true;
-              _restrictionTitle = 'Video Unavailable or Private';
-              _restrictionMessage =
-                  'This Dailymotion video is private or removed. Tap Open in Browser to view externally.';
-            });
+            _triggerRestriction(
+              'This Dailymotion video is private or removed. Tap Open in Browser to view externally.',
+            );
             return;
           }
         }
@@ -256,6 +334,8 @@ class _PrivacyDmPlayerState extends State<PrivacyDmPlayer> {
     } catch (_) {}
 
     if (!mounted) return;
+
+    _startLoadWatchdog();
 
     final playerUri = Uri.https(
       'geo.dailymotion.com',
@@ -267,6 +347,7 @@ class _PrivacyDmPlayerState extends State<PrivacyDmPlayer> {
 
   @override
   void dispose() {
+    _loadWatchdog?.cancel();
     _clearSession();
     super.dispose();
   }
@@ -297,9 +378,7 @@ class _PrivacyDmPlayerState extends State<PrivacyDmPlayer> {
               externalUrl: watchUrl,
               title: _restrictionTitle,
               message: _restrictionMessage,
-              onDismiss: () {
-                if (mounted) setState(() => _isRestricted = false);
-              },
+              onRetry: () => _verifyAndLoad(widget.videoId),
             ),
         ],
       ),

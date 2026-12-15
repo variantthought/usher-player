@@ -1,17 +1,4 @@
-// ============================================================================
-// TITLE: Usher Core Hardening — Universal Restriction Overlay in Native Stream Player (Step 3 of 4)
-// FILE: lib/ui/widgets/native_stream_player.dart
-// SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\widgets\native_stream_player.dart
-//
-// WHAT THIS FILE DOES:
-// - Plays PeerTube, Dailymotion, and direct HLS (.m3u8) / MP4 streams via
-//   Android/iOS hardware video_player + chewie with standard browser headers
-//   (User-Agent + Referer) so CDNs do not block requests with HTTP 403.
-// - Replaces raw red error text with the shared PlaybackRestrictionOverlay
-//   whenever a stream fails, is geo-blocked, or returns HTTP 401/403/451,
-//   giving the user a one-tap 'Open in Browser' fallback using the original
-//   pasted sourceUrl.
-// ============================================================================
+import 'dart:async';
 import 'package:chewie/chewie.dart';
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
@@ -21,12 +8,14 @@ class NativeStreamPlayer extends StatefulWidget {
   final String streamUrl;
   final String? originalUrl;
   final String? referer;
+  final VoidCallback? onFallbackRequested;
 
   const NativeStreamPlayer({
     super.key,
     required this.streamUrl,
     this.originalUrl,
     this.referer,
+    this.onFallbackRequested,
   });
 
   @override
@@ -40,7 +29,10 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
 
   VideoPlayerController? _videoController;
   ChewieController? _chewieController;
+  Timer? _stallWatchdog;
   bool _isRestricted = false;
+  bool _hasProgressed = false;
+  bool _didInvokeFallback = false;
   String _restrictionMessage =
       'This stream cannot play inside Usher because the platform, rights holder, or region restricted third-party playback.';
 
@@ -59,23 +51,38 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
     }
   }
 
+  void _handleFailure(String message) {
+    _stallWatchdog?.cancel();
+    if (!mounted) return;
+    if (widget.onFallbackRequested != null && !_didInvokeFallback) {
+      _didInvokeFallback = true;
+      widget.onFallbackRequested!();
+      return;
+    }
+    if (!_isRestricted) {
+      setState(() {
+        _isRestricted = true;
+        _restrictionMessage = message;
+      });
+    }
+  }
+
   Future<void> _initPlayer() async {
+    _stallWatchdog?.cancel();
     if (mounted) {
       setState(() {
         _isRestricted = false;
+        _hasProgressed = false;
+        _didInvokeFallback = false;
       });
     }
 
     final cleanStreamUrl = widget.streamUrl.trim();
     final uri = Uri.tryParse(cleanStreamUrl);
     if (uri == null || !uri.hasScheme) {
-      if (mounted) {
-        setState(() {
-          _isRestricted = true;
-          _restrictionMessage =
-              'Invalid or blocked stream address returned by this platform.';
-        });
-      }
+      _handleFailure(
+        'Invalid or blocked stream address returned by this platform. Tap Open in Browser to watch externally.',
+      );
       return;
     }
 
@@ -85,8 +92,9 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
         'Referer': widget.referer!.trim(),
     };
 
+    VideoPlayerController? videoCtrl;
     try {
-      final videoCtrl = VideoPlayerController.networkUrl(
+      videoCtrl = VideoPlayerController.networkUrl(
         uri,
         httpHeaders: headers,
       );
@@ -97,18 +105,39 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
         return;
       }
 
-      videoCtrl.addListener(() {
-        if (videoCtrl.value.hasError && mounted && !_isRestricted) {
-          setState(() {
-            _isRestricted = true;
-            _restrictionMessage =
-                'Playback was blocked or interrupted by the streaming source.';
-          });
+      if (videoCtrl.value.hasError ||
+          (videoCtrl.value.size.width == 0 &&
+              videoCtrl.value.size.height == 0 &&
+              videoCtrl.value.duration == Duration.zero)) {
+        await videoCtrl.dispose();
+        _handleFailure(
+          'This stream returned an empty or unsupported video track. Tap Open in Browser to watch externally.',
+        );
+        return;
+      }
+
+      final activeCtrl = videoCtrl;
+      activeCtrl.addListener(() {
+        if (!mounted) return;
+        final val = activeCtrl.value;
+        if (val.position > Duration.zero) {
+          _hasProgressed = true;
+          _stallWatchdog?.cancel();
+        }
+        if (val.hasError) {
+          _handleFailure(
+            'Playback was blocked or interrupted by the streaming source. Tap Open in Browser to watch externally.',
+          );
         }
       });
 
+      final fallbackUrl = (widget.originalUrl != null &&
+              widget.originalUrl!.trim().isNotEmpty)
+          ? widget.originalUrl!.trim()
+          : widget.streamUrl.trim();
+
       final chewieCtrl = ChewieController(
-        videoPlayerController: videoCtrl,
+        videoPlayerController: activeCtrl,
         autoPlay: true,
         looping: false,
         allowFullScreen: true,
@@ -119,29 +148,55 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
           bufferedColor: Colors.white24,
           backgroundColor: Colors.white12,
         ),
+        errorBuilder: (context, errorMessage) {
+          return PlaybackRestrictionOverlay(
+            externalUrl: fallbackUrl,
+            title: PlaybackRestrictionOverlay.defaultTitle,
+            message:
+                'This stream could not play inside Usher. Tap Open in Browser to watch externally.',
+            onRetry: () {
+              _disposeControllers();
+              _initPlayer();
+            },
+          );
+        },
       );
 
       setState(() {
-        _videoController = videoCtrl;
+        _videoController = activeCtrl;
         _chewieController = chewieCtrl;
       });
+
+      // Guard against streams that initialize headers but stall on a black frame.
+      _stallWatchdog = Timer(const Duration(seconds: 10), () {
+        if (!mounted || _hasProgressed || _isRestricted) return;
+        final val = _videoController?.value;
+        if (val == null ||
+            val.hasError ||
+            (val.position == Duration.zero && val.isBuffering)) {
+          _handleFailure(
+            'This stream timed out before playback started. Tap Open in Browser to watch externally.',
+          );
+        }
+      });
     } catch (e) {
+      await videoCtrl?.dispose();
       if (!mounted) return;
       final lowerError = e.toString().toLowerCase();
       final isHttpBlock = lowerError.contains('403') ||
           lowerError.contains('401') ||
           lowerError.contains('451') ||
           lowerError.contains('forbidden');
-      setState(() {
-        _isRestricted = true;
-        _restrictionMessage = isHttpBlock
-            ? 'Access denied by the streaming server (copyright, geo-block, or hotlink restriction).'
-            : 'This stream could not play inside Usher because the source restricted or timed out playback.';
-      });
+      _handleFailure(
+        isHttpBlock
+            ? 'Access denied by the streaming server (copyright, geo-block, or hotlink restriction). Tap Open in Browser to watch externally.'
+            : 'This stream could not play inside Usher because the source restricted or timed out playback. Tap Open in Browser to watch externally.',
+      );
     }
   }
 
   void _disposeControllers() {
+    _stallWatchdog?.cancel();
     _chewieController?.dispose();
     _videoController?.dispose();
     _chewieController = null;
@@ -170,7 +225,8 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
         children: [
           if (_chewieController != null &&
               _videoController != null &&
-              _videoController!.value.isInitialized)
+              _videoController!.value.isInitialized &&
+              !_isRestricted)
             Positioned.fill(
               child: Chewie(controller: _chewieController!),
             )
@@ -180,10 +236,11 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
             Positioned.fill(
               child: PlaybackRestrictionOverlay(
                 externalUrl: fallbackUrl,
-                title: 'Playback Restricted by Source',
+                title: PlaybackRestrictionOverlay.defaultTitle,
                 message: _restrictionMessage,
-                onDismiss: () {
-                  if (mounted) setState(() => _isRestricted = false);
+                onRetry: () {
+                  _disposeControllers();
+                  _initPlayer();
                 },
               ),
             ),
@@ -192,10 +249,3 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
     );
   }
 }
-
-// ============================================================================
-// NEXT STEP:
-// Replace C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\widgets\native_stream_player.dart
-// with this code and press Ctrl + S.
-// Reply "done" for Step 4 of 4 (lib/ui/screens/unified_player_screen.dart).
-// ============================================================================

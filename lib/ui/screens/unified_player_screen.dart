@@ -1,8 +1,3 @@
-// ============================================================================
-// TITLE: Usher Core Fix — Match PlayerRouter.parseUrl & PrivacyYtPlayer Signature
-// FILE: lib/ui/screens/unified_player_screen.dart
-// SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\screens\unified_player_screen.dart
-// ============================================================================
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
@@ -10,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:webview_flutter/webview_flutter.dart';
 import '../../core/models/video_item.dart';
+import '../../core/services/ai_content_detector.dart';
 import '../../core/storage/local_library.dart';
 import '../../router/player_router.dart';
 import '../widgets/native_stream_player.dart';
@@ -17,14 +13,29 @@ import '../widgets/playback_restriction_overlay.dart';
 import '../widgets/privacy_dm_player.dart';
 import '../widgets/privacy_yt_player.dart';
 
+typedef _ResolvedVideoMetadata = ({
+  String? title,
+  String? channelName,
+  String? channelId,
+  String? thumbnailUrl,
+  String? instanceHost,
+  String? description,
+  List<String> tags,
+  bool isPeerTubeAiFlagged,
+});
+
 class UnifiedPlayerScreen extends StatefulWidget {
   final String? initialUrl;
+  final VideoItem? initialVideoItem;
+  final int playRequestNonce;
   final LocalLibrary? library;
   final bool isActiveTab;
 
   const UnifiedPlayerScreen({
     super.key,
     this.initialUrl,
+    this.initialVideoItem,
+    this.playRequestNonce = 0,
     this.library,
     this.isActiveTab = true,
   });
@@ -33,7 +44,8 @@ class UnifiedPlayerScreen extends StatefulWidget {
   State<UnifiedPlayerScreen> createState() => _UnifiedPlayerScreenState();
 }
 
-class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
+class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
+    with SingleTickerProviderStateMixin {
   static const String _browserUserAgent =
       'Mozilla/5.0 (Linux; Android 13; SM-N986B) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
@@ -45,15 +57,26 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
   ];
 
   late final TextEditingController _urlController;
+  late final AnimationController _aiPulseController;
+  late final Animation<double> _aiPulseAnimation;
+  Timer? _aiPulseStopTimer;
+
   ParsedVideoRoute? _activeRoute;
   String? _resolvedStreamUrl;
   String? _peerTubeEmbedUrl;
   String? _archiveEmbedUrl;
+  String? _pendingFallbackPeerTubeEmbedUrl;
+  String? _pendingFallbackArchiveEmbedUrl;
   String? _resolvedTitle;
   String? _resolvedChannelName;
   String? _resolvedChannelId;
   String? _resolvedThumbnailUrl;
   String? _resolvedInstanceHost;
+  String? _resolvedDescription;
+  List<String> _resolvedTags = const [];
+  bool _isPossibleAi = false;
+  bool _wasInitiallyPossibleAi = false;
+  bool _isAiPillPulsing = false;
   bool _isResolving = false;
   bool _isTogglingFavorite = false;
   String? _restrictionMessage;
@@ -65,8 +88,16 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
   void initState() {
     super.initState();
     _urlController = TextEditingController(text: widget.initialUrl ?? '');
+    _aiPulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 900),
+    );
+    _aiPulseAnimation = CurvedAnimation(
+      parent: _aiPulseController,
+      curve: Curves.easeInOut,
+    );
     if (widget.initialUrl != null && widget.initialUrl!.trim().isNotEmpty) {
-      _loadUrl(widget.initialUrl!);
+      _loadUrl(widget.initialUrl!, seedItem: widget.initialVideoItem);
     }
   }
 
@@ -74,10 +105,51 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
   void didUpdateWidget(covariant UnifiedPlayerScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     final incoming = widget.initialUrl?.trim() ?? '';
-    if (incoming.isNotEmpty && incoming != (oldWidget.initialUrl?.trim() ?? '')) {
+    final urlChanged =
+        incoming.isNotEmpty && incoming != (oldWidget.initialUrl?.trim() ?? '');
+    final nonceChanged =
+        incoming.isNotEmpty && widget.playRequestNonce != oldWidget.playRequestNonce;
+    if (urlChanged || nonceChanged) {
       _urlController.text = incoming;
-      _loadUrl(incoming);
+      _loadUrl(incoming, seedItem: widget.initialVideoItem);
     }
+  }
+
+  void _stopAiPillPulse() {
+    _aiPulseStopTimer?.cancel();
+    _aiPulseStopTimer = null;
+    if (_aiPulseController.isAnimating) {
+      _aiPulseController.stop();
+    }
+    _aiPulseController.value = 0.0;
+    _isAiPillPulsing = false;
+  }
+
+  void _startAiPillPulseForTenSeconds() {
+    _aiPulseStopTimer?.cancel();
+    _isAiPillPulsing = true;
+    _aiPulseController.repeat(reverse: true);
+    _aiPulseStopTimer = Timer(const Duration(seconds: 10), () {
+      if (!mounted) return;
+      setState(() {
+        _stopAiPillPulse();
+      });
+    });
+  }
+
+  void _applyAiDetectionResult({
+    required bool detected,
+    required int nonce,
+  }) {
+    if (!mounted || nonce != _loadNonce || !detected) return;
+    final newlyDetectedInWatchMetadata =
+        !_wasInitiallyPossibleAi && !_isPossibleAi;
+    setState(() {
+      _isPossibleAi = true;
+      if (newlyDetectedInWatchMetadata) {
+        _startAiPillPulseForTenSeconds();
+      }
+    });
   }
 
   String _platformLabel(VideoPlatform platform) {
@@ -102,6 +174,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     String? channelId,
     String? thumbnailUrl,
     String? instanceHost,
+    String? description,
+    List<String>? tags,
+    bool? isPossibleAi,
   }) {
     final label = _platformLabel(route.platform);
     final resolvedTitle = title?.trim();
@@ -138,6 +213,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
                 ? parsedUri.host
                 : null));
 
+    final effectiveDesc = description ?? _resolvedDescription;
+    final effectiveTags = tags ?? _resolvedTags;
+    final effectiveAi = isPossibleAi ?? _isPossibleAi;
+
     return VideoItem(
       id: '${label.toLowerCase()}_${route.videoId.isNotEmpty ? route.videoId : route.originalUrl.hashCode}',
       title: cleanTitle,
@@ -147,7 +226,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       originalUrl: route.originalUrl,
       streamUrl: _resolvedStreamUrl,
       instanceHost: host,
+      description: effectiveDesc,
+      tags: effectiveTags,
       source: route.platform,
+      isPossibleAi: effectiveAi,
     );
   }
 
@@ -173,14 +255,38 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     return null;
   }
 
-  Future<
-      ({
-        String? title,
-        String? channelName,
-        String? channelId,
-        String? thumbnailUrl,
-        String? instanceHost,
-      })> _fetchVideoMetadata(ParsedVideoRoute route) async {
+  List<String> _parseMetadataStringList(dynamic value) {
+    if (value == null) return const [];
+    if (value is List) {
+      return value
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+    }
+    if (value is String) {
+      return value
+          .split(RegExp(r'[,;]'))
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+    }
+    return const [];
+  }
+
+  _ResolvedVideoMetadata get _emptyMetadata => (
+        title: null,
+        channelName: null,
+        channelId: null,
+        thumbnailUrl: null,
+        instanceHost: null,
+        description: null,
+        tags: const <String>[],
+        isPeerTubeAiFlagged: false,
+      );
+
+  Future<_ResolvedVideoMetadata> _fetchVideoMetadata(
+    ParsedVideoRoute route,
+  ) async {
     if (_isArchiveOrgDetailsUrl(route.originalUrl)) {
       return _fetchArchiveOrgMetadata(route.originalUrl);
     }
@@ -193,13 +299,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
         return _fetchPeerTubeMetadata(route);
       case VideoPlatform.directStream:
       case VideoPlatform.unknown:
-        return (
-          title: null,
-          channelName: null,
-          channelId: null,
-          thumbnailUrl: null,
-          instanceHost: null,
-        );
+        return _emptyMetadata;
     }
   }
 
@@ -218,30 +318,88 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     return null;
   }
 
-  Future<
-      ({
-        String? title,
-        String? channelName,
-        String? channelId,
-        String? thumbnailUrl,
-        String? instanceHost,
-      })> _fetchYouTubeMetadata(ParsedVideoRoute route) async {
-    final videoId = route.videoId.trim();
-    if (videoId.isEmpty) {
-      return (
-        title: null,
-        channelName: null,
-        channelId: null,
-        thumbnailUrl: null,
-        instanceHost: null,
-      );
+  String _unescapeHtmlAttr(String input) {
+    return input
+        .replaceAll('&amp;', '&')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&#39;', "'")
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll(r'\n', '\n')
+        .trim();
+  }
+
+  ({String? description, List<String> tags}) _extractYouTubeWatchTextMeta(
+    String html,
+  ) {
+    String? description;
+    final tags = <String>[];
+
+    final shortDescMatch = RegExp(
+      r'"shortDescription"\s*:\s*"((?:\\.|[^"\\])*)"',
+    ).firstMatch(html);
+    if (shortDescMatch != null) {
+      try {
+        final decoded = jsonDecode('"${shortDescMatch.group(1)}"');
+        if (decoded is String && decoded.trim().isNotEmpty) {
+          description = decoded.trim();
+        }
+      } catch (_) {}
     }
+
+    if (description == null || description.isEmpty) {
+      final metaDesc = RegExp(
+        r'<meta\s+name="description"\s+content="([^"]*)"',
+        caseSensitive: false,
+      ).firstMatch(html);
+      final raw = metaDesc?.group(1);
+      if (raw != null && raw.trim().isNotEmpty) {
+        description = _unescapeHtmlAttr(raw);
+      }
+    }
+
+    final jsonKeywordsMatch = RegExp(
+      r'"keywords"\s*:\s*\[([^\]]{1,2000})\]',
+    ).firstMatch(html);
+    if (jsonKeywordsMatch != null) {
+      try {
+        final decoded = jsonDecode('[${jsonKeywordsMatch.group(1)}]');
+        if (decoded is List) {
+          for (final item in decoded) {
+            final clean = item.toString().trim();
+            if (clean.isNotEmpty) tags.add(clean);
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (tags.isEmpty) {
+      final metaKw = RegExp(
+        r'<meta\s+name="keywords"\s+content="([^"]*)"',
+        caseSensitive: false,
+      ).firstMatch(html);
+      final raw = metaKw?.group(1);
+      if (raw != null && raw.trim().isNotEmpty) {
+        tags.addAll(_parseMetadataStringList(_unescapeHtmlAttr(raw)));
+      }
+    }
+
+    return (description: description, tags: tags);
+  }
+
+  Future<_ResolvedVideoMetadata> _fetchYouTubeMetadata(
+    ParsedVideoRoute route,
+  ) async {
+    final videoId = route.videoId.trim();
+    if (videoId.isEmpty) return _emptyMetadata;
 
     final watchUrl = 'https://www.youtube.com/watch?v=$videoId';
     String? title;
     String? channelName;
     String? channelId;
     String? thumbnailUrl;
+    String? description;
+    List<String> tags = const [];
 
     // 1. Public oEmbed (YouTube + noembed fallback)
     final endpoints = <Uri>[
@@ -288,27 +446,34 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       } catch (_) {}
     }
 
-    // 2. Extract UC... channelId from YouTube watch page if oEmbed returned @handle
-    if (channelId == null || channelId.isEmpty) {
-      try {
-        final res = await http.get(
-          Uri.parse(watchUrl),
-          headers: const {
-            'User-Agent': _browserUserAgent,
-            'Accept': 'text/html',
-          },
-        ).timeout(const Duration(seconds: 6));
-        if (res.statusCode == 200) {
-          channelId = _extractYouTubeChannelIdFromText(res.body);
+    // 2. Fetch YouTube watch page for UC... channelId + full description & keywords
+    try {
+      final res = await http.get(
+        Uri.parse(watchUrl),
+        headers: const {
+          'User-Agent': _browserUserAgent,
+          'Accept': 'text/html',
+        },
+      ).timeout(const Duration(seconds: 6));
+      if (res.statusCode == 200) {
+        channelId ??= _extractYouTubeChannelIdFromText(res.body);
+        final watchMeta = _extractYouTubeWatchTextMeta(res.body);
+        if (watchMeta.description != null &&
+            watchMeta.description!.isNotEmpty) {
+          description ??= watchMeta.description;
         }
-      } catch (_) {}
-    }
+        if (watchMeta.tags.isNotEmpty) {
+          tags = watchMeta.tags;
+        }
+      }
+    } catch (_) {}
 
-    // 3. Invidious mirror fallback for channelId/title/author
+    // 3. Invidious mirror fallback for channelId/title/author/description/keywords
     if (channelId == null ||
         channelId.isEmpty ||
         title == null ||
-        title.isEmpty) {
+        title.isEmpty ||
+        (description == null && tags.isEmpty)) {
       for (final base in _invidiousMetaMirrors) {
         try {
           final uri = Uri.parse('$base/api/v1/videos/$videoId');
@@ -327,6 +492,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
           final invTitle = decoded['title']?.toString().trim();
           final invAuthor = decoded['author']?.toString().trim();
           final invAuthorId = decoded['authorId']?.toString().trim();
+          final invDesc = decoded['description']?.toString().trim();
+          final invKeywords = _parseMetadataStringList(decoded['keywords']);
           if (invTitle != null && invTitle.isNotEmpty) title ??= invTitle;
           if (invAuthor != null && invAuthor.isNotEmpty) {
             channelName ??= invAuthor;
@@ -334,7 +501,17 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
           if (invAuthorId != null && invAuthorId.isNotEmpty) {
             channelId ??= invAuthorId;
           }
-          if (channelId != null && channelId.isNotEmpty) break;
+          if (invDesc != null && invDesc.isNotEmpty) {
+            description ??= invDesc;
+          }
+          if (tags.isEmpty && invKeywords.isNotEmpty) {
+            tags = invKeywords;
+          }
+          if (channelId != null &&
+              channelId.isNotEmpty &&
+              (description != null || tags.isNotEmpty)) {
+            break;
+          }
         } catch (_) {}
       }
     }
@@ -345,38 +522,28 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       channelId: channelId,
       thumbnailUrl: thumbnailUrl,
       instanceHost: null,
+      description: description,
+      tags: tags,
+      isPeerTubeAiFlagged: false,
     );
   }
 
-  Future<
-      ({
-        String? title,
-        String? channelName,
-        String? channelId,
-        String? thumbnailUrl,
-        String? instanceHost,
-      })> _fetchDailymotionMetadata(ParsedVideoRoute route) async {
+  Future<_ResolvedVideoMetadata> _fetchDailymotionMetadata(
+    ParsedVideoRoute route,
+  ) async {
     final videoId = route.videoId.trim();
-    if (videoId.isEmpty) {
-      return (
-        title: null,
-        channelName: null,
-        channelId: null,
-        thumbnailUrl: null,
-        instanceHost: null,
-      );
-    }
+    if (videoId.isEmpty) return _emptyMetadata;
 
     final watchUrl = 'https://www.dailymotion.com/video/$videoId';
 
-    // 1. Public Dailymotion REST API
+    // 1. Public Dailymotion REST API (including description & tags for watch metadata)
     try {
       final apiUri = Uri.https(
         'api.dailymotion.com',
         '/video/$videoId',
         {
           'fields':
-              'title,owner,owner.screenname,owner.username,thumbnail_480_url',
+              'title,owner,owner.screenname,owner.username,thumbnail_480_url,description,tags',
         },
       );
       final res = await http.get(
@@ -400,6 +567,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
                   ?.toString()
                   .trim();
           final thumb = decoded['thumbnail_480_url']?.toString().trim();
+          final description = decoded['description']?.toString().trim();
+          final tags = _parseMetadataStringList(decoded['tags']);
           if ((title != null && title.isNotEmpty) ||
               (channelId != null && channelId.isNotEmpty)) {
             return (
@@ -411,6 +580,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
                   : null,
               thumbnailUrl: (thumb != null && thumb.isNotEmpty) ? thumb : null,
               instanceHost: 'api.dailymotion.com',
+              description: (description != null && description.isNotEmpty)
+                  ? description
+                  : null,
+              tags: tags,
+              isPeerTubeAiFlagged: false,
             );
           }
         }
@@ -451,41 +625,25 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
               channelId: (dmUser != null && dmUser.isNotEmpty) ? dmUser : null,
               thumbnailUrl: (thumb != null && thumb.isNotEmpty) ? thumb : null,
               instanceHost: 'api.dailymotion.com',
+              description: null,
+              tags: const <String>[],
+              isPeerTubeAiFlagged: false,
             );
           }
         }
       }
     } catch (_) {}
 
-    return (
-      title: null,
-      channelName: null,
-      channelId: null,
-      thumbnailUrl: null,
-      instanceHost: null,
-    );
+    return _emptyMetadata;
   }
 
-  Future<
-      ({
-        String? title,
-        String? channelName,
-        String? channelId,
-        String? thumbnailUrl,
-        String? instanceHost,
-      })> _fetchPeerTubeMetadata(ParsedVideoRoute route) async {
+  Future<_ResolvedVideoMetadata> _fetchPeerTubeMetadata(
+    ParsedVideoRoute route,
+  ) async {
     final videoId = route.videoId.trim();
     final parsedUri = Uri.tryParse(route.originalUrl);
     final host = (route.instanceHost ?? parsedUri?.host ?? '').trim();
-    if (videoId.isEmpty || host.isEmpty) {
-      return (
-        title: null,
-        channelName: null,
-        channelId: null,
-        thumbnailUrl: null,
-        instanceHost: null,
-      );
-    }
+    if (videoId.isEmpty || host.isEmpty) return _emptyMetadata;
 
     // 1. PeerTube public REST API
     try {
@@ -523,6 +681,13 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
                   ? rawThumb
                   : 'https://$host$rawThumb')
               : null;
+          final description = (decoded['description'] ??
+                  decoded['truncatedDescription'])
+              ?.toString()
+              .trim();
+          final tags = _parseMetadataStringList(decoded['tags']);
+          final peerTubeAi = AiContentDetector.hasPeerTubeAiUsage(decoded);
+
           if ((title != null && title.isNotEmpty) ||
               (channelHandle != null && channelHandle.isNotEmpty)) {
             return (
@@ -534,6 +699,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
                   : null,
               thumbnailUrl: thumb,
               instanceHost: channelHost.isNotEmpty ? channelHost : host,
+              description: (description != null && description.isNotEmpty)
+                  ? description
+                  : null,
+              tags: tags,
+              isPeerTubeAiFlagged: peerTubeAi,
             );
           }
         }
@@ -575,6 +745,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
               channelId: (handle != null && handle.isNotEmpty) ? handle : null,
               thumbnailUrl: (thumb != null && thumb.isNotEmpty) ? thumb : null,
               instanceHost: host,
+              description: null,
+              tags: const <String>[],
+              isPeerTubeAiFlagged: false,
             );
           }
         }
@@ -587,17 +760,15 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       channelId: null,
       thumbnailUrl: null,
       instanceHost: host,
+      description: null,
+      tags: const <String>[],
+      isPeerTubeAiFlagged: false,
     );
   }
 
-  Future<
-      ({
-        String? title,
-        String? channelName,
-        String? channelId,
-        String? thumbnailUrl,
-        String? instanceHost,
-      })> _fetchArchiveOrgMetadata(String originalUrl) async {
+  Future<_ResolvedVideoMetadata> _fetchArchiveOrgMetadata(
+    String originalUrl,
+  ) async {
     try {
       final uri = Uri.parse(originalUrl);
       if (uri.pathSegments.length < 2) {
@@ -607,6 +778,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
           channelId: null,
           thumbnailUrl: null,
           instanceHost: 'archive.org',
+          description: null,
+          tags: const <String>[],
+          isPeerTubeAiFlagged: false,
         );
       }
       final identifier = uri.pathSegments[1].trim();
@@ -626,6 +800,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
           channelId: null,
           thumbnailUrl: null,
           instanceHost: 'archive.org',
+          description: null,
+          tags: const <String>[],
+          isPeerTubeAiFlagged: false,
         );
       }
 
@@ -633,6 +810,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       final metadata = decoded['metadata'] as Map<String, dynamic>?;
       final title = _firstMetadataString(metadata?['title']) ?? identifier;
       final creator = _firstMetadataString(metadata?['creator']);
+      final description = _firstMetadataString(metadata?['description']);
+      final tags = _parseMetadataStringList(metadata?['subject']);
 
       return (
         title: title,
@@ -640,6 +819,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
         channelId: creator,
         thumbnailUrl: 'https://archive.org/services/img/$identifier',
         instanceHost: 'archive.org',
+        description: description,
+        tags: tags,
+        isPeerTubeAiFlagged: false,
       );
     } catch (_) {
       return (
@@ -648,35 +830,45 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
         channelId: null,
         thumbnailUrl: null,
         instanceHost: 'archive.org',
+        description: null,
+        tags: const <String>[],
+        isPeerTubeAiFlagged: false,
       );
     }
   }
 
-  Future<void> _recordHistory(
+  Future<void> _hydrateWatchMetadataAndRecordHistory(
     ParsedVideoRoute route, {
+    required int nonce,
     String? title,
     String? channelName,
     String? channelId,
     String? thumbnailUrl,
     String? instanceHost,
+    String? description,
+    List<String>? tags,
+    bool isPeerTubeAiFlagged = false,
+    bool fetchRemoteIfIncomplete = true,
   }) async {
-    final lib = widget.library;
-    if (lib == null) return;
-
     var finalTitle = title?.trim();
     var finalChannel = channelName?.trim();
     var finalChannelId = channelId?.trim();
     var finalThumb = thumbnailUrl?.trim();
     var finalHost = instanceHost?.trim();
+    var finalDesc = description?.trim();
+    var finalTags = tags ?? const <String>[];
+    var finalPeerTubeAi = isPeerTubeAiFlagged;
 
-    final needsMetadata = (finalTitle == null || finalTitle.isEmpty) ||
-        (finalChannelId == null || finalChannelId.isEmpty);
-
-    if (needsMetadata &&
+    final shouldFetchFullWatchMeta = fetchRemoteIfIncomplete &&
         (route.platform == VideoPlatform.youtube ||
             route.platform == VideoPlatform.dailymotion ||
-            route.platform == VideoPlatform.peertube)) {
+            route.platform == VideoPlatform.peertube ||
+            _isArchiveOrgDetailsUrl(route.originalUrl));
+
+    if (shouldFetchFullWatchMeta) {
       final fetched = await _fetchVideoMetadata(route);
+      if (!mounted || nonce != _loadNonce) return;
+
       if ((finalTitle == null || finalTitle.isEmpty) &&
           fetched.title != null &&
           fetched.title!.isNotEmpty) {
@@ -702,7 +894,20 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
           fetched.instanceHost!.isNotEmpty) {
         finalHost = fetched.instanceHost;
       }
+      if ((finalDesc == null || finalDesc.isEmpty) &&
+          fetched.description != null &&
+          fetched.description!.isNotEmpty) {
+        finalDesc = fetched.description;
+      }
+      if (finalTags.isEmpty && fetched.tags.isNotEmpty) {
+        finalTags = fetched.tags;
+      }
+      if (fetched.isPeerTubeAiFlagged) {
+        finalPeerTubeAi = true;
+      }
     }
+
+    if (!mounted || nonce != _loadNonce) return;
 
     if (finalTitle != null && finalTitle.isNotEmpty) {
       _resolvedTitle = finalTitle;
@@ -719,16 +924,36 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     if (finalHost != null && finalHost.isNotEmpty) {
       _resolvedInstanceHost = finalHost;
     }
+    if (finalDesc != null && finalDesc.isNotEmpty) {
+      _resolvedDescription = finalDesc;
+    }
+    if (finalTags.isNotEmpty) {
+      _resolvedTags = finalTags;
+    }
 
+    final detectedAi = AiContentDetector.isPossibleAiMetadata(
+      title: _resolvedTitle,
+      description: _resolvedDescription,
+      tags: _resolvedTags,
+      channelName: _resolvedChannelName,
+      peerTubeAiFlag: finalPeerTubeAi,
+    );
+    _applyAiDetectionResult(detected: detectedAi, nonce: nonce);
+
+    final lib = widget.library;
+    if (lib == null) return;
     try {
       await lib.recordWatch(
         _buildCurrentVideoItem(
           route,
-          title: finalTitle,
-          channelName: finalChannel,
-          channelId: finalChannelId,
-          thumbnailUrl: finalThumb,
-          instanceHost: finalHost,
+          title: _resolvedTitle,
+          channelName: _resolvedChannelName,
+          channelId: _resolvedChannelId,
+          thumbnailUrl: _resolvedThumbnailUrl,
+          instanceHost: _resolvedInstanceHost,
+          description: _resolvedDescription,
+          tags: _resolvedTags,
+          isPossibleAi: _isPossibleAi || detectedAi,
         ),
       );
     } catch (_) {}
@@ -751,6 +976,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       String? channelId = _resolvedChannelId;
       String? thumbnailUrl = _resolvedThumbnailUrl;
       String? instanceHost = _resolvedInstanceHost;
+      String? description = _resolvedDescription;
+      List<String> tags = _resolvedTags;
 
       if (title == null || title.trim().isEmpty) {
         final fetched = await _fetchVideoMetadata(route);
@@ -759,6 +986,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
         channelId ??= fetched.channelId;
         thumbnailUrl ??= fetched.thumbnailUrl;
         instanceHost ??= fetched.instanceHost;
+        description ??= fetched.description;
+        if (tags.isEmpty) tags = fetched.tags;
       }
 
       await lib.addBookmark(
@@ -769,6 +998,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
           channelId: channelId,
           thumbnailUrl: thumbnailUrl,
           instanceHost: instanceHost,
+          description: description,
+          tags: tags,
+          isPossibleAi: _isPossibleAi,
         ),
       );
     }
@@ -854,10 +1086,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
         name: displayName,
         channelId: channelId,
         platform: effectivePlatform,
-        instanceHost:
-            (instanceHost != null && instanceHost.isNotEmpty)
-                ? instanceHost
-                : null,
+        instanceHost: (instanceHost != null && instanceHost.isNotEmpty)
+            ? instanceHost
+            : null,
       );
 
       final isNowFavorite = await lib.toggleFavoriteChannel(favorite);
@@ -879,7 +1110,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     }
   }
 
-  Future<void> _loadUrl(String rawInput) async {
+  Future<void> _loadUrl(String rawInput, {VideoItem? seedItem}) async {
     final trimmed = rawInput.trim();
     if (trimmed.isEmpty) return;
 
@@ -888,36 +1119,96 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
         _isArchiveOrgDetailsUrl(route.originalUrl);
     final nonce = ++_loadNonce;
 
+    final matchingSeed = (seedItem != null &&
+            (seedItem.originalUrl.trim() == route.originalUrl ||
+                seedItem.streamUrl?.trim() == route.originalUrl))
+        ? seedItem
+        : null;
+    final seededPossibleAi =
+        matchingSeed != null && AiContentDetector.isPossibleAiItem(matchingSeed);
+
+    _stopAiPillPulse();
+
     setState(() {
       _activeRoute = route;
       _resolvedStreamUrl = null;
       _peerTubeEmbedUrl = null;
       _archiveEmbedUrl = null;
-      _resolvedTitle = null;
-      _resolvedChannelName = null;
-      _resolvedChannelId = null;
-      _resolvedThumbnailUrl = null;
-      _resolvedInstanceHost = route.instanceHost;
+      _pendingFallbackPeerTubeEmbedUrl = null;
+      _pendingFallbackArchiveEmbedUrl = null;
+      _resolvedTitle = matchingSeed?.title;
+      _resolvedChannelName = matchingSeed?.channelName;
+      _resolvedChannelId = matchingSeed?.channelId;
+      _resolvedThumbnailUrl = matchingSeed?.thumbnailUrl;
+      _resolvedInstanceHost = matchingSeed?.instanceHost ?? route.instanceHost;
+      _resolvedDescription = matchingSeed?.description;
+      _resolvedTags = matchingSeed?.tags ?? const [];
+      _wasInitiallyPossibleAi = seededPossibleAi;
+      _isPossibleAi = seededPossibleAi;
       _restrictionMessage = null;
       _restrictionUrl = null;
       _isResolving = route.platform == VideoPlatform.peertube || isArchiveOrg;
     });
 
     if (route.platform == VideoPlatform.youtube) {
-      await _recordHistory(route);
+      if (route.videoId.isEmpty) {
+        setState(() {
+          _restrictionUrl = route.originalUrl;
+          _restrictionMessage =
+              'Invalid YouTube video link. Tap Open in Browser to view externally.';
+        });
+        return;
+      }
+      await _hydrateWatchMetadataAndRecordHistory(
+        route,
+        nonce: nonce,
+        title: _resolvedTitle,
+        channelName: _resolvedChannelName,
+        channelId: _resolvedChannelId,
+        thumbnailUrl: _resolvedThumbnailUrl,
+        description: _resolvedDescription,
+        tags: _resolvedTags,
+      );
       if (mounted && nonce == _loadNonce) setState(() {});
       return;
     }
 
     if (route.platform == VideoPlatform.dailymotion) {
-      await _recordHistory(route);
+      if (route.videoId.isEmpty) {
+        setState(() {
+          _restrictionUrl = route.originalUrl;
+          _restrictionMessage =
+              'Invalid Dailymotion video link. Tap Open in Browser to view externally.';
+        });
+        return;
+      }
+      await _hydrateWatchMetadataAndRecordHistory(
+        route,
+        nonce: nonce,
+        title: _resolvedTitle,
+        channelName: _resolvedChannelName,
+        channelId: _resolvedChannelId,
+        thumbnailUrl: _resolvedThumbnailUrl,
+        description: _resolvedDescription,
+        tags: _resolvedTags,
+      );
       if (mounted && nonce == _loadNonce) setState(() {});
       return;
     }
 
     if (route.platform == VideoPlatform.directStream) {
       setState(() => _resolvedStreamUrl = route.originalUrl);
-      await _recordHistory(route);
+      await _hydrateWatchMetadataAndRecordHistory(
+        route,
+        nonce: nonce,
+        title: _resolvedTitle,
+        channelName: _resolvedChannelName,
+        channelId: _resolvedChannelId,
+        thumbnailUrl: _resolvedThumbnailUrl,
+        description: _resolvedDescription,
+        tags: _resolvedTags,
+        fetchRemoteIfIncomplete: false,
+      );
       if (mounted && nonce == _loadNonce) setState(() {});
       return;
     }
@@ -960,9 +1251,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     final fallbackEmbedUrl =
         'https://archive.org/embed/${Uri.encodeComponent(identifier)}';
     final thumbUrl = 'https://archive.org/services/img/$identifier';
-    String title = identifier;
-    String? creatorRaw;
-    String creator = 'Internet Archive';
+    String title = _resolvedTitle ?? identifier;
+    String? creatorRaw = _resolvedChannelId;
+    String creator = _resolvedChannelName ?? 'Internet Archive';
+    String? description = _resolvedDescription;
+    List<String> tags = _resolvedTags;
 
     try {
       final metaUri = Uri.https('archive.org', '/metadata/$identifier');
@@ -979,9 +1272,13 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
         final metadata = data['metadata'] as Map<String, dynamic>?;
-        title = _firstMetadataString(metadata?['title']) ?? identifier;
-        creatorRaw = _firstMetadataString(metadata?['creator']);
-        creator = creatorRaw ?? 'Internet Archive';
+        title = _firstMetadataString(metadata?['title']) ?? title;
+        creatorRaw = _firstMetadataString(metadata?['creator']) ?? creatorRaw;
+        creator = creatorRaw ?? creator;
+        description =
+            _firstMetadataString(metadata?['description']) ?? description;
+        final parsedTags = _parseMetadataStringList(metadata?['subject']);
+        if (parsedTags.isNotEmpty) tags = parsedTags;
 
         final files = data['files'] as List<dynamic>? ?? const [];
         String? mp4File;
@@ -1008,19 +1305,24 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
             _isResolving = false;
             _resolvedStreamUrl = streamUrl;
             _archiveEmbedUrl = null;
+            _pendingFallbackArchiveEmbedUrl = fallbackEmbedUrl;
           });
-          await _recordHistory(
+          await _hydrateWatchMetadataAndRecordHistory(
             ParsedVideoRoute(
               platform: VideoPlatform.directStream,
               originalUrl: route.originalUrl,
               videoId: identifier,
               instanceHost: 'archive.org',
             ),
+            nonce: nonce,
             title: title,
             channelName: creator,
             channelId: creatorRaw,
             thumbnailUrl: thumbUrl,
             instanceHost: 'archive.org',
+            description: description,
+            tags: tags,
+            fetchRemoteIfIncomplete: false,
           );
           if (mounted && nonce == _loadNonce) setState(() {});
           return;
@@ -1035,20 +1337,25 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     setState(() {
       _isResolving = false;
       _resolvedStreamUrl = null;
+      _pendingFallbackArchiveEmbedUrl = null;
       _archiveEmbedUrl = fallbackEmbedUrl;
     });
-    await _recordHistory(
+    await _hydrateWatchMetadataAndRecordHistory(
       ParsedVideoRoute(
         platform: VideoPlatform.directStream,
         originalUrl: route.originalUrl,
         videoId: identifier,
         instanceHost: 'archive.org',
       ),
+      nonce: nonce,
       title: title,
       channelName: creator,
       channelId: creatorRaw,
       thumbnailUrl: thumbUrl,
       instanceHost: 'archive.org',
+      description: description,
+      tags: tags,
+      fetchRemoteIfIncomplete: false,
     );
     if (mounted && nonce == _loadNonce) setState(() {});
   }
@@ -1072,11 +1379,14 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     final fallbackEmbedUrl =
         'https://$instanceHost/videos/embed/${Uri.encodeComponent(videoId)}?autoplay=1&warningTitle=0&peertubeLink=0';
 
-    String? title;
-    String? channelName;
-    String? channelId;
-    String? channelHost;
-    String? thumbUrl;
+    String? title = _resolvedTitle;
+    String? channelName = _resolvedChannelName;
+    String? channelId = _resolvedChannelId;
+    String? channelHost = _resolvedInstanceHost;
+    String? thumbUrl = _resolvedThumbnailUrl;
+    String? description = _resolvedDescription;
+    List<String> tags = _resolvedTags;
+    bool isPeerTubeAiFlagged = false;
 
     try {
       final apiUri = Uri.https(instanceHost, '/api/v1/videos/$videoId');
@@ -1092,16 +1402,18 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
 
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
-        title = data['name']?.toString().trim();
+        title = data['name']?.toString().trim() ?? title;
         final channelMap = data['channel'] as Map<String, dynamic>?;
         final accountMap = data['account'] as Map<String, dynamic>?;
         channelName = (channelMap?['displayName'] ??
                 accountMap?['displayName'] ??
                 channelMap?['name'])
             ?.toString()
-            .trim();
+            .trim() ??
+            channelName;
         channelId =
-            (channelMap?['name'] ?? channelMap?['uuid'])?.toString().trim();
+            (channelMap?['name'] ?? channelMap?['uuid'])?.toString().trim() ??
+                channelId;
         channelHost =
             (channelMap?['host'] ?? accountMap?['host'] ?? instanceHost)
                 .toString()
@@ -1112,7 +1424,15 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
             ? (rawThumb.startsWith('http')
                 ? rawThumb
                 : 'https://$instanceHost$rawThumb')
-            : null;
+            : thumbUrl;
+        description =
+            (data['description'] ?? data['truncatedDescription'])
+                    ?.toString()
+                    .trim() ??
+                description;
+        final parsedTags = _parseMetadataStringList(data['tags']);
+        if (parsedTags.isNotEmpty) tags = parsedTags;
+        isPeerTubeAiFlagged = AiContentDetector.hasPeerTubeAiUsage(data);
 
         String? streamUrl;
 
@@ -1149,15 +1469,22 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
             _isResolving = false;
             _resolvedStreamUrl = streamUrl;
             _peerTubeEmbedUrl = null;
+            _pendingFallbackPeerTubeEmbedUrl = fallbackEmbedUrl;
           });
-          await _recordHistory(
+          await _hydrateWatchMetadataAndRecordHistory(
             route,
+            nonce: nonce,
             title: title,
             channelName: channelName,
             channelId: channelId,
             thumbnailUrl: thumbUrl,
-            instanceHost:
-                channelHost.isNotEmpty ? channelHost : instanceHost,
+            instanceHost: channelHost.isNotEmpty
+                ? channelHost
+                : instanceHost,
+            description: description,
+            tags: tags,
+            isPeerTubeAiFlagged: isPeerTubeAiFlagged,
+            fetchRemoteIfIncomplete: false,
           );
           if (mounted && nonce == _loadNonce) setState(() {});
           return;
@@ -1172,10 +1499,12 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     setState(() {
       _isResolving = false;
       _resolvedStreamUrl = null;
+      _pendingFallbackPeerTubeEmbedUrl = null;
       _peerTubeEmbedUrl = fallbackEmbedUrl;
     });
-    await _recordHistory(
+    await _hydrateWatchMetadataAndRecordHistory(
       route,
+      nonce: nonce,
       title: title,
       channelName: channelName,
       channelId: channelId,
@@ -1183,6 +1512,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       instanceHost: (channelHost != null && channelHost.isNotEmpty)
           ? channelHost
           : instanceHost,
+      description: description,
+      tags: tags,
+      isPeerTubeAiFlagged: isPeerTubeAiFlagged,
+      fetchRemoteIfIncomplete: false,
     );
     if (mounted && nonce == _loadNonce) setState(() {});
   }
@@ -1194,12 +1527,104 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     setState(() => _urlController.text = text);
   }
 
+  Widget _buildAiDisclosureBar() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      child: AnimatedBuilder(
+        animation: _aiPulseAnimation,
+        builder: (context, child) {
+          final pulse = _isAiPillPulsing ? _aiPulseAnimation.value : 0.0;
+          final bgAlpha = 0.14 + (pulse * 0.22);
+          final borderAlpha = 0.72 + (pulse * 0.28);
+          final glowAlpha = _isAiPillPulsing ? (0.12 + pulse * 0.36) : 0.0;
+
+          return Align(
+            alignment: Alignment.centerLeft,
+            child: InkWell(
+              onTap: () => PlaybackRestrictionOverlay.openExternalUrl(
+                context,
+                AiContentDetector.c2paVerifyUrl,
+                fallbackCopiedMessage:
+                    'C2PA verify link copied — paste in your browser: ${AiContentDetector.c2paVerifyUrl}',
+              ),
+              borderRadius: BorderRadius.circular(999),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 11,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: Colors.amber.withValues(alpha: bgAlpha),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: Colors.amber.withValues(alpha: borderAlpha),
+                    width: 1.1,
+                  ),
+                  boxShadow: glowAlpha > 0
+                      ? [
+                          BoxShadow(
+                            color: Colors.amber.withValues(alpha: glowAlpha),
+                            blurRadius: 10 + (pulse * 6),
+                            spreadRadius: 0.5 + (pulse * 1.2),
+                          ),
+                        ]
+                      : null,
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      AiContentDetector.badgeLabel,
+                      style: TextStyle(
+                        color: Colors.amber,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.2,
+                      ),
+                    ),
+                    SizedBox(width: 8),
+                    Text(
+                      '•',
+                      style: TextStyle(
+                        color: Colors.amberAccent,
+                        fontSize: 12,
+                      ),
+                    ),
+                    SizedBox(width: 8),
+                    Text(
+                      'Verify C2PA',
+                      style: TextStyle(
+                        color: Colors.amberAccent,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        decoration: TextDecoration.underline,
+                        decorationColor: Colors.amberAccent,
+                      ),
+                    ),
+                    SizedBox(width: 3),
+                    Icon(
+                      Icons.open_in_new_rounded,
+                      color: Colors.amberAccent,
+                      size: 13,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   Widget _buildPlayerStage() {
     if (_restrictionUrl != null) {
       return PlaybackRestrictionOverlay(
         externalUrl: _restrictionUrl!,
+        title: PlaybackRestrictionOverlay.defaultTitle,
         message: _restrictionMessage ??
             'This video could not start inside Usher. Tap Open in Browser to watch externally.',
+        onRetry: () => _loadUrl(_restrictionUrl!),
         onDismiss: () {
           setState(() {
             _restrictionUrl = null;
@@ -1208,6 +1633,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
             _resolvedStreamUrl = null;
             _peerTubeEmbedUrl = null;
             _archiveEmbedUrl = null;
+            _pendingFallbackPeerTubeEmbedUrl = null;
+            _pendingFallbackArchiveEmbedUrl = null;
+            _isPossibleAi = false;
+            _stopAiPillPulse();
           });
         },
       );
@@ -1256,10 +1685,34 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     }
 
     if (_resolvedStreamUrl != null && _resolvedStreamUrl!.isNotEmpty) {
+      VoidCallback? fallbackHandler;
+      if (_pendingFallbackPeerTubeEmbedUrl != null) {
+        final embed = _pendingFallbackPeerTubeEmbedUrl!;
+        fallbackHandler = () {
+          if (!mounted) return;
+          setState(() {
+            _resolvedStreamUrl = null;
+            _pendingFallbackPeerTubeEmbedUrl = null;
+            _peerTubeEmbedUrl = embed;
+          });
+        };
+      } else if (_pendingFallbackArchiveEmbedUrl != null) {
+        final embed = _pendingFallbackArchiveEmbedUrl!;
+        fallbackHandler = () {
+          if (!mounted) return;
+          setState(() {
+            _resolvedStreamUrl = null;
+            _pendingFallbackArchiveEmbedUrl = null;
+            _archiveEmbedUrl = embed;
+          });
+        };
+      }
+
       return NativeStreamPlayer(
         key: ValueKey('native_${_resolvedStreamUrl}_$_loadNonce'),
         streamUrl: _resolvedStreamUrl!,
         originalUrl: route.originalUrl,
+        onFallbackRequested: fallbackHandler,
       );
     }
 
@@ -1282,13 +1735,13 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       );
     }
 
-    return Container(
-      color: Colors.black,
-      alignment: Alignment.center,
-      child: const Text(
-        'Ready to play',
-        style: TextStyle(color: Colors.white54),
-      ),
+    // Never leave a blank black screen when an active route failed to resolve.
+    return PlaybackRestrictionOverlay(
+      externalUrl: route.originalUrl,
+      title: PlaybackRestrictionOverlay.defaultTitle,
+      message:
+          'This provider blocked or failed embedded playback inside Usher. Tap Open in Browser to watch externally.',
+      onRetry: () => _loadUrl(route.originalUrl),
     );
   }
 
@@ -1306,6 +1759,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
 
   @override
   void dispose() {
+    _aiPulseStopTimer?.cancel();
+    _aiPulseController.dispose();
     if (_isImmersiveUi == true) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     }
@@ -1371,10 +1826,12 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
                 height: stageHeight,
                 child: _buildPlayerStage(),
               ),
+              if (!isLandscapeFullscreen && _isPossibleAi)
+                _buildAiDisclosureBar(),
               if (!isLandscapeFullscreen)
                 Expanded(
                   child: SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(12, 14, 12, 12),
+                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -1575,9 +2032,11 @@ class _IsolatedPeerTubeEmbedPlayerState
 
   late final WebViewController _controller;
   final WebViewCookieManager _cookieManager = WebViewCookieManager();
+  Timer? _loadWatchdog;
 
   bool _isLoading = true;
   bool _isRestricted = false;
+  bool _isPlayerReady = false;
   String _restrictionMessage =
       'This PeerTube instance restricted embedded playback. Tap Open in Browser to watch externally.';
 
@@ -1590,19 +2049,38 @@ class _IsolatedPeerTubeEmbedPlayerState
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(Colors.black)
       ..setUserAgent(_chromeMobileUserAgent)
+      ..addJavaScriptChannel(
+        'UsherPeerTubeBridge',
+        onMessageReceived: (JavaScriptMessage msg) {
+          _handleBridgeMessage(msg.message);
+        },
+      )
       ..setNavigationDelegate(
         NavigationDelegate(
           onPageFinished: (_) {
-            if (mounted) setState(() => _isLoading = false);
+            if (!mounted) return;
+            setState(() => _isLoading = false);
+            _injectRestrictionDetector();
+          },
+          onHttpError: (HttpResponseError error) {
+            final status = error.response?.statusCode ?? 0;
+            final reqUri = error.request?.uri;
+            final isEmbedDoc = reqUri == null ||
+                reqUri.path.contains('/videos/embed/') ||
+                (allowedHost.isNotEmpty &&
+                    reqUri.host.toLowerCase() == allowedHost &&
+                    !reqUri.path.endsWith('.ico'));
+            if (status >= 400 && isEmbedDoc) {
+              _triggerRestriction(
+                'This PeerTube instance returned HTTP $status for the embedded video. Tap Open in Browser to watch externally.',
+              );
+            }
           },
           onWebResourceError: (WebResourceError error) {
-            if (error.isForMainFrame == true && mounted && !_isRestricted) {
-              setState(() {
-                _isLoading = false;
-                _isRestricted = true;
-                _restrictionMessage =
-                    'Could not load this PeerTube embed inside Usher. Tap Open in Browser to watch externally.';
-              });
+            if (error.isForMainFrame == true) {
+              _triggerRestriction(
+                'Could not load this PeerTube embed inside Usher. Tap Open in Browser to watch externally.',
+              );
             }
           },
           onNavigationRequest: (NavigationRequest request) {
@@ -1630,6 +2108,130 @@ class _IsolatedPeerTubeEmbedPlayerState
     }
   }
 
+  void _triggerRestriction(String message) {
+    _loadWatchdog?.cancel();
+    if (!mounted || _isRestricted) return;
+    setState(() {
+      _isLoading = false;
+      _isRestricted = true;
+      _restrictionMessage = message;
+    });
+  }
+
+  void _startLoadWatchdog() {
+    _loadWatchdog?.cancel();
+    _loadWatchdog = Timer(const Duration(seconds: 10), () {
+      if (!mounted || _isPlayerReady || _isRestricted) return;
+      _triggerRestriction(
+        'PeerTube embedded playback timed out or was blocked by this instance. Tap Open in Browser to watch externally.',
+      );
+    });
+  }
+
+  void _handleBridgeMessage(String raw) {
+    if (!mounted) return;
+    try {
+      final data = jsonDecode(raw) as Map<String, dynamic>;
+      final event = data['event']?.toString() ?? '';
+      if (event == 'ready') {
+        _isPlayerReady = true;
+        _loadWatchdog?.cancel();
+        if (_isLoading) setState(() => _isLoading = false);
+        return;
+      }
+      if (event == 'restricted') {
+        final reason = data['reason']?.toString().trim();
+        _triggerRestriction(
+          (reason != null && reason.isNotEmpty)
+              ? reason
+              : 'This PeerTube instance restricted embedded playback. Tap Open in Browser to watch externally.',
+        );
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _injectRestrictionDetector() async {
+    const js = r'''
+      (function() {
+        if (window.__usherPtHooked) return;
+        window.__usherPtHooked = true;
+        var notifiedReady = false;
+        function notifyReady() {
+          if (notifiedReady || !window.UsherPeerTubeBridge) return;
+          notifiedReady = true;
+          try {
+            window.UsherPeerTubeBridge.postMessage(JSON.stringify({ event: 'ready' }));
+          } catch (_) {}
+        }
+        function notifyRestricted(reason) {
+          if (!window.UsherPeerTubeBridge) return;
+          try {
+            window.UsherPeerTubeBridge.postMessage(JSON.stringify({
+              event: 'restricted',
+              reason: reason
+            }));
+          } catch (_) {}
+        }
+        function scanPeerTubeDom(isFinalCheck) {
+          try {
+            var errEl = document.querySelector('.vjs-error-display:not(.vjs-hidden), .video-error, .error-page');
+            if (errEl && errEl.innerText && errEl.innerText.trim().length > 0) {
+              notifyRestricted('This PeerTube video could not play inside Usher. Tap Open in Browser to watch externally.');
+              return;
+            }
+            var text = (document.body && document.body.innerText) ? document.body.innerText.toLowerCase() : '';
+            if (text && (
+                text.indexOf('video cannot be found') !== -1 ||
+                text.indexOf('video not found') !== -1 ||
+                text.indexOf('cannot be embedded') !== -1 ||
+                text.indexOf('embedding is disabled') !== -1 ||
+                text.indexOf('this video is private') !== -1 ||
+                text.indexOf('video is not available') !== -1 ||
+                text.indexOf('access denied') !== -1 ||
+                text.indexOf('403 forbidden') !== -1 ||
+                text.indexOf('404 not found') !== -1)) {
+              notifyRestricted('This PeerTube video is private, blocked, or unavailable for embedding. Tap Open in Browser to watch externally.');
+              return;
+            }
+            var videos = document.querySelectorAll('video');
+            for (var i = 0; i < videos.length; i++) {
+              var v = videos[i];
+              if (!v.__usherBound) {
+                v.__usherBound = true;
+                v.addEventListener('error', function() {
+                  notifyRestricted('PeerTube stream failed inside Usher. Tap Open in Browser to watch externally.');
+                });
+                v.addEventListener('loadeddata', notifyReady);
+                v.addEventListener('playing', notifyReady);
+              }
+              if (v.readyState >= 1 || (v.videoWidth > 0 && v.videoHeight > 0)) {
+                notifyReady();
+                return;
+              }
+            }
+            var playerRoot = document.querySelector('video, .video-js');
+            if (playerRoot) {
+              var rect = playerRoot.getBoundingClientRect();
+              if (rect && rect.width > 40 && rect.height > 40) {
+                notifyReady();
+                return;
+              }
+            }
+            if (isFinalCheck && !notifiedReady) {
+              notifyRestricted('PeerTube player failed to load inside Usher. Tap Open in Browser to watch externally.');
+            }
+          } catch (_) {}
+        }
+        setTimeout(function() { scanPeerTubeDom(false); }, 1500);
+        setTimeout(function() { scanPeerTubeDom(false); }, 4000);
+        setTimeout(function() { scanPeerTubeDom(true); }, 7500);
+      })();
+    ''';
+    try {
+      await _controller.runJavaScript(js);
+    } catch (_) {}
+  }
+
   Future<void> _clearSession() async {
     try {
       await _cookieManager.clearCookies();
@@ -1639,28 +2241,29 @@ class _IsolatedPeerTubeEmbedPlayerState
   }
 
   Future<void> _loadEmbed() async {
+    _loadWatchdog?.cancel();
     if (mounted) {
       setState(() {
         _isLoading = true;
         _isRestricted = false;
+        _isPlayerReady = false;
       });
     }
     await _clearSession();
     final uri = Uri.tryParse(widget.embedUrl);
     if (uri == null || !uri.hasScheme) {
-      if (mounted) {
-        setState(() {
-          _isLoading = false;
-          _isRestricted = true;
-        });
-      }
+      _triggerRestriction(
+        'Invalid PeerTube embed URL. Tap Open in Browser to watch externally.',
+      );
       return;
     }
+    _startLoadWatchdog();
     await _controller.loadRequest(uri);
   }
 
   @override
   void dispose() {
+    _loadWatchdog?.cancel();
     _clearSession();
     super.dispose();
   }
@@ -1684,11 +2287,9 @@ class _IsolatedPeerTubeEmbedPlayerState
           if (_isRestricted)
             PlaybackRestrictionOverlay(
               externalUrl: widget.originalUrl,
-              title: 'Playback Restricted by Source',
+              title: PlaybackRestrictionOverlay.defaultTitle,
               message: _restrictionMessage,
-              onDismiss: () {
-                if (mounted) setState(() => _isRestricted = false);
-              },
+              onRetry: _loadEmbed,
             ),
         ],
       ),
@@ -1719,9 +2320,11 @@ class _IsolatedArchiveEmbedPlayerState
 
   late final WebViewController _controller;
   final WebViewCookieManager _cookieManager = WebViewCookieManager();
+  Timer? _loadWatchdog;
 
   bool _isLoading = true;
   bool _isRestricted = false;
+  bool _isPlayerReady = false;
   String _restrictionMessage =
       'This Internet Archive item could not play inside Usher (borrow-restricted or unavailable). Tap Open in Browser to view externally.';
 
@@ -1746,14 +2349,24 @@ class _IsolatedArchiveEmbedPlayerState
             setState(() => _isLoading = false);
             _injectBorrowRestrictionDetector();
           },
+          onHttpError: (HttpResponseError error) {
+            final status = error.response?.statusCode ?? 0;
+            final reqUri = error.request?.uri;
+            final isEmbedDoc = reqUri == null ||
+                reqUri.path.contains('/embed/') ||
+                (reqUri.host.toLowerCase().contains('archive.org') &&
+                    !reqUri.path.endsWith('.ico'));
+            if (status >= 400 && isEmbedDoc) {
+              _triggerRestriction(
+                'Internet Archive returned HTTP $status for this embedded item. Tap Open in Browser to watch externally.',
+              );
+            }
+          },
           onWebResourceError: (WebResourceError error) {
-            if (error.isForMainFrame == true && mounted && !_isRestricted) {
-              setState(() {
-                _isLoading = false;
-                _isRestricted = true;
-                _restrictionMessage =
-                    'Unable to load this Internet Archive embed inside Usher. Tap Open in Browser to watch externally.';
-              });
+            if (error.isForMainFrame == true) {
+              _triggerRestriction(
+                'Unable to load this Internet Archive embed inside Usher. Tap Open in Browser to watch externally.',
+              );
             }
           },
           onNavigationRequest: (NavigationRequest request) {
@@ -1781,19 +2394,44 @@ class _IsolatedArchiveEmbedPlayerState
     }
   }
 
-  void _handleBridgeMessage(String raw) {
+  void _triggerRestriction(String message) {
+    _loadWatchdog?.cancel();
     if (!mounted || _isRestricted) return;
+    setState(() {
+      _isLoading = false;
+      _isRestricted = true;
+      _restrictionMessage = message;
+    });
+  }
+
+  void _startLoadWatchdog() {
+    _loadWatchdog?.cancel();
+    _loadWatchdog = Timer(const Duration(seconds: 10), () {
+      if (!mounted || _isPlayerReady || _isRestricted) return;
+      _triggerRestriction(
+        'Internet Archive playback timed out or was blocked inside Usher. Tap Open in Browser to watch externally.',
+      );
+    });
+  }
+
+  void _handleBridgeMessage(String raw) {
+    if (!mounted) return;
     try {
       final data = jsonDecode(raw) as Map<String, dynamic>;
-      if (data['event']?.toString() == 'restricted') {
+      final event = data['event']?.toString() ?? '';
+      if (event == 'ready') {
+        _isPlayerReady = true;
+        _loadWatchdog?.cancel();
+        if (_isLoading) setState(() => _isLoading = false);
+        return;
+      }
+      if (event == 'restricted') {
         final reason = data['reason']?.toString().trim();
-        setState(() {
-          _isLoading = false;
-          _isRestricted = true;
-          _restrictionMessage = (reason != null && reason.isNotEmpty)
+        _triggerRestriction(
+          (reason != null && reason.isNotEmpty)
               ? reason
-              : 'This Internet Archive item is borrow-restricted or unavailable for embedded playback. Tap Open in Browser to view externally.';
-        });
+              : 'This Internet Archive item is borrow-restricted or unavailable for embedded playback. Tap Open in Browser to view externally.',
+        );
       }
     } catch (_) {}
   }
@@ -1808,12 +2446,29 @@ class _IsolatedArchiveEmbedPlayerState
         } catch (_) {}
         if (window.__usherArchiveHooked) return;
         window.__usherArchiveHooked = true;
-        function checkRestriction() {
+        var notifiedReady = false;
+        function notifyReady() {
+          if (notifiedReady || !window.UsherArchiveBridge) return;
+          notifiedReady = true;
           try {
-            var hasVideo = !!document.querySelector('video, .jw-video, .video-js');
+            window.UsherArchiveBridge.postMessage(JSON.stringify({ event: 'ready' }));
+          } catch (_) {}
+        }
+        function notifyRestricted(reason) {
+          if (!window.UsherArchiveBridge) return;
+          try {
+            window.UsherArchiveBridge.postMessage(JSON.stringify({
+              event: 'restricted',
+              reason: reason
+            }));
+          } catch (_) {}
+        }
+        function checkRestriction(isFinalCheck) {
+          try {
+            var mediaEl = document.querySelector('video, .jw-video, .video-js, ia-player, #jw6');
+            var hasVideo = !!mediaEl;
             var text = (document.body && document.body.innerText) ? document.body.innerText.toLowerCase() : '';
-            if (!text) return;
-            var isBorrowRestricted =
+            var isBorrowRestricted = text && (
               text.indexOf('log in to borrow') !== -1 ||
               text.indexOf('available for borrowing') !== -1 ||
               text.indexOf('borrow unavailable') !== -1 ||
@@ -1821,17 +2476,41 @@ class _IsolatedArchiveEmbedPlayerState
               (!hasVideo && text.indexOf('borrow this') !== -1) ||
               text.indexOf('item cannot be found') !== -1 ||
               text.indexOf('this item is not available') !== -1 ||
-              text.indexOf('item is no longer available') !== -1;
-            if (isBorrowRestricted && window.UsherArchiveBridge) {
-              window.UsherArchiveBridge.postMessage(JSON.stringify({
-                event: 'restricted',
-                reason: 'This Internet Archive item is borrow-restricted or unavailable for embedded playback. Tap Open in Browser to view externally.'
-              }));
+              text.indexOf('item is no longer available') !== -1 ||
+              text.indexOf('item not available') !== -1 ||
+              text.indexOf('error loading media') !== -1 ||
+              text.indexOf('no playable sources') !== -1);
+            if (isBorrowRestricted) {
+              notifyRestricted('This Internet Archive item is borrow-restricted or unavailable for embedded playback. Tap Open in Browser to view externally.');
+              return;
+            }
+            var videos = document.querySelectorAll('video');
+            for (var i = 0; i < videos.length; i++) {
+              var v = videos[i];
+              if (!v.__usherBound) {
+                v.__usherBound = true;
+                v.addEventListener('error', function() {
+                  notifyRestricted('Internet Archive video stream failed inside Usher. Tap Open in Browser to watch externally.');
+                });
+                v.addEventListener('loadeddata', notifyReady);
+                v.addEventListener('playing', notifyReady);
+              }
+            }
+            if (mediaEl) {
+              var rect = mediaEl.getBoundingClientRect();
+              if (rect && rect.width > 40 && rect.height > 40) {
+                notifyReady();
+                return;
+              }
+            }
+            if (isFinalCheck && !notifiedReady) {
+              notifyRestricted('Internet Archive player could not initialize inside Usher. Tap Open in Browser to watch externally.');
             }
           } catch (_) {}
         }
-        setTimeout(checkRestriction, 1800);
-        setTimeout(checkRestriction, 4000);
+        setTimeout(function() { checkRestriction(false); }, 1800);
+        setTimeout(function() { checkRestriction(false); }, 4200);
+        setTimeout(function() { checkRestriction(true); }, 7500);
       })();
     ''';
     try {
@@ -1848,28 +2527,29 @@ class _IsolatedArchiveEmbedPlayerState
   }
 
   Future<void> _loadEmbed() async {
+    _loadWatchdog?.cancel();
     if (mounted) {
       setState(() {
         _isLoading = true;
         _isRestricted = false;
+        _isPlayerReady = false;
       });
     }
     await _clearSession();
     final uri = Uri.tryParse(widget.embedUrl);
     if (uri == null || !uri.hasScheme) {
-      if (mounted) {
-        setState(() {
-          _isLoading = false;
-          _isRestricted = true;
-        });
-      }
+      _triggerRestriction(
+        'Invalid Internet Archive embed URL. Tap Open in Browser to watch externally.',
+      );
       return;
     }
+    _startLoadWatchdog();
     await _controller.loadRequest(uri);
   }
 
   @override
   void dispose() {
+    _loadWatchdog?.cancel();
     _clearSession();
     super.dispose();
   }
@@ -1893,17 +2573,12 @@ class _IsolatedArchiveEmbedPlayerState
           if (_isRestricted)
             PlaybackRestrictionOverlay(
               externalUrl: widget.originalUrl,
-              title: 'Playback Restricted by Source',
+              title: PlaybackRestrictionOverlay.defaultTitle,
               message: _restrictionMessage,
-              onDismiss: () {
-                if (mounted) setState(() => _isRestricted = false);
-              },
+              onRetry: _loadEmbed,
             ),
         ],
       ),
     );
   }
 }
-// ============================================================================
-// END OF FILE — Reply "done" after saving this in Notepad
-// ============================================================================

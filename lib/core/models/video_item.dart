@@ -1,20 +1,5 @@
-// ============================================================================
-// TITLE: Usher Phase 2 Step 4B — Unified VideoItem Data Model
-// FILE: lib/core/models/video_item.dart
-// SAVE NOTE AS: lib/core/models/video_item.dart
-//
-// WHAT THIS FILE IS ABOUT (SUMMARY FOR YOUR NOTEBOOK):
-// - Central, platform-agnostic data model representing any video across
-//   YouTube, PeerTube, Dailymotion, and direct HLS (.m3u8) / MP4 streams.
-// - Includes JSON serialization (`toJson` / `fromJson`) for local bookmarks and
-//   watch history persistence (`local_library.dart`), plus dedicated API
-//   parsers (`fromPeerTubeJson` and `fromDailymotionJson`) that normalize
-//   thumbnails, channel metadata, durations, and direct stream URLs.
-// - Required by: local_library.dart, peertube_provider.dart,
-//   dailymotion_provider.dart, library_screen.dart,
-//   subscriptions_feed_screen.dart, and usher_home_shell.dart.
-// ============================================================================
 import '../../router/player_router.dart';
+import '../services/ai_content_detector.dart';
 
 class VideoItem {
   final String id;
@@ -31,6 +16,7 @@ class VideoItem {
   final String? description;
   final List<String> tags;
   final bool isBookmarked;
+  final bool isPossibleAi;
 
   const VideoItem({
     required this.id,
@@ -47,6 +33,7 @@ class VideoItem {
     this.description,
     this.tags = const [],
     this.isBookmarked = false,
+    this.isPossibleAi = false,
   });
 
   VideoItem copyWith({
@@ -64,6 +51,7 @@ class VideoItem {
     String? description,
     List<String>? tags,
     bool? isBookmarked,
+    bool? isPossibleAi,
   }) {
     return VideoItem(
       id: id ?? this.id,
@@ -80,6 +68,7 @@ class VideoItem {
       description: description ?? this.description,
       tags: tags ?? this.tags,
       isBookmarked: isBookmarked ?? this.isBookmarked,
+      isPossibleAi: isPossibleAi ?? this.isPossibleAi,
     );
   }
 
@@ -99,6 +88,7 @@ class VideoItem {
       'description': description,
       'tags': tags,
       'isBookmarked': isBookmarked,
+      'isPossibleAi': isPossibleAi,
     };
   }
 
@@ -132,6 +122,7 @@ class VideoItem {
               .toList() ??
           const [],
       isBookmarked: json['isBookmarked'] as bool? ?? false,
+      isPossibleAi: json['isPossibleAi'] as bool? ?? false,
     );
   }
 
@@ -164,18 +155,32 @@ class VideoItem {
       }
     }
 
-    final durationSec = json['duration'] as int?;
-    final publishedRaw = json['publishedAt'] as String?;
+    final durationRaw = json['duration'];
+    final durationSec = durationRaw is num ? durationRaw.round() : null;
+    final publishedRaw = (json['publishedAt'] ?? json['createdAt']) as String?;
     final rawTags = json['tags'] as List<dynamic>?;
+    final parsedTags = rawTags?.map((e) => e.toString()).toList() ?? const [];
+    final title = json['name'] as String? ?? 'Untitled PeerTube Video';
+    final channelName = (channel?['displayName'] ??
+            account?['displayName'] ??
+            channel?['name'] ??
+            'PeerTube Creator')
+        .toString();
+    final description =
+        (json['description'] ?? json['truncatedDescription']) as String?;
+
+    final possibleAi = AiContentDetector.isPossibleAiMetadata(
+      title: title,
+      description: description,
+      tags: parsedTags,
+      channelName: channelName,
+      peerTubeAiFlag: AiContentDetector.hasPeerTubeAiUsage(json),
+    );
 
     return VideoItem(
       id: uuid,
-      title: json['name'] as String? ?? 'Untitled PeerTube Video',
-      channelName: (channel?['displayName'] ??
-              account?['displayName'] ??
-              channel?['name'] ??
-              'PeerTube Creator')
-          .toString(),
+      title: title,
+      channelName: channelName,
       channelId: channel?['uuid']?.toString(),
       source: VideoPlatform.peertube,
       originalUrl:
@@ -183,27 +188,42 @@ class VideoItem {
       streamUrl: resolvedStream,
       thumbnailUrl: fullThumbUrl,
       instanceHost: instanceHost,
-      duration: durationSec != null ? Duration(seconds: durationSec) : null,
+      duration: (durationSec != null && durationSec > 0)
+          ? Duration(seconds: durationSec)
+          : null,
       publishedAt:
           publishedRaw != null ? DateTime.tryParse(publishedRaw) : null,
-      description: json['description'] as String?,
-      tags: rawTags?.map((e) => e.toString()).toList() ?? const [],
+      description: description,
+      tags: parsedTags,
+      isPossibleAi: possibleAi,
     );
   }
 
   factory VideoItem.fromDailymotionJson(Map<String, dynamic> json) {
     final id = (json['id'] ?? '').toString();
-    final durationSec = json['duration'] as int?;
+    final durationRaw = json['duration'];
+    final durationSec = durationRaw is num ? durationRaw.round() : null;
     final createdTime = json['created_time'] as int?;
     final rawTags = json['tags'] as List<dynamic>?;
+    final parsedTags = rawTags?.map((e) => e.toString()).toList() ?? const [];
+    final title = json['title'] as String? ?? 'Untitled Dailymotion Video';
+    final channelName = (json['owner.screenname'] ??
+            json['owner.username'] ??
+            'Dailymotion Creator')
+        .toString();
+    final description = json['description'] as String?;
+
+    final possibleAi = AiContentDetector.isPossibleAiMetadata(
+      title: title,
+      description: description,
+      tags: parsedTags,
+      channelName: channelName,
+    );
 
     return VideoItem(
       id: id,
-      title: json['title'] as String? ?? 'Untitled Dailymotion Video',
-      channelName: (json['owner.screenname'] ??
-              json['owner.username'] ??
-              'Dailymotion Creator')
-          .toString(),
+      title: title,
+      channelName: channelName,
       channelId: json['owner']?.toString(),
       source: VideoPlatform.dailymotion,
       originalUrl:
@@ -211,12 +231,15 @@ class VideoItem {
       thumbnailUrl: (json['thumbnail_720_url'] ??
               json['thumbnail_480_url'] ??
               json['thumbnail_url']) as String?,
-      duration: durationSec != null ? Duration(seconds: durationSec) : null,
+      duration: (durationSec != null && durationSec > 0)
+          ? Duration(seconds: durationSec)
+          : null,
       publishedAt: createdTime != null
           ? DateTime.fromMillisecondsSinceEpoch(createdTime * 1000, isUtc: true)
           : null,
-      description: json['description'] as String?,
-      tags: rawTags?.map((e) => e.toString()).toList() ?? const [],
+      description: description,
+      tags: parsedTags,
+      isPossibleAi: possibleAi,
     );
   }
 
@@ -232,15 +255,3 @@ class VideoItem {
   @override
   int get hashCode => Object.hash(id, source, instanceHost);
 }
-
-// ============================================================================
-// ENDING COMMENT — SAVE INSTRUCTIONS, SUMMARY & VERIFICATION
-// SAVE NOTE AS: lib/core/models/video_item.dart
-// ABOUT:        Core VideoItem model used across local storage, PeerTube,
-//               Dailymotion, and all UI feed/library screens.
-// DEPENDENCIES: Imports VideoPlatform from lib/router/player_router.dart.
-// VERIFY:       flutter analyze lib/core/models/video_item.dart
-// ============================================================================
-
-
-

@@ -1,22 +1,10 @@
-// ============================================================================
-// TITLE: Usher Phase 4 + Phase 6 — Step 3B of 3 (FINAL — Home Shell)
-// FILE: lib/ui/screens/usher_home_shell.dart
-// SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\screens\usher_home_shell.dart
-//
-// WHAT THIS FILE DOES:
-// - Connects LocalLibrary into UnifiedPlayerScreen so the Player screen's
-//   Bookmark button and automatic watch-history recording persist locally,
-//   appear immediately in the Library tab, and power Phase 4 recommendations.
-// - Connects SubscriptionsFeedScreen's onPlayUrl callback directly to
-//   UnifiedPlayerScreen's URL bar and switches to the Player tab when you
-//   tap any recommended or searched thumbnail.
-// ============================================================================
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/models/video_item.dart';
 import '../../core/storage/local_library.dart';
 import '../../core/storage/secure_vault.dart';
 import '../../providers/peertube_provider.dart';
+import '../../router/player_router.dart';
 import 'library_screen.dart';
 import 'server_login_screen.dart';
 import 'subscriptions_feed_screen.dart';
@@ -41,6 +29,8 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
 
   int _currentIndex = 0;
   String? _activePlayerUrl;
+  VideoItem? _activePlayerItem;
+  int _playRequestNonce = 0;
   bool? _isImmersiveUi;
 
   @override
@@ -79,6 +69,8 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
         widget.initialSharedUrl!.isNotEmpty) {
       setState(() {
         _activePlayerUrl = widget.initialSharedUrl;
+        _activePlayerItem = null;
+        _playRequestNonce++;
         _currentIndex = 0;
       });
     }
@@ -89,19 +81,28 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
     if (trimmed.isEmpty) return;
     setState(() {
       _activePlayerUrl = trimmed;
+      _activePlayerItem = null;
+      _playRequestNonce++;
       _currentIndex = 0;
     });
   }
 
   Future<void> _handlePlayVideo(VideoItem item) async {
     await _library.recordWatch(item);
-    final playableUrl = (item.streamUrl != null && item.streamUrl!.isNotEmpty)
-        ? item.streamUrl!
-        : item.originalUrl;
+    // Always route YouTube and Dailymotion via originalUrl so they use
+    // PrivacyYtPlayer and PrivacyDmPlayer respectively.
+    final preferOriginal = item.source == VideoPlatform.dailymotion ||
+        item.source == VideoPlatform.youtube;
+    final playableUrl =
+        (!preferOriginal && item.streamUrl != null && item.streamUrl!.isNotEmpty)
+            ? item.streamUrl!
+            : item.originalUrl;
 
     if (!mounted) return;
     setState(() {
       _activePlayerUrl = playableUrl;
+      _activePlayerItem = item;
+      _playRequestNonce++;
       _currentIndex = 0;
     });
   }
@@ -116,6 +117,8 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
     final pages = <Widget>[
       UnifiedPlayerScreen(
         initialUrl: _activePlayerUrl,
+        initialVideoItem: _activePlayerItem,
+        playRequestNonce: _playRequestNonce,
         library: _library,
         isActiveTab: _currentIndex == 0,
       ),
@@ -123,6 +126,7 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
         library: _library,
         vault: _vault,
         onPlayUrl: _handlePlayUrl,
+        onPlayVideo: _handlePlayVideo,
       ),
       LibraryScreen(
         library: _library,
@@ -175,12 +179,3 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
     );
   }
 }
-
-// ============================================================================
-// FINAL STEP — SAVE & PUSH PHASE 4 + PHASE 6 TO GITHUB:
-// 1. Replace and save this file at:
-//    C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\screens\usher_home_shell.dart
-// 2. Run this single command in your Git Bash (UCRT64) terminal at
-//    ~/Desktop/usher-player to push all 4 Phase 4 + Phase 6 files:
-//    git add lib/core/services/local_recommendation_service.dart lib/ui/screens/subscriptions_feed_screen.dart lib/ui/screens/unified_player_screen.dart lib/ui/screens/usher_home_shell.dart && git commit -m "Phase 4 & 6: Local recommendations, search feed, player bookmarks & watch history" && git push
-// ============================================================================
