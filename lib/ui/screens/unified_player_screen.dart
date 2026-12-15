@@ -48,6 +48,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
   ParsedVideoRoute? _activeRoute;
   String? _resolvedStreamUrl;
   String? _peerTubeEmbedUrl;
+  String? _archiveEmbedUrl;
   String? _resolvedTitle;
   String? _resolvedChannelName;
   String? _resolvedChannelId;
@@ -156,7 +157,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     final host = uri.host.toLowerCase();
     return (host == 'archive.org' || host.endsWith('.archive.org')) &&
         uri.pathSegments.length >= 2 &&
-        uri.pathSegments.first == 'details' &&
+        (uri.pathSegments.first == 'details' ||
+            uri.pathSegments.first == 'embed') &&
         uri.pathSegments[1].trim().isNotEmpty;
   }
 
@@ -890,6 +892,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       _activeRoute = route;
       _resolvedStreamUrl = null;
       _peerTubeEmbedUrl = null;
+      _archiveEmbedUrl = null;
       _resolvedTitle = null;
       _resolvedChannelName = null;
       _resolvedChannelId = null;
@@ -938,9 +941,30 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
   }
 
   Future<void> _resolveArchiveOrg(ParsedVideoRoute route, int nonce) async {
+    final uri = Uri.tryParse(route.originalUrl);
+    final identifier = (uri != null && uri.pathSegments.length >= 2)
+        ? uri.pathSegments[1].trim()
+        : '';
+
+    if (identifier.isEmpty) {
+      if (!mounted || nonce != _loadNonce) return;
+      setState(() {
+        _isResolving = false;
+        _restrictionUrl = route.originalUrl;
+        _restrictionMessage =
+            'Invalid Internet Archive link format. Tap Open in Browser to view externally.';
+      });
+      return;
+    }
+
+    final fallbackEmbedUrl =
+        'https://archive.org/embed/${Uri.encodeComponent(identifier)}';
+    final thumbUrl = 'https://archive.org/services/img/$identifier';
+    String title = identifier;
+    String? creatorRaw;
+    String creator = 'Internet Archive';
+
     try {
-      final uri = Uri.parse(route.originalUrl);
-      final identifier = uri.pathSegments[1].trim();
       final metaUri = Uri.https('archive.org', '/metadata/$identifier');
       final res = await http.get(
         metaUri,
@@ -952,72 +976,81 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
 
       if (!mounted || nonce != _loadNonce) return;
 
-      if (res.statusCode != 200) {
-        throw Exception('Internet Archive API returned HTTP ${res.statusCode}');
-      }
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        final metadata = data['metadata'] as Map<String, dynamic>?;
+        title = _firstMetadataString(metadata?['title']) ?? identifier;
+        creatorRaw = _firstMetadataString(metadata?['creator']);
+        creator = creatorRaw ?? 'Internet Archive';
 
-      final data = jsonDecode(res.body) as Map<String, dynamic>;
-      final metadata = data['metadata'] as Map<String, dynamic>?;
-      final title = _firstMetadataString(metadata?['title']) ?? identifier;
-      final creatorRaw = _firstMetadataString(metadata?['creator']);
-      final creator = creatorRaw ?? 'Internet Archive';
-      final thumbUrl = 'https://archive.org/services/img/$identifier';
+        final files = data['files'] as List<dynamic>? ?? const [];
+        String? mp4File;
+        for (final entry in files) {
+          if (entry is! Map<String, dynamic>) continue;
+          if (entry['private']?.toString().toLowerCase() == 'true') continue;
+          final name = entry['name']?.toString() ?? '';
+          final lower = name.toLowerCase();
+          if (lower.endsWith('.mp4')) {
+            mp4File = name;
+            if (!lower.contains('.ia.mp4')) break;
+          }
+        }
 
-      final files = data['files'] as List<dynamic>? ?? const [];
-      String? mp4File;
-      for (final entry in files) {
-        if (entry is! Map<String, dynamic>) continue;
-        final name = entry['name']?.toString() ?? '';
-        final lower = name.toLowerCase();
-        if (lower.endsWith('.mp4')) {
-          mp4File = name;
-          if (!lower.contains('.ia.mp4')) break;
+        if (mp4File != null && mp4File.isNotEmpty) {
+          final encodedFile = mp4File
+              .split('/')
+              .map(Uri.encodeComponent)
+              .join('/');
+          final streamUrl =
+              'https://archive.org/download/$identifier/$encodedFile';
+
+          setState(() {
+            _isResolving = false;
+            _resolvedStreamUrl = streamUrl;
+            _archiveEmbedUrl = null;
+          });
+          await _recordHistory(
+            ParsedVideoRoute(
+              platform: VideoPlatform.directStream,
+              originalUrl: route.originalUrl,
+              videoId: identifier,
+              instanceHost: 'archive.org',
+            ),
+            title: title,
+            channelName: creator,
+            channelId: creatorRaw,
+            thumbnailUrl: thumbUrl,
+            instanceHost: 'archive.org',
+          );
+          if (mounted && nonce == _loadNonce) setState(() {});
+          return;
         }
       }
+    } catch (_) {}
 
-      if (mp4File == null || mp4File.isEmpty) {
-        setState(() {
-          _isResolving = false;
-          _restrictionUrl = route.originalUrl;
-          _restrictionMessage =
-              'No direct MP4 stream was found for this Internet Archive item. Tap Open in Browser to view externally.';
-        });
-        return;
-      }
+    if (!mounted || nonce != _loadNonce) return;
 
-      final encodedFile = mp4File
-          .split('/')
-          .map(Uri.encodeComponent)
-          .join('/');
-      final streamUrl = 'https://archive.org/download/$identifier/$encodedFile';
-
-      setState(() {
-        _isResolving = false;
-        _resolvedStreamUrl = streamUrl;
-      });
-      await _recordHistory(
-        ParsedVideoRoute(
-          platform: VideoPlatform.directStream,
-          originalUrl: route.originalUrl,
-          videoId: identifier,
-          instanceHost: 'archive.org',
-        ),
-        title: title,
-        channelName: creator,
-        channelId: creatorRaw,
-        thumbnailUrl: thumbUrl,
+    // Fallback: embed https://archive.org/embed/<id> in an isolated WebView
+    // whenever direct .mp4 metadata resolution fails, finds no .mp4, or times out.
+    setState(() {
+      _isResolving = false;
+      _resolvedStreamUrl = null;
+      _archiveEmbedUrl = fallbackEmbedUrl;
+    });
+    await _recordHistory(
+      ParsedVideoRoute(
+        platform: VideoPlatform.directStream,
+        originalUrl: route.originalUrl,
+        videoId: identifier,
         instanceHost: 'archive.org',
-      );
-      if (mounted && nonce == _loadNonce) setState(() {});
-    } catch (_) {
-      if (!mounted || nonce != _loadNonce) return;
-      setState(() {
-        _isResolving = false;
-        _restrictionUrl = route.originalUrl;
-        _restrictionMessage =
-            'Could not load this Internet Archive video inside Usher. Tap Open in Browser to watch externally.';
-      });
-    }
+      ),
+      title: title,
+      channelName: creator,
+      channelId: creatorRaw,
+      thumbnailUrl: thumbUrl,
+      instanceHost: 'archive.org',
+    );
+    if (mounted && nonce == _loadNonce) setState(() {});
   }
 
   Future<void> _resolvePeerTubeStream(ParsedVideoRoute route, int nonce) async {
@@ -1174,6 +1207,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
             _activeRoute = null;
             _resolvedStreamUrl = null;
             _peerTubeEmbedUrl = null;
+            _archiveEmbedUrl = null;
           });
         },
       );
@@ -1237,6 +1271,14 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
         embedUrl: _peerTubeEmbedUrl!,
         originalUrl: route.originalUrl,
         instanceHost: host,
+      );
+    }
+
+    if (_archiveEmbedUrl != null && _archiveEmbedUrl!.isNotEmpty) {
+      return _IsolatedArchiveEmbedPlayer(
+        key: ValueKey('ia_embed_${_archiveEmbedUrl}_$_loadNonce'),
+        embedUrl: _archiveEmbedUrl!,
+        originalUrl: route.originalUrl,
       );
     }
 
@@ -1586,6 +1628,215 @@ class _IsolatedPeerTubeEmbedPlayerState
     if (oldWidget.embedUrl != widget.embedUrl) {
       _loadEmbed();
     }
+  }
+
+  Future<void> _clearSession() async {
+    try {
+      await _cookieManager.clearCookies();
+      await _controller.clearCache();
+      await _controller.clearLocalStorage();
+    } catch (_) {}
+  }
+
+  Future<void> _loadEmbed() async {
+    if (mounted) {
+      setState(() {
+        _isLoading = true;
+        _isRestricted = false;
+      });
+    }
+    await _clearSession();
+    final uri = Uri.tryParse(widget.embedUrl);
+    if (uri == null || !uri.hasScheme) {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _isRestricted = true;
+        });
+      }
+      return;
+    }
+    await _controller.loadRequest(uri);
+  }
+
+  @override
+  void dispose() {
+    _clearSession();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      height: double.infinity,
+      color: Colors.black,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          WebViewWidget(controller: _controller),
+          if (_isLoading && !_isRestricted)
+            Container(
+              color: Colors.black,
+              alignment: Alignment.center,
+              child: const CircularProgressIndicator(color: Colors.amber),
+            ),
+          if (_isRestricted)
+            PlaybackRestrictionOverlay(
+              externalUrl: widget.originalUrl,
+              title: 'Playback Restricted by Source',
+              message: _restrictionMessage,
+              onDismiss: () {
+                if (mounted) setState(() => _isRestricted = false);
+              },
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _IsolatedArchiveEmbedPlayer extends StatefulWidget {
+  final String embedUrl;
+  final String originalUrl;
+
+  const _IsolatedArchiveEmbedPlayer({
+    super.key,
+    required this.embedUrl,
+    required this.originalUrl,
+  });
+
+  @override
+  State<_IsolatedArchiveEmbedPlayer> createState() =>
+      _IsolatedArchiveEmbedPlayerState();
+}
+
+class _IsolatedArchiveEmbedPlayerState
+    extends State<_IsolatedArchiveEmbedPlayer> {
+  static const String _chromeMobileUserAgent =
+      'Mozilla/5.0 (Linux; Android 13; SM-N986B) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+
+  late final WebViewController _controller;
+  final WebViewCookieManager _cookieManager = WebViewCookieManager();
+
+  bool _isLoading = true;
+  bool _isRestricted = false;
+  String _restrictionMessage =
+      'This Internet Archive item could not play inside Usher (borrow-restricted or unavailable). Tap Open in Browser to view externally.';
+
+  @override
+  void initState() {
+    super.initState();
+
+    _controller = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setBackgroundColor(Colors.black)
+      ..setUserAgent(_chromeMobileUserAgent)
+      ..addJavaScriptChannel(
+        'UsherArchiveBridge',
+        onMessageReceived: (JavaScriptMessage msg) {
+          _handleBridgeMessage(msg.message);
+        },
+      )
+      ..setNavigationDelegate(
+        NavigationDelegate(
+          onPageFinished: (_) {
+            if (!mounted) return;
+            setState(() => _isLoading = false);
+            _injectBorrowRestrictionDetector();
+          },
+          onWebResourceError: (WebResourceError error) {
+            if (error.isForMainFrame == true && mounted && !_isRestricted) {
+              setState(() {
+                _isLoading = false;
+                _isRestricted = true;
+                _restrictionMessage =
+                    'Unable to load this Internet Archive embed inside Usher. Tap Open in Browser to watch externally.';
+              });
+            }
+          },
+          onNavigationRequest: (NavigationRequest request) {
+            final uri = Uri.tryParse(request.url);
+            if (uri == null) return NavigationDecision.prevent;
+            final host = uri.host.toLowerCase();
+            if (request.url == 'about:blank' ||
+                host == 'archive.org' ||
+                host.endsWith('.archive.org')) {
+              return NavigationDecision.navigate;
+            }
+            return NavigationDecision.prevent;
+          },
+        ),
+      );
+
+    _loadEmbed();
+  }
+
+  @override
+  void didUpdateWidget(covariant _IsolatedArchiveEmbedPlayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.embedUrl != widget.embedUrl) {
+      _loadEmbed();
+    }
+  }
+
+  void _handleBridgeMessage(String raw) {
+    if (!mounted || _isRestricted) return;
+    try {
+      final data = jsonDecode(raw) as Map<String, dynamic>;
+      if (data['event']?.toString() == 'restricted') {
+        final reason = data['reason']?.toString().trim();
+        setState(() {
+          _isLoading = false;
+          _isRestricted = true;
+          _restrictionMessage = (reason != null && reason.isNotEmpty)
+              ? reason
+              : 'This Internet Archive item is borrow-restricted or unavailable for embedded playback. Tap Open in Browser to view externally.';
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _injectBorrowRestrictionDetector() async {
+    const js = r'''
+      (function() {
+        try {
+          var style = document.createElement('style');
+          style.textContent = 'html, body { margin: 0 !important; padding: 0 !important; width: 100% !important; height: 100% !important; background: #000 !important; overflow: hidden !important; }';
+          if (document.head) document.head.appendChild(style);
+        } catch (_) {}
+        if (window.__usherArchiveHooked) return;
+        window.__usherArchiveHooked = true;
+        function checkRestriction() {
+          try {
+            var hasVideo = !!document.querySelector('video, .jw-video, .video-js');
+            var text = (document.body && document.body.innerText) ? document.body.innerText.toLowerCase() : '';
+            if (!text) return;
+            var isBorrowRestricted =
+              text.indexOf('log in to borrow') !== -1 ||
+              text.indexOf('available for borrowing') !== -1 ||
+              text.indexOf('borrow unavailable') !== -1 ||
+              text.indexOf('access-restricted-item') !== -1 ||
+              (!hasVideo && text.indexOf('borrow this') !== -1) ||
+              text.indexOf('item cannot be found') !== -1 ||
+              text.indexOf('this item is not available') !== -1 ||
+              text.indexOf('item is no longer available') !== -1;
+            if (isBorrowRestricted && window.UsherArchiveBridge) {
+              window.UsherArchiveBridge.postMessage(JSON.stringify({
+                event: 'restricted',
+                reason: 'This Internet Archive item is borrow-restricted or unavailable for embedded playback. Tap Open in Browser to view externally.'
+              }));
+            }
+          } catch (_) {}
+        }
+        setTimeout(checkRestriction, 1800);
+        setTimeout(checkRestriction, 4000);
+      })();
+    ''';
+    try {
+      await _controller.runJavaScript(js);
+    } catch (_) {}
   }
 
   Future<void> _clearSession() async {
