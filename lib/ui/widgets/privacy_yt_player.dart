@@ -309,32 +309,30 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     final watchUrl =
         'https://www.youtube.com/watch?v=${Uri.encodeComponent(widget.videoId.trim())}';
 
-    return AspectRatio(
-      aspectRatio: 16 / 9,
-      child: Container(
-        width: double.infinity,
-        color: Colors.black,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            WebViewWidget(controller: _controller),
-            if (_isChecking)
-              Container(
-                color: Colors.black,
-                alignment: Alignment.center,
-                child: const CircularProgressIndicator(color: Colors.amber),
-              ),
-            if (_isRestricted)
-              PlaybackRestrictionOverlay(
-                externalUrl: watchUrl,
-                title: _restrictionTitle,
-                message: _restrictionMessage,
-                onDismiss: () {
-                  if (mounted) setState(() => _isRestricted = false);
-                },
-              ),
-          ],
-        ),
+    return Container(
+      width: double.infinity,
+      height: double.infinity,
+      color: Colors.black,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          WebViewWidget(controller: _controller),
+          if (_isChecking)
+            Container(
+              color: Colors.black,
+              alignment: Alignment.center,
+              child: const CircularProgressIndicator(color: Colors.amber),
+            ),
+          if (_isRestricted)
+            PlaybackRestrictionOverlay(
+              externalUrl: watchUrl,
+              title: _restrictionTitle,
+              message: _restrictionMessage,
+              onDismiss: () {
+                if (mounted) setState(() => _isRestricted = false);
+              },
+            ),
+        ],
       ),
     );
   }

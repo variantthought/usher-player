@@ -18,11 +18,13 @@ import '../widgets/privacy_yt_player.dart';
 class UnifiedPlayerScreen extends StatefulWidget {
   final String? initialUrl;
   final LocalLibrary? library;
+  final bool isActiveTab;
 
   const UnifiedPlayerScreen({
     super.key,
     this.initialUrl,
     this.library,
+    this.isActiveTab = true,
   });
 
   @override
@@ -44,6 +46,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
   String? _restrictionMessage;
   String? _restrictionUrl;
   int _loadNonce = 0;
+  bool? _isImmersiveUi;
 
   @override
   void initState() {
@@ -892,14 +895,34 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     );
   }
 
+  void _syncSystemUiMode(bool immersive) {
+    if (!widget.isActiveTab) {
+      _isImmersiveUi = null;
+      return;
+    }
+    if (_isImmersiveUi == immersive) return;
+    _isImmersiveUi = immersive;
+    SystemChrome.setEnabledSystemUIMode(
+      immersive ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+    );
+  }
+
   @override
   void dispose() {
+    if (_isImmersiveUi == true) {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    }
     _urlController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final orientation = MediaQuery.orientationOf(context);
+    final isLandscapeFullscreen =
+        widget.isActiveTab && orientation == Orientation.landscape;
+    _syncSystemUiMode(isLandscapeFullscreen);
+
     final currentText = _urlController.text.trim();
     final checkUrl = currentText.isNotEmpty
         ? PlayerRouter.parseUrl(currentText).originalUrl
@@ -909,135 +932,160 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
         widget.library!.isBookmarked(checkUrl);
 
     return Scaffold(
-      backgroundColor: const Color(0xFF121212),
-      appBar: AppBar(
-        title: const Text('Usher'),
-        backgroundColor: Colors.black,
-        foregroundColor: Colors.white,
-        elevation: 0,
-      ),
-      body: SingleChildScrollView(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            AspectRatio(
-              aspectRatio: 16 / 9,
-              child: _buildPlayerStage(),
+      backgroundColor:
+          isLandscapeFullscreen ? Colors.black : const Color(0xFF121212),
+      resizeToAvoidBottomInset: !isLandscapeFullscreen,
+      appBar: isLandscapeFullscreen
+          ? null
+          : AppBar(
+              title: const Text('Usher'),
+              backgroundColor: Colors.black,
+              foregroundColor: Colors.white,
+              elevation: 0,
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 14, 12, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  TextField(
-                    controller: _urlController,
-                    style: const TextStyle(color: Colors.white, fontSize: 13.5),
-                    decoration: InputDecoration(
-                      hintText: 'Paste video URL here...',
-                      hintStyle: const TextStyle(color: Colors.white38),
-                      filled: true,
-                      fillColor: const Color(0xFF1E1E1E),
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 12,
-                      ),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        borderSide: BorderSide.none,
-                      ),
-                      suffixIcon: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            tooltip: 'Paste link',
-                            icon: const Icon(
-                              Icons.content_paste,
-                              color: Colors.amber,
-                              size: 19,
-                            ),
-                            onPressed: _pasteFromClipboard,
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final double stageHeight = isLandscapeFullscreen
+              ? constraints.maxHeight
+              : (constraints.maxWidth * 9 / 16).clamp(
+                  0.0,
+                  constraints.maxHeight,
+                );
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SizedBox(
+                width: constraints.maxWidth,
+                height: stageHeight,
+                child: _buildPlayerStage(),
+              ),
+              if (!isLandscapeFullscreen)
+                Expanded(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(12, 14, 12, 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        TextField(
+                          controller: _urlController,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 13.5,
                           ),
-                          if (_urlController.text.isNotEmpty)
-                            IconButton(
-                              tooltip: 'Clear',
-                              icon: const Icon(
-                                Icons.close,
-                                color: Colors.white54,
-                                size: 19,
-                              ),
-                              onPressed: () {
-                                setState(() => _urlController.clear());
-                              },
+                          decoration: InputDecoration(
+                            hintText: 'Paste video URL here...',
+                            hintStyle: const TextStyle(color: Colors.white38),
+                            filled: true,
+                            fillColor: const Color(0xFF1E1E1E),
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 12,
                             ),
-                        ],
-                      ),
-                    ),
-                    onChanged: (_) => setState(() {}),
-                    onSubmitted: _loadUrl,
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: ElevatedButton.icon(
-                          onPressed: () => _loadUrl(_urlController.text),
-                          icon: const Icon(Icons.play_arrow_rounded),
-                          label: const Text(
-                            'Play',
-                            style: TextStyle(fontWeight: FontWeight.w700),
-                          ),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.amber,
-                            foregroundColor: Colors.black,
-                            padding: const EdgeInsets.symmetric(vertical: 13),
-                            shape: RoundedRectangleBorder(
+                            border: OutlineInputBorder(
                               borderRadius: BorderRadius.circular(10),
+                              borderSide: BorderSide.none,
+                            ),
+                            suffixIcon: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  tooltip: 'Paste link',
+                                  icon: const Icon(
+                                    Icons.content_paste,
+                                    color: Colors.amber,
+                                    size: 19,
+                                  ),
+                                  onPressed: _pasteFromClipboard,
+                                ),
+                                if (_urlController.text.isNotEmpty)
+                                  IconButton(
+                                    tooltip: 'Clear',
+                                    icon: const Icon(
+                                      Icons.close,
+                                      color: Colors.white54,
+                                      size: 19,
+                                    ),
+                                    onPressed: () {
+                                      setState(() => _urlController.clear());
+                                    },
+                                  ),
+                              ],
                             ),
                           ),
+                          onChanged: (_) => setState(() {}),
+                          onSubmitted: _loadUrl,
                         ),
-                      ),
-                      if (widget.library != null) ...[
-                        const SizedBox(width: 10),
-                        OutlinedButton.icon(
-                          onPressed: currentText.isEmpty ? null : _toggleBookmark,
-                          icon: Icon(
-                            isBookmarked
-                                ? Icons.bookmark
-                                : Icons.bookmark_border,
-                            color: isBookmarked ? Colors.amber : Colors.white70,
-                            size: 20,
-                          ),
-                          label: Text(
-                            isBookmarked ? 'Bookmarked' : 'Bookmark',
-                            style: TextStyle(
-                              color:
-                                  isBookmarked ? Colors.amber : Colors.white70,
-                              fontWeight: FontWeight.w600,
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: ElevatedButton.icon(
+                                onPressed: () => _loadUrl(_urlController.text),
+                                icon: const Icon(Icons.play_arrow_rounded),
+                                label: const Text(
+                                  'Play',
+                                  style: TextStyle(fontWeight: FontWeight.w700),
+                                ),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.amber,
+                                  foregroundColor: Colors.black,
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 13),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                ),
+                              ),
                             ),
-                          ),
-                          style: OutlinedButton.styleFrom(
-                            side: BorderSide(
-                              color: isBookmarked
-                                  ? Colors.amber
-                                  : Colors.white24,
-                            ),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 13,
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                          ),
+                            if (widget.library != null) ...[
+                              const SizedBox(width: 10),
+                              OutlinedButton.icon(
+                                onPressed:
+                                    currentText.isEmpty ? null : _toggleBookmark,
+                                icon: Icon(
+                                  isBookmarked
+                                      ? Icons.bookmark
+                                      : Icons.bookmark_border,
+                                  color: isBookmarked
+                                      ? Colors.amber
+                                      : Colors.white70,
+                                  size: 20,
+                                ),
+                                label: Text(
+                                  isBookmarked ? 'Bookmarked' : 'Bookmark',
+                                  style: TextStyle(
+                                    color: isBookmarked
+                                        ? Colors.amber
+                                        : Colors.white70,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                style: OutlinedButton.styleFrom(
+                                  side: BorderSide(
+                                    color: isBookmarked
+                                        ? Colors.amber
+                                        : Colors.white24,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 13,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
                       ],
-                    ],
+                    ),
                   ),
-                ],
-              ),
-            ),
-          ],
-        ),
+                ),
+            ],
+          );
+        },
       ),
     );
   }

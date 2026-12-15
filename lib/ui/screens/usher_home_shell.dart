@@ -12,6 +12,7 @@
 //   tap any recommended or searched thumbnail.
 // ============================================================================
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../../core/models/video_item.dart';
 import '../../core/storage/local_library.dart';
 import '../../core/storage/secure_vault.dart';
@@ -40,6 +41,7 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
 
   int _currentIndex = 0;
   String? _activePlayerUrl;
+  bool? _isImmersiveUi;
 
   @override
   void initState() {
@@ -51,6 +53,22 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
     _library.init().then((_) {
       if (mounted) setState(() {});
     });
+  }
+
+  void _syncSystemUiMode(bool immersive) {
+    if (_isImmersiveUi == immersive) return;
+    _isImmersiveUi = immersive;
+    SystemChrome.setEnabledSystemUIMode(
+      immersive ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+    );
+  }
+
+  @override
+  void dispose() {
+    if (_isImmersiveUi == true) {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    }
+    super.dispose();
   }
 
   @override
@@ -90,10 +108,16 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
 
   @override
   Widget build(BuildContext context) {
+    final orientation = MediaQuery.orientationOf(context);
+    final isPlayerLandscape =
+        _currentIndex == 0 && orientation == Orientation.landscape;
+    _syncSystemUiMode(isPlayerLandscape);
+
     final pages = <Widget>[
       UnifiedPlayerScreen(
         initialUrl: _activePlayerUrl,
         library: _library,
+        isActiveTab: _currentIndex == 0,
       ),
       SubscriptionsFeedScreen(
         library: _library,
@@ -110,40 +134,44 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
     ];
 
     return Scaffold(
+      backgroundColor: Colors.black,
       body: IndexedStack(
         index: _currentIndex,
         children: pages,
       ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _currentIndex,
-        backgroundColor: Colors.black,
-        indicatorColor: Colors.amber.withValues(alpha: 0.22),
-        onDestinationSelected: (index) {
-          setState(() => _currentIndex = index);
-        },
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.play_circle_outline, color: Colors.white60),
-            selectedIcon: Icon(Icons.play_circle_filled, color: Colors.amber),
-            label: 'Player',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.subscriptions_outlined, color: Colors.white60),
-            selectedIcon: Icon(Icons.subscriptions, color: Colors.amber),
-            label: 'Feed',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.video_library_outlined, color: Colors.white60),
-            selectedIcon: Icon(Icons.video_library, color: Colors.amber),
-            label: 'Library',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.dns_outlined, color: Colors.white60),
-            selectedIcon: Icon(Icons.dns, color: Colors.amber),
-            label: 'Servers',
-          ),
-        ],
-      ),
+      bottomNavigationBar: isPlayerLandscape
+          ? null
+          : NavigationBar(
+              selectedIndex: _currentIndex,
+              backgroundColor: Colors.black,
+              indicatorColor: Colors.amber.withValues(alpha: 0.22),
+              onDestinationSelected: (index) {
+                setState(() => _currentIndex = index);
+              },
+              destinations: const [
+                NavigationDestination(
+                  icon: Icon(Icons.play_circle_outline, color: Colors.white60),
+                  selectedIcon:
+                      Icon(Icons.play_circle_filled, color: Colors.amber),
+                  label: 'Player',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.subscriptions_outlined, color: Colors.white60),
+                  selectedIcon: Icon(Icons.subscriptions, color: Colors.amber),
+                  label: 'Feed',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.video_library_outlined, color: Colors.white60),
+                  selectedIcon: Icon(Icons.video_library, color: Colors.amber),
+                  label: 'Library',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.dns_outlined, color: Colors.white60),
+                  selectedIcon: Icon(Icons.dns, color: Colors.amber),
+                  label: 'Servers',
+                ),
+              ],
+            ),
     );
   }
 }

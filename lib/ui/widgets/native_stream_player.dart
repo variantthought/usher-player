@@ -161,16 +161,19 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
         ? widget.originalUrl!.trim()
         : widget.streamUrl.trim();
 
-    return AspectRatio(
-      aspectRatio: 16 / 9,
+    return Container(
+      width: double.infinity,
+      height: double.infinity,
+      color: Colors.black,
       child: Stack(
         alignment: Alignment.center,
         children: [
-          Container(color: Colors.black),
           if (_chewieController != null &&
               _videoController != null &&
               _videoController!.value.isInitialized)
-            Chewie(controller: _chewieController!)
+            Positioned.fill(
+              child: Chewie(controller: _chewieController!),
+            )
           else if (!_isRestricted)
             const CircularProgressIndicator(color: Colors.amber),
           if (_isRestricted)
