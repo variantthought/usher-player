@@ -36,13 +36,22 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       'Mozilla/5.0 (Linux; Android 13; SM-N986B) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 
+  static const List<String> _invidiousMetaMirrors = [
+    'https://inv.nadeko.net',
+    'https://yewtu.be',
+    'https://invidious.nerdvpn.de',
+  ];
+
   late final TextEditingController _urlController;
   ParsedVideoRoute? _activeRoute;
   String? _resolvedStreamUrl;
   String? _resolvedTitle;
   String? _resolvedChannelName;
+  String? _resolvedChannelId;
   String? _resolvedThumbnailUrl;
+  String? _resolvedInstanceHost;
   bool _isResolving = false;
+  bool _isTogglingFavorite = false;
   String? _restrictionMessage;
   String? _restrictionUrl;
   int _loadNonce = 0;
@@ -86,7 +95,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     ParsedVideoRoute route, {
     String? title,
     String? channelName,
+    String? channelId,
     String? thumbnailUrl,
+    String? instanceHost,
   }) {
     final label = _platformLabel(route.platform);
     final resolvedTitle = title?.trim();
@@ -101,6 +112,12 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
         ? resolvedChannel
         : label;
 
+    final resolvedChannelId = channelId?.trim();
+    final cleanChannelId =
+        (resolvedChannelId != null && resolvedChannelId.isNotEmpty)
+            ? resolvedChannelId
+            : null;
+
     final resolvedThumb = thumbnailUrl?.trim();
     final thumbUrl = (resolvedThumb != null && resolvedThumb.isNotEmpty)
         ? resolvedThumb
@@ -109,15 +126,19 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
             : '');
 
     final parsedUri = Uri.tryParse(route.originalUrl);
-    final host = route.instanceHost ??
-        ((parsedUri != null && parsedUri.host.isNotEmpty)
-            ? parsedUri.host
-            : null);
+    final explicitHost = instanceHost?.trim();
+    final host = (explicitHost != null && explicitHost.isNotEmpty)
+        ? explicitHost
+        : (route.instanceHost ??
+            ((parsedUri != null && parsedUri.host.isNotEmpty)
+                ? parsedUri.host
+                : null));
 
     return VideoItem(
       id: '${label.toLowerCase()}_${route.videoId.isNotEmpty ? route.videoId : route.originalUrl.hashCode}',
       title: cleanTitle,
       channelName: cleanChannel,
+      channelId: cleanChannelId,
       thumbnailUrl: thumbUrl,
       originalUrl: route.originalUrl,
       streamUrl: _resolvedStreamUrl,
@@ -147,8 +168,17 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     return null;
   }
 
-  Future<({String? title, String? channelName, String? thumbnailUrl})>
-      _fetchVideoMetadata(ParsedVideoRoute route) async {
+  Future<
+      ({
+        String? title,
+        String? channelName,
+        String? channelId,
+        String? thumbnailUrl,
+        String? instanceHost,
+      })> _fetchVideoMetadata(ParsedVideoRoute route) async {
+    if (_isArchiveOrgDetailsUrl(route.originalUrl)) {
+      return _fetchArchiveOrgMetadata(route.originalUrl);
+    }
     switch (route.platform) {
       case VideoPlatform.youtube:
         return _fetchYouTubeMetadata(route);
@@ -158,18 +188,57 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
         return _fetchPeerTubeMetadata(route);
       case VideoPlatform.directStream:
       case VideoPlatform.unknown:
-        return (title: null, channelName: null, thumbnailUrl: null);
+        return (
+          title: null,
+          channelName: null,
+          channelId: null,
+          thumbnailUrl: null,
+          instanceHost: null,
+        );
     }
   }
 
-  Future<({String? title, String? channelName, String? thumbnailUrl})>
-      _fetchYouTubeMetadata(ParsedVideoRoute route) async {
+  String? _extractYouTubeChannelIdFromText(String text) {
+    final patterns = <RegExp>[
+      RegExp(r'/channel/(UC[a-zA-Z0-9_-]{22})'),
+      RegExp(r'"channelId"\s*:\s*"(UC[a-zA-Z0-9_-]{22})"'),
+      RegExp(r'"externalId"\s*:\s*"(UC[a-zA-Z0-9_-]{22})"'),
+      RegExp(r'itemprop="channelId"\s+content="(UC[a-zA-Z0-9_-]{22})"'),
+    ];
+    for (final pattern in patterns) {
+      final match = pattern.firstMatch(text);
+      final id = match?.group(1);
+      if (id != null && id.isNotEmpty) return id;
+    }
+    return null;
+  }
+
+  Future<
+      ({
+        String? title,
+        String? channelName,
+        String? channelId,
+        String? thumbnailUrl,
+        String? instanceHost,
+      })> _fetchYouTubeMetadata(ParsedVideoRoute route) async {
     final videoId = route.videoId.trim();
     if (videoId.isEmpty) {
-      return (title: null, channelName: null, thumbnailUrl: null);
+      return (
+        title: null,
+        channelName: null,
+        channelId: null,
+        thumbnailUrl: null,
+        instanceHost: null,
+      );
     }
 
     final watchUrl = 'https://www.youtube.com/watch?v=$videoId';
+    String? title;
+    String? channelName;
+    String? channelId;
+    String? thumbnailUrl;
+
+    // 1. Public oEmbed (YouTube + noembed fallback)
     final endpoints = <Uri>[
       Uri.https(
         'www.youtube.com',
@@ -197,27 +266,100 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
         final decoded = jsonDecode(res.body);
         if (decoded is! Map<String, dynamic>) continue;
 
-        final title = decoded['title']?.toString().trim();
-        final author = decoded['author_name']?.toString().trim();
-        final thumb = decoded['thumbnail_url']?.toString().trim();
-        if (title != null && title.isNotEmpty) {
-          return (
-            title: title,
-            channelName: (author != null && author.isNotEmpty) ? author : null,
-            thumbnailUrl: (thumb != null && thumb.isNotEmpty) ? thumb : null,
-          );
+        final rawTitle = decoded['title']?.toString().trim();
+        final rawAuthor = decoded['author_name']?.toString().trim();
+        final rawAuthorUrl = decoded['author_url']?.toString().trim() ?? '';
+        final rawThumb = decoded['thumbnail_url']?.toString().trim();
+
+        if (rawTitle != null && rawTitle.isNotEmpty) title ??= rawTitle;
+        if (rawAuthor != null && rawAuthor.isNotEmpty) {
+          channelName ??= rawAuthor;
+        }
+        if (rawThumb != null && rawThumb.isNotEmpty) thumbnailUrl ??= rawThumb;
+        if (rawAuthorUrl.isNotEmpty) {
+          channelId ??= _extractYouTubeChannelIdFromText(rawAuthorUrl);
+        }
+        if (title != null && title.isNotEmpty) break;
+      } catch (_) {}
+    }
+
+    // 2. Extract UC... channelId from YouTube watch page if oEmbed returned @handle
+    if (channelId == null || channelId.isEmpty) {
+      try {
+        final res = await http.get(
+          Uri.parse(watchUrl),
+          headers: const {
+            'User-Agent': _browserUserAgent,
+            'Accept': 'text/html',
+          },
+        ).timeout(const Duration(seconds: 6));
+        if (res.statusCode == 200) {
+          channelId = _extractYouTubeChannelIdFromText(res.body);
         }
       } catch (_) {}
     }
 
-    return (title: null, channelName: null, thumbnailUrl: null);
+    // 3. Invidious mirror fallback for channelId/title/author
+    if (channelId == null ||
+        channelId.isEmpty ||
+        title == null ||
+        title.isEmpty) {
+      for (final base in _invidiousMetaMirrors) {
+        try {
+          final uri = Uri.parse('$base/api/v1/videos/$videoId');
+          final res = await http.get(
+            uri,
+            headers: const {
+              'User-Agent': _browserUserAgent,
+              'Accept': 'application/json',
+            },
+          ).timeout(const Duration(seconds: 5));
+          if (res.statusCode != 200) continue;
+
+          final decoded = jsonDecode(res.body);
+          if (decoded is! Map<String, dynamic>) continue;
+
+          final invTitle = decoded['title']?.toString().trim();
+          final invAuthor = decoded['author']?.toString().trim();
+          final invAuthorId = decoded['authorId']?.toString().trim();
+          if (invTitle != null && invTitle.isNotEmpty) title ??= invTitle;
+          if (invAuthor != null && invAuthor.isNotEmpty) {
+            channelName ??= invAuthor;
+          }
+          if (invAuthorId != null && invAuthorId.isNotEmpty) {
+            channelId ??= invAuthorId;
+          }
+          if (channelId != null && channelId.isNotEmpty) break;
+        } catch (_) {}
+      }
+    }
+
+    return (
+      title: title,
+      channelName: channelName,
+      channelId: channelId,
+      thumbnailUrl: thumbnailUrl,
+      instanceHost: null,
+    );
   }
 
-  Future<({String? title, String? channelName, String? thumbnailUrl})>
-      _fetchDailymotionMetadata(ParsedVideoRoute route) async {
+  Future<
+      ({
+        String? title,
+        String? channelName,
+        String? channelId,
+        String? thumbnailUrl,
+        String? instanceHost,
+      })> _fetchDailymotionMetadata(ParsedVideoRoute route) async {
     final videoId = route.videoId.trim();
     if (videoId.isEmpty) {
-      return (title: null, channelName: null, thumbnailUrl: null);
+      return (
+        title: null,
+        channelName: null,
+        channelId: null,
+        thumbnailUrl: null,
+        instanceHost: null,
+      );
     }
 
     final watchUrl = 'https://www.dailymotion.com/video/$videoId';
@@ -227,7 +369,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       final apiUri = Uri.https(
         'api.dailymotion.com',
         '/video/$videoId',
-        {'fields': 'title,owner.screenname,owner.username,thumbnail_480_url'},
+        {
+          'fields':
+              'title,owner,owner.screenname,owner.username,thumbnail_480_url',
+        },
       );
       final res = await http.get(
         apiUri,
@@ -241,17 +386,26 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
         final decoded = jsonDecode(res.body);
         if (decoded is Map<String, dynamic>) {
           final title = decoded['title']?.toString().trim();
-          final channel = (decoded['owner.screenname'] ??
-                  decoded['owner.username'])
-              ?.toString()
-              .trim();
+          final channel =
+              (decoded['owner.screenname'] ?? decoded['owner.username'])
+                  ?.toString()
+                  .trim();
+          final channelId =
+              (decoded['owner'] ?? decoded['owner.username'])
+                  ?.toString()
+                  .trim();
           final thumb = decoded['thumbnail_480_url']?.toString().trim();
-          if (title != null && title.isNotEmpty) {
+          if ((title != null && title.isNotEmpty) ||
+              (channelId != null && channelId.isNotEmpty)) {
             return (
-              title: title,
+              title: (title != null && title.isNotEmpty) ? title : null,
               channelName:
                   (channel != null && channel.isNotEmpty) ? channel : null,
+              channelId: (channelId != null && channelId.isNotEmpty)
+                  ? channelId
+                  : null,
               thumbnailUrl: (thumb != null && thumb.isNotEmpty) ? thumb : null,
+              instanceHost: 'api.dailymotion.com',
             );
           }
         }
@@ -278,29 +432,54 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
         if (decoded is Map<String, dynamic>) {
           final title = decoded['title']?.toString().trim();
           final author = decoded['author_name']?.toString().trim();
+          final authorUrl = decoded['author_url']?.toString().trim() ?? '';
+          final authorUri = Uri.tryParse(authorUrl);
+          final dmUser = (authorUri != null && authorUri.pathSegments.isNotEmpty)
+              ? authorUri.pathSegments.last.trim()
+              : null;
           final thumb = decoded['thumbnail_url']?.toString().trim();
           if (title != null && title.isNotEmpty) {
             return (
               title: title,
               channelName:
                   (author != null && author.isNotEmpty) ? author : null,
+              channelId: (dmUser != null && dmUser.isNotEmpty) ? dmUser : null,
               thumbnailUrl: (thumb != null && thumb.isNotEmpty) ? thumb : null,
+              instanceHost: 'api.dailymotion.com',
             );
           }
         }
       }
     } catch (_) {}
 
-    return (title: null, channelName: null, thumbnailUrl: null);
+    return (
+      title: null,
+      channelName: null,
+      channelId: null,
+      thumbnailUrl: null,
+      instanceHost: null,
+    );
   }
 
-  Future<({String? title, String? channelName, String? thumbnailUrl})>
-      _fetchPeerTubeMetadata(ParsedVideoRoute route) async {
+  Future<
+      ({
+        String? title,
+        String? channelName,
+        String? channelId,
+        String? thumbnailUrl,
+        String? instanceHost,
+      })> _fetchPeerTubeMetadata(ParsedVideoRoute route) async {
     final videoId = route.videoId.trim();
     final parsedUri = Uri.tryParse(route.originalUrl);
     final host = (route.instanceHost ?? parsedUri?.host ?? '').trim();
     if (videoId.isEmpty || host.isEmpty) {
-      return (title: null, channelName: null, thumbnailUrl: null);
+      return (
+        title: null,
+        channelName: null,
+        channelId: null,
+        thumbnailUrl: null,
+        instanceHost: null,
+      );
     }
 
     // 1. PeerTube public REST API
@@ -325,6 +504,12 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
                   channelMap?['name'])
               ?.toString()
               .trim();
+          final channelHandle =
+              (channelMap?['name'] ?? channelMap?['uuid'])?.toString().trim();
+          final channelHost =
+              (channelMap?['host'] ?? accountMap?['host'] ?? host)
+                  .toString()
+                  .trim();
           final rawThumb = (decoded['thumbnailPath'] ?? decoded['previewPath'])
               ?.toString()
               .trim();
@@ -333,12 +518,17 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
                   ? rawThumb
                   : 'https://$host$rawThumb')
               : null;
-          if (title != null && title.isNotEmpty) {
+          if ((title != null && title.isNotEmpty) ||
+              (channelHandle != null && channelHandle.isNotEmpty)) {
             return (
-              title: title,
+              title: (title != null && title.isNotEmpty) ? title : null,
               channelName:
                   (channel != null && channel.isNotEmpty) ? channel : null,
+              channelId: (channelHandle != null && channelHandle.isNotEmpty)
+                  ? channelHandle
+                  : null,
               thumbnailUrl: thumb,
+              instanceHost: channelHost.isNotEmpty ? channelHost : host,
             );
           }
         }
@@ -365,41 +555,126 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
         if (decoded is Map<String, dynamic>) {
           final title = decoded['title']?.toString().trim();
           final author = decoded['author_name']?.toString().trim();
+          final authorUrl = decoded['author_url']?.toString().trim() ?? '';
+          final authorUri = Uri.tryParse(authorUrl);
+          final handle =
+              (authorUri != null && authorUri.pathSegments.isNotEmpty)
+                  ? authorUri.pathSegments.last.trim()
+                  : null;
           final thumb = decoded['thumbnail_url']?.toString().trim();
           if (title != null && title.isNotEmpty) {
             return (
               title: title,
               channelName:
                   (author != null && author.isNotEmpty) ? author : null,
+              channelId: (handle != null && handle.isNotEmpty) ? handle : null,
               thumbnailUrl: (thumb != null && thumb.isNotEmpty) ? thumb : null,
+              instanceHost: host,
             );
           }
         }
       }
     } catch (_) {}
 
-    return (title: null, channelName: null, thumbnailUrl: null);
+    return (
+      title: null,
+      channelName: null,
+      channelId: null,
+      thumbnailUrl: null,
+      instanceHost: host,
+    );
+  }
+
+  Future<
+      ({
+        String? title,
+        String? channelName,
+        String? channelId,
+        String? thumbnailUrl,
+        String? instanceHost,
+      })> _fetchArchiveOrgMetadata(String originalUrl) async {
+    try {
+      final uri = Uri.parse(originalUrl);
+      if (uri.pathSegments.length < 2) {
+        return (
+          title: null,
+          channelName: null,
+          channelId: null,
+          thumbnailUrl: null,
+          instanceHost: 'archive.org',
+        );
+      }
+      final identifier = uri.pathSegments[1].trim();
+      final metaUri = Uri.https('archive.org', '/metadata/$identifier');
+      final res = await http.get(
+        metaUri,
+        headers: const {
+          'User-Agent': _browserUserAgent,
+          'Accept': 'application/json',
+        },
+      ).timeout(const Duration(seconds: 6));
+
+      if (res.statusCode != 200) {
+        return (
+          title: null,
+          channelName: null,
+          channelId: null,
+          thumbnailUrl: null,
+          instanceHost: 'archive.org',
+        );
+      }
+
+      final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+      final metadata = decoded['metadata'] as Map<String, dynamic>?;
+      final title = _firstMetadataString(metadata?['title']) ?? identifier;
+      final creator = _firstMetadataString(metadata?['creator']);
+
+      return (
+        title: title,
+        channelName: creator ?? 'Internet Archive',
+        channelId: creator,
+        thumbnailUrl: 'https://archive.org/services/img/$identifier',
+        instanceHost: 'archive.org',
+      );
+    } catch (_) {
+      return (
+        title: null,
+        channelName: null,
+        channelId: null,
+        thumbnailUrl: null,
+        instanceHost: 'archive.org',
+      );
+    }
   }
 
   Future<void> _recordHistory(
     ParsedVideoRoute route, {
     String? title,
     String? channelName,
+    String? channelId,
     String? thumbnailUrl,
+    String? instanceHost,
   }) async {
     final lib = widget.library;
     if (lib == null) return;
 
     var finalTitle = title?.trim();
     var finalChannel = channelName?.trim();
+    var finalChannelId = channelId?.trim();
     var finalThumb = thumbnailUrl?.trim();
+    var finalHost = instanceHost?.trim();
 
-    if ((finalTitle == null || finalTitle.isEmpty) &&
+    final needsMetadata = (finalTitle == null || finalTitle.isEmpty) ||
+        (finalChannelId == null || finalChannelId.isEmpty);
+
+    if (needsMetadata &&
         (route.platform == VideoPlatform.youtube ||
             route.platform == VideoPlatform.dailymotion ||
             route.platform == VideoPlatform.peertube)) {
       final fetched = await _fetchVideoMetadata(route);
-      if (fetched.title != null && fetched.title!.isNotEmpty) {
+      if ((finalTitle == null || finalTitle.isEmpty) &&
+          fetched.title != null &&
+          fetched.title!.isNotEmpty) {
         finalTitle = fetched.title;
       }
       if ((finalChannel == null || finalChannel.isEmpty) &&
@@ -407,10 +682,20 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
           fetched.channelName!.isNotEmpty) {
         finalChannel = fetched.channelName;
       }
+      if ((finalChannelId == null || finalChannelId.isEmpty) &&
+          fetched.channelId != null &&
+          fetched.channelId!.isNotEmpty) {
+        finalChannelId = fetched.channelId;
+      }
       if ((finalThumb == null || finalThumb.isEmpty) &&
           fetched.thumbnailUrl != null &&
           fetched.thumbnailUrl!.isNotEmpty) {
         finalThumb = fetched.thumbnailUrl;
+      }
+      if ((finalHost == null || finalHost.isEmpty) &&
+          fetched.instanceHost != null &&
+          fetched.instanceHost!.isNotEmpty) {
+        finalHost = fetched.instanceHost;
       }
     }
 
@@ -420,8 +705,14 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     if (finalChannel != null && finalChannel.isNotEmpty) {
       _resolvedChannelName = finalChannel;
     }
+    if (finalChannelId != null && finalChannelId.isNotEmpty) {
+      _resolvedChannelId = finalChannelId;
+    }
     if (finalThumb != null && finalThumb.isNotEmpty) {
       _resolvedThumbnailUrl = finalThumb;
+    }
+    if (finalHost != null && finalHost.isNotEmpty) {
+      _resolvedInstanceHost = finalHost;
     }
 
     try {
@@ -430,7 +721,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
           route,
           title: finalTitle,
           channelName: finalChannel,
+          channelId: finalChannelId,
           thumbnailUrl: finalThumb,
+          instanceHost: finalHost,
         ),
       );
     } catch (_) {}
@@ -450,13 +743,17 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     } else {
       String? title = _resolvedTitle;
       String? channelName = _resolvedChannelName;
+      String? channelId = _resolvedChannelId;
       String? thumbnailUrl = _resolvedThumbnailUrl;
+      String? instanceHost = _resolvedInstanceHost;
 
       if (title == null || title.trim().isEmpty) {
         final fetched = await _fetchVideoMetadata(route);
         title = fetched.title;
         channelName ??= fetched.channelName;
+        channelId ??= fetched.channelId;
         thumbnailUrl ??= fetched.thumbnailUrl;
+        instanceHost ??= fetched.instanceHost;
       }
 
       await lib.addBookmark(
@@ -464,7 +761,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
           route,
           title: title,
           channelName: channelName,
+          channelId: channelId,
           thumbnailUrl: thumbnailUrl,
+          instanceHost: instanceHost,
         ),
       );
     }
@@ -483,6 +782,98 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     );
   }
 
+  Future<void> _toggleFavoriteChannel() async {
+    final lib = widget.library;
+    final raw = _urlController.text.trim();
+    if (lib == null || raw.isEmpty || _isTogglingFavorite) return;
+
+    final route = _activeRoute ?? PlayerRouter.parseUrl(raw);
+    final isArchiveOrg = _isArchiveOrgDetailsUrl(route.originalUrl);
+    final effectivePlatform =
+        isArchiveOrg ? VideoPlatform.directStream : route.platform;
+
+    setState(() => _isTogglingFavorite = true);
+
+    try {
+      String? channelId = _resolvedChannelId?.trim();
+      String? channelName = _resolvedChannelName?.trim();
+      String? instanceHost =
+          (_resolvedInstanceHost ?? route.instanceHost)?.trim();
+
+      if (channelId == null || channelId.isEmpty) {
+        final fetched = await _fetchVideoMetadata(route);
+        if (fetched.channelId != null && fetched.channelId!.isNotEmpty) {
+          channelId = fetched.channelId!.trim();
+          _resolvedChannelId = channelId;
+        }
+        if ((channelName == null || channelName.isEmpty) &&
+            fetched.channelName != null &&
+            fetched.channelName!.isNotEmpty) {
+          channelName = fetched.channelName!.trim();
+          _resolvedChannelName = channelName;
+        }
+        if ((instanceHost == null || instanceHost.isEmpty) &&
+            fetched.instanceHost != null &&
+            fetched.instanceHost!.isNotEmpty) {
+          instanceHost = fetched.instanceHost!.trim();
+          _resolvedInstanceHost = instanceHost;
+        }
+        if (_resolvedTitle == null &&
+            fetched.title != null &&
+            fetched.title!.isNotEmpty) {
+          _resolvedTitle = fetched.title;
+        }
+      }
+
+      if (channelId == null || channelId.isEmpty) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not identify a channel for this video link.'),
+            duration: Duration(seconds: 3),
+          ),
+        );
+        return;
+      }
+
+      final displayName = (channelName != null && channelName.isNotEmpty)
+          ? channelName
+          : channelId;
+
+      final favorite = FavoriteChannel(
+        id: FavoriteChannel.buildId(
+          platform: effectivePlatform,
+          channelId: channelId,
+          instanceHost: instanceHost,
+        ),
+        name: displayName,
+        channelId: channelId,
+        platform: effectivePlatform,
+        instanceHost:
+            (instanceHost != null && instanceHost.isNotEmpty)
+                ? instanceHost
+                : null,
+      );
+
+      final isNowFavorite = await lib.toggleFavoriteChannel(favorite);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            isNowFavorite
+                ? '★ Favorited "$displayName" — new uploads will surface in Feed'
+                : 'Removed "$displayName" from favorite channels',
+          ),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isTogglingFavorite = false);
+      }
+    }
+  }
+
   Future<void> _loadUrl(String rawInput) async {
     final trimmed = rawInput.trim();
     if (trimmed.isEmpty) return;
@@ -497,7 +888,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       _resolvedStreamUrl = null;
       _resolvedTitle = null;
       _resolvedChannelName = null;
+      _resolvedChannelId = null;
       _resolvedThumbnailUrl = null;
+      _resolvedInstanceHost = route.instanceHost;
       _restrictionMessage = null;
       _restrictionUrl = null;
       _isResolving = route.platform == VideoPlatform.peertube ||
@@ -563,8 +956,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       final data = jsonDecode(res.body) as Map<String, dynamic>;
       final metadata = data['metadata'] as Map<String, dynamic>?;
       final title = _firstMetadataString(metadata?['title']) ?? identifier;
-      final creator = _firstMetadataString(metadata?['creator']) ??
-          'Internet Archive';
+      final creatorRaw = _firstMetadataString(metadata?['creator']);
+      final creator = creatorRaw ?? 'Internet Archive';
       final thumbUrl = 'https://archive.org/services/img/$identifier';
 
       final files = data['files'] as List<dynamic>? ?? const [];
@@ -608,7 +1001,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
         ),
         title: title,
         channelName: creator,
+        channelId: creatorRaw,
         thumbnailUrl: thumbUrl,
+        instanceHost: 'archive.org',
       );
       if (mounted && nonce == _loadNonce) setState(() {});
     } catch (_) {
@@ -664,6 +1059,12 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
               channelMap?['name'])
           ?.toString()
           .trim();
+      final channelId =
+          (channelMap?['name'] ?? channelMap?['uuid'])?.toString().trim();
+      final channelHost =
+          (channelMap?['host'] ?? accountMap?['host'] ?? uri.host)
+              .toString()
+              .trim();
       final rawThumb =
           (data['thumbnailPath'] ?? data['previewPath'])?.toString().trim();
       final thumbUrl = (rawThumb != null && rawThumb.isNotEmpty)
@@ -706,7 +1107,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
         route,
         title: title,
         channelName: channelName,
+        channelId: channelId,
         thumbnailUrl: thumbUrl,
+        instanceHost: channelHost.isNotEmpty ? channelHost : uri.host,
       );
       if (mounted && nonce == _loadNonce) setState(() {});
     } catch (_) {
@@ -767,6 +1170,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       final channelName = (ownerMap?['screenname'] ?? ownerMap?['username'])
           ?.toString()
           .trim();
+      final channelId =
+          (ownerMap?['id'] ?? ownerMap?['username'])?.toString().trim();
       final posters = data['posters'] as Map<String, dynamic>?;
       final thumbUrl = (posters?['480'] ??
               posters?['720'] ??
@@ -806,7 +1211,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
         route,
         title: title,
         channelName: channelName,
+        channelId: channelId,
         thumbnailUrl: thumbUrl,
+        instanceHost: 'api.dailymotion.com',
       );
       if (mounted && nonce == _loadNonce) setState(() {});
     } catch (_) {
@@ -924,12 +1331,26 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     _syncSystemUiMode(isLandscapeFullscreen);
 
     final currentText = _urlController.text.trim();
-    final checkUrl = currentText.isNotEmpty
-        ? PlayerRouter.parseUrl(currentText).originalUrl
-        : '';
+    final parsedCurrent =
+        currentText.isNotEmpty ? PlayerRouter.parseUrl(currentText) : null;
+    final checkUrl = parsedCurrent?.originalUrl ?? '';
     final isBookmarked = widget.library != null &&
         checkUrl.isNotEmpty &&
         widget.library!.isBookmarked(checkUrl);
+
+    final activePlatform = parsedCurrent != null
+        ? (_isArchiveOrgDetailsUrl(parsedCurrent.originalUrl)
+            ? VideoPlatform.directStream
+            : parsedCurrent.platform)
+        : VideoPlatform.unknown;
+    final isFavoriteChannel = widget.library != null &&
+        currentText.isNotEmpty &&
+        widget.library!.isFavoriteChannel(
+          platform: activePlatform,
+          channelId: _resolvedChannelId,
+          channelName: _resolvedChannelName,
+          instanceHost: _resolvedInstanceHost ?? parsedCurrent?.instanceHost,
+        );
 
     return Scaffold(
       backgroundColor:
@@ -1039,7 +1460,55 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
                               ),
                             ),
                             if (widget.library != null) ...[
-                              const SizedBox(width: 10),
+                              const SizedBox(width: 8),
+                              Tooltip(
+                                message: isFavoriteChannel
+                                    ? 'Unstar Favorite Channel'
+                                    : 'Favorite Channel',
+                                child: SizedBox(
+                                  height: 46,
+                                  width: 46,
+                                  child: OutlinedButton(
+                                    onPressed: (currentText.isEmpty ||
+                                            _isTogglingFavorite)
+                                        ? null
+                                        : _toggleFavoriteChannel,
+                                    style: OutlinedButton.styleFrom(
+                                      padding: EdgeInsets.zero,
+                                      backgroundColor: isFavoriteChannel
+                                          ? Colors.amber.withValues(alpha: 0.14)
+                                          : null,
+                                      side: BorderSide(
+                                        color: isFavoriteChannel
+                                            ? Colors.amber
+                                            : Colors.white24,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                    ),
+                                    child: _isTogglingFavorite
+                                        ? const SizedBox(
+                                            width: 16,
+                                            height: 16,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                              color: Colors.amber,
+                                            ),
+                                          )
+                                        : Icon(
+                                            isFavoriteChannel
+                                                ? Icons.star_rounded
+                                                : Icons.star_border_rounded,
+                                            color: isFavoriteChannel
+                                                ? Colors.amber
+                                                : Colors.white70,
+                                            size: 22,
+                                          ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
                               OutlinedButton.icon(
                                 onPressed:
                                     currentText.isEmpty ? null : _toggleBookmark,
@@ -1068,7 +1537,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
                                         : Colors.white24,
                                   ),
                                   padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
+                                    horizontal: 12,
                                     vertical: 13,
                                   ),
                                   shape: RoundedRectangleBorder(

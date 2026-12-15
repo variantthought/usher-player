@@ -421,19 +421,25 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   Widget _buildVideoCard(VideoItem item) {
     final badge = _badgeStyle(item);
     final isSaved = widget.library.isBookmarked(item.originalUrl);
+    final isFavoriteChannel = widget.library.isFavoriteVideo(item);
     final thumbUrl = item.thumbnailUrl?.trim() ?? '';
 
     return Card(
       color: const Color(0xFF1A1A1A),
       margin: const EdgeInsets.only(bottom: 12),
       clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: isFavoriteChannel
+            ? const BorderSide(color: Colors.amber, width: 1.5)
+            : BorderSide.none,
+      ),
       child: InkWell(
         onTap: () => widget.onPlayUrl(item.originalUrl),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // 16:9 Thumbnail + Platform Identification Badge
+            // 16:9 Thumbnail + Platform Identification & Favorite Badges
             AspectRatio(
               aspectRatio: 16 / 9,
               child: Stack(
@@ -486,6 +492,30 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                       ),
                     ),
                   ),
+                  if (isFavoriteChannel)
+                    Positioned(
+                      top: 8,
+                      right: 8,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.amber,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: const Text(
+                          '★ Favorite',
+                          style: TextStyle(
+                            color: Colors.black,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.3,
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),

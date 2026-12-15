@@ -334,30 +334,49 @@ class LocalRecommendationService {
     String platformFilter = 'all',
     List<String> connectedPeerTubeHosts = const [],
   }) async {
+    final hasExplicitQuery = query != null && query.trim().isNotEmpty;
     final effectiveQuery = deriveQueryFromHistory(explicitQuery: query);
     final normalizedFilter = platformFilter.toLowerCase().trim();
 
-    final futures = <Future<List<VideoItem>>>[];
+    final topicFutures = <Future<List<VideoItem>>>[];
 
     if (normalizedFilter == 'all' || normalizedFilter == 'youtube') {
-      futures.add(_searchYouTubeMirrors(effectiveQuery));
+      topicFutures.add(_searchYouTubeMirrors(effectiveQuery));
     }
     if (normalizedFilter == 'all' || normalizedFilter == 'dailymotion') {
-      futures.add(_searchDailymotion(effectiveQuery));
+      topicFutures.add(_searchDailymotion(effectiveQuery));
     }
     if (normalizedFilter == 'all' || normalizedFilter == 'peertube') {
       final hosts = connectedPeerTubeHosts.isNotEmpty
           ? connectedPeerTubeHosts
           : _defaultPeerTubeHosts;
-      futures.add(_searchPeerTube(effectiveQuery, hosts));
+      topicFutures.add(_searchPeerTube(effectiveQuery, hosts));
     }
     if (normalizedFilter == 'all' || normalizedFilter == 'archive') {
-      futures.add(_searchInternetArchive(effectiveQuery));
+      topicFutures.add(_searchInternetArchive(effectiveQuery));
     }
 
-    final groups = await Future.wait(futures);
+    final favoriteFuture = hasExplicitQuery
+        ? Future.value(const <VideoItem>[])
+        : _fetchFavoriteChannelUploads(normalizedFilter);
+
+    final results = await Future.wait<dynamic>([
+      favoriteFuture,
+      Future.wait(topicFutures),
+    ]);
+
+    final favoriteItems = results[0] as List<VideoItem>;
+    final groups = results[1] as List<List<VideoItem>>;
+
     final merged = <VideoItem>[];
     final seenUrls = <String>{};
+
+    // Place latest uploads from starred channels naturally at the top of Feed
+    for (final item in favoriteItems) {
+      if (seenUrls.add(item.originalUrl)) {
+        merged.add(item);
+      }
+    }
 
     final maxLen = groups.fold<int>(
       0,
@@ -376,6 +395,406 @@ class LocalRecommendationService {
     }
 
     return merged;
+  }
+
+  bool _channelMatchesFilter(
+    FavoriteChannel channel,
+    String normalizedFilter,
+  ) {
+    if (normalizedFilter == 'all') return true;
+    if (normalizedFilter == 'youtube') {
+      return channel.platform == VideoPlatform.youtube;
+    }
+    if (normalizedFilter == 'peertube') {
+      return channel.platform == VideoPlatform.peertube;
+    }
+    if (normalizedFilter == 'dailymotion') {
+      return channel.platform == VideoPlatform.dailymotion;
+    }
+    if (normalizedFilter == 'archive') {
+      return channel.instanceHost == 'archive.org';
+    }
+    return false;
+  }
+
+  Future<List<VideoItem>> _fetchFavoriteChannelUploads(
+    String normalizedFilter,
+  ) async {
+    final favorites = library.favoriteChannels
+        .where((c) => _channelMatchesFilter(c, normalizedFilter))
+        .take(12)
+        .toList();
+    if (favorites.isEmpty) return const [];
+
+    final perChannelLists = await Future.wait(
+      favorites.map(_fetchUploadsForChannel),
+    );
+
+    final allUploads = <VideoItem>[];
+    final seenUrls = <String>{};
+    for (final list in perChannelLists) {
+      for (final item in list) {
+        if (seenUrls.add(item.originalUrl)) {
+          allUploads.add(item);
+        }
+      }
+    }
+
+    allUploads.sort((a, b) {
+      final aTime = a.publishedAt;
+      final bTime = b.publishedAt;
+      if (aTime != null && bTime != null) {
+        return bTime.compareTo(aTime);
+      }
+      if (bTime != null) return 1;
+      if (aTime != null) return -1;
+      return 0;
+    });
+
+    return allUploads;
+  }
+
+  Future<List<VideoItem>> _fetchUploadsForChannel(FavoriteChannel channel) {
+    if (channel.instanceHost == 'archive.org') {
+      return _fetchArchiveOrgCreatorUploads(channel);
+    }
+    switch (channel.platform) {
+      case VideoPlatform.youtube:
+        return _fetchYouTubeChannelRss(channel);
+      case VideoPlatform.peertube:
+        return _fetchPeerTubeChannelUploads(channel);
+      case VideoPlatform.dailymotion:
+        return _fetchDailymotionUserUploads(channel);
+      case VideoPlatform.directStream:
+      case VideoPlatform.unknown:
+        return Future.value(const []);
+    }
+  }
+
+  String _unescapeXml(String input) {
+    var result = input
+        .replaceAll('&amp;', '&')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&apos;', "'")
+        .replaceAll('&#39;', "'");
+    result = result.replaceAllMapped(RegExp(r'&#(\d+);'), (m) {
+      final code = int.tryParse(m.group(1) ?? '');
+      return code != null ? String.fromCharCode(code) : m.group(0)!;
+    });
+    return result.trim();
+  }
+
+  Future<List<VideoItem>> _fetchYouTubeChannelRss(
+    FavoriteChannel channel,
+  ) async {
+    final channelId = channel.channelId.trim();
+    if (channelId.isEmpty) return const [];
+
+    try {
+      final rssUri = Uri.https(
+        'www.youtube.com',
+        '/feeds/videos.xml',
+        {'channel_id': channelId},
+      );
+      final res = await http.get(
+        rssUri,
+        headers: const {
+          'User-Agent': _browserUserAgent,
+          'Accept': 'application/atom+xml, application/xml, text/xml',
+        },
+      ).timeout(const Duration(seconds: 7));
+
+      if (res.statusCode == 200 && res.body.contains('<entry>')) {
+        final entries = RegExp(r'<entry>([\s\S]*?)</entry>')
+            .allMatches(res.body);
+        final results = <VideoItem>[];
+
+        for (final match in entries) {
+          final block = match.group(1) ?? '';
+          final videoId = RegExp(r'<yt:videoId>([^<]+)</yt:videoId>')
+              .firstMatch(block)
+              ?.group(1)
+              ?.trim();
+          if (videoId == null || videoId.isEmpty) continue;
+
+          final rawTitle = RegExp(r'<title>([^<]+)</title>')
+              .firstMatch(block)
+              ?.group(1);
+          final title = rawTitle != null && rawTitle.trim().isNotEmpty
+              ? _unescapeXml(rawTitle)
+              : 'YouTube Video';
+
+          final rawAuthor =
+              RegExp(r'<author>[\s\S]*?<name>([^<]+)</name>')
+                  .firstMatch(block)
+                  ?.group(1);
+          final author = rawAuthor != null && rawAuthor.trim().isNotEmpty
+              ? _unescapeXml(rawAuthor)
+              : channel.name;
+
+          final rawPublished = RegExp(r'<published>([^<]+)</published>')
+              .firstMatch(block)
+              ?.group(1)
+              ?.trim();
+          final publishedAt =
+              rawPublished != null ? DateTime.tryParse(rawPublished) : null;
+
+          final rawThumb =
+              RegExp(r'<media:thumbnail[^>]*url="([^"]+)"')
+                  .firstMatch(block)
+                  ?.group(1)
+                  ?.trim();
+          final thumbUrl = (rawThumb != null && rawThumb.startsWith('http'))
+              ? _unescapeXml(rawThumb)
+              : 'https://i.ytimg.com/vi/$videoId/hqdefault.jpg';
+
+          results.add(
+            VideoItem(
+              id: 'yt_$videoId',
+              title: title,
+              channelName: author,
+              channelId: channelId,
+              thumbnailUrl: thumbUrl,
+              originalUrl: 'https://www.youtube.com/watch?v=$videoId',
+              publishedAt: publishedAt,
+              source: VideoPlatform.youtube,
+            ),
+          );
+          if (results.length >= 5) break;
+        }
+
+        if (results.isNotEmpty) return results;
+      }
+    } catch (_) {}
+
+    // Fallback to Invidious channel videos API if YouTube RSS fails
+    final invFutures = _invidiousInstances.take(3).map((base) async {
+      try {
+        final uri = Uri.parse('$base/api/v1/channels/$channelId/videos');
+        final res = await http
+            .get(uri, headers: _headers)
+            .timeout(const Duration(seconds: 6));
+        if (res.statusCode != 200) return const <VideoItem>[];
+
+        final decoded = jsonDecode(res.body);
+        final list = decoded is List
+            ? decoded
+            : (decoded is Map<String, dynamic>
+                ? (decoded['videos'] as List<dynamic>? ?? const [])
+                : const []);
+
+        final results = <VideoItem>[];
+        for (final raw in list) {
+          if (raw is! Map<String, dynamic>) continue;
+          final videoId = raw['videoId']?.toString().trim() ?? '';
+          if (videoId.isEmpty) continue;
+          final title = raw['title']?.toString().trim() ?? 'YouTube Video';
+          final author = raw['author']?.toString().trim() ?? channel.name;
+          final publishedSec = raw['published'] as int?;
+          final thumb = _extractInvidiousThumb(raw, videoId);
+          results.add(
+            VideoItem(
+              id: 'yt_$videoId',
+              title: title,
+              channelName: author,
+              channelId: channelId,
+              thumbnailUrl: thumb,
+              originalUrl: 'https://www.youtube.com/watch?v=$videoId',
+              publishedAt: publishedSec != null
+                  ? DateTime.fromMillisecondsSinceEpoch(
+                      publishedSec * 1000,
+                      isUtc: true,
+                    )
+                  : null,
+              source: VideoPlatform.youtube,
+            ),
+          );
+          if (results.length >= 5) break;
+        }
+        return results;
+      } catch (_) {
+        return const <VideoItem>[];
+      }
+    }).toList();
+
+    return _firstNonEmpty(invFutures);
+  }
+
+  Future<List<VideoItem>> _fetchPeerTubeChannelUploads(
+    FavoriteChannel channel,
+  ) async {
+    final host = (channel.instanceHost ?? '')
+        .replaceFirst(RegExp(r'^https?://'), '')
+        .replaceAll('/', '')
+        .trim();
+    final handle = channel.channelId.trim();
+    if (host.isEmpty || handle.isEmpty) return const [];
+
+    try {
+      final uri = Uri.https(
+        host,
+        '/api/v1/video-channels/$handle/videos',
+        {'count': '5', 'sort': '-publishedAt'},
+      );
+      final res = await http
+          .get(uri, headers: _headers)
+          .timeout(const Duration(seconds: 7));
+      if (res.statusCode != 200) return const [];
+
+      final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+      final data = decoded['data'] as List<dynamic>? ?? const [];
+
+      final results = <VideoItem>[];
+      for (final raw in data) {
+        final parsed = _parsePeerTubeSearchItem(raw, fallbackHost: host);
+        if (parsed != null) {
+          results.add(
+            parsed.copyWith(
+              channelId: parsed.channelId ?? handle,
+              instanceHost: parsed.instanceHost ?? host,
+            ),
+          );
+        }
+        if (results.length >= 5) break;
+      }
+      return results;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<List<VideoItem>> _fetchDailymotionUserUploads(
+    FavoriteChannel channel,
+  ) async {
+    final userId = channel.channelId.trim();
+    if (userId.isEmpty) return const [];
+
+    try {
+      final uri = Uri.https(
+        'api.dailymotion.com',
+        '/user/$userId/videos',
+        {
+          'fields':
+              'id,title,thumbnail_720_url,thumbnail_480_url,thumbnail_url,owner,owner.screenname,url,created_time',
+          'limit': '5',
+          'sort': 'recent',
+        },
+      );
+      final res = await http
+          .get(uri, headers: _headers)
+          .timeout(const Duration(seconds: 7));
+      if (res.statusCode != 200) return const [];
+
+      final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+      final list = decoded['list'] as List<dynamic>? ?? const [];
+
+      final results = <VideoItem>[];
+      for (final raw in list) {
+        if (raw is! Map<String, dynamic>) continue;
+        final id = raw['id']?.toString().trim() ?? '';
+        if (id.isEmpty) continue;
+
+        final title = raw['title']?.toString().trim() ?? 'Dailymotion Video';
+        final channelName =
+            raw['owner.screenname']?.toString().trim() ?? channel.name;
+        final ownerId = raw['owner']?.toString().trim() ?? userId;
+        final createdTime = raw['created_time'] as int?;
+        final thumb = (raw['thumbnail_480_url'] ??
+                raw['thumbnail_720_url'] ??
+                raw['thumbnail_url'])
+            ?.toString()
+            .trim() ??
+            '';
+        final url = raw['url']?.toString().trim() ??
+            'https://www.dailymotion.com/video/$id';
+
+        results.add(
+          VideoItem(
+            id: 'dm_$id',
+            title: title,
+            channelName: channelName,
+            channelId: ownerId,
+            thumbnailUrl: thumb,
+            originalUrl: url,
+            publishedAt: createdTime != null
+                ? DateTime.fromMillisecondsSinceEpoch(
+                    createdTime * 1000,
+                    isUtc: true,
+                  )
+                : null,
+            source: VideoPlatform.dailymotion,
+          ),
+        );
+      }
+      return results;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<List<VideoItem>> _fetchArchiveOrgCreatorUploads(
+    FavoriteChannel channel,
+  ) async {
+    final sanitized = channel.channelId
+        .replaceAll(RegExp(r'[+\-&|!(){}\[\]^"~*?:\\/]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (sanitized.isEmpty) return const [];
+
+    try {
+      final uri = Uri.https(
+        'archive.org',
+        '/advancedsearch.php',
+        <String, dynamic>{
+          'q': 'creator:("$sanitized") AND mediatype:(movies)',
+          'fl[]': <String>['identifier', 'title', 'creator', 'publicdate'],
+          'sort[]': 'addeddate desc',
+          'rows': '5',
+          'page': '1',
+          'output': 'json',
+        },
+      );
+
+      final res = await http
+          .get(uri, headers: _headers)
+          .timeout(const Duration(seconds: 7));
+      if (res.statusCode != 200) return const [];
+
+      final decoded = jsonDecode(res.body);
+      if (decoded is! Map<String, dynamic>) return const [];
+      final response = decoded['response'] as Map<String, dynamic>?;
+      final docs = response?['docs'] as List<dynamic>? ?? const [];
+
+      final results = <VideoItem>[];
+      for (final raw in docs) {
+        if (raw is! Map<String, dynamic>) continue;
+        final identifier = raw['identifier']?.toString().trim() ?? '';
+        if (identifier.isEmpty) continue;
+
+        final title = _firstString(raw['title']) ?? identifier;
+        final creator = _firstString(raw['creator']) ?? channel.name;
+        final rawDate = _firstString(raw['publicdate']);
+
+        results.add(
+          VideoItem(
+            id: 'ia_$identifier',
+            title: title,
+            channelName: creator,
+            channelId: channel.channelId,
+            thumbnailUrl: 'https://archive.org/services/img/$identifier',
+            originalUrl: 'https://archive.org/details/$identifier',
+            instanceHost: 'archive.org',
+            publishedAt: rawDate != null ? DateTime.tryParse(rawDate) : null,
+            source: VideoPlatform.directStream,
+          ),
+        );
+      }
+      return results;
+    } catch (_) {
+      return const [];
+    }
   }
 
   Future<List<VideoItem>> _firstNonEmpty(
@@ -498,6 +917,10 @@ class LocalRecommendationService {
 
         final title = raw['title']?.toString().trim() ?? 'YouTube Video';
         final uploader = raw['uploaderName']?.toString().trim() ?? 'YouTube';
+        final uploaderUrl = raw['uploaderUrl']?.toString().trim() ?? '';
+        final channelMatch =
+            RegExp(r'/channel/(UC[a-zA-Z0-9_-]{22})').firstMatch(uploaderUrl);
+        final channelId = channelMatch?.group(1);
         final rawThumb = raw['thumbnail']?.toString().trim() ?? '';
         final thumb = rawThumb.startsWith('http')
             ? rawThumb
@@ -508,6 +931,7 @@ class LocalRecommendationService {
             id: 'yt_$videoId',
             title: title,
             channelName: uploader,
+            channelId: channelId,
             thumbnailUrl: thumb,
             originalUrl: 'https://www.youtube.com/watch?v=$videoId',
             source: VideoPlatform.youtube,
@@ -544,6 +968,7 @@ class LocalRecommendationService {
 
         final title = raw['title']?.toString().trim() ?? 'YouTube Video';
         final author = raw['author']?.toString().trim() ?? 'YouTube';
+        final authorId = raw['authorId']?.toString().trim();
         final thumb = _extractInvidiousThumb(raw, videoId);
 
         results.add(
@@ -551,6 +976,9 @@ class LocalRecommendationService {
             id: 'yt_$videoId',
             title: title,
             channelName: author,
+            channelId: (authorId != null && authorId.isNotEmpty)
+                ? authorId
+                : null,
             thumbnailUrl: thumb,
             originalUrl: 'https://www.youtube.com/watch?v=$videoId',
             source: VideoPlatform.youtube,
@@ -667,6 +1095,9 @@ class LocalRecommendationService {
             host)
         .toString()
         .trim();
+    final channelId =
+        (channelMap?['name'] ?? channelMap?['uuid'])?.toString().trim();
+    final publishedRaw = raw['publishedAt']?.toString().trim();
 
     final directThumb = raw['thumbnailUrl']?.toString().trim() ??
         raw['previewUrl']?.toString().trim() ??
@@ -688,9 +1119,11 @@ class LocalRecommendationService {
       id: 'pt_${host}_$uuid',
       title: title,
       channelName: channel,
+      channelId: (channelId != null && channelId.isNotEmpty) ? channelId : null,
       thumbnailUrl: thumbUrl,
       originalUrl: watchUrl,
       instanceHost: host,
+      publishedAt: publishedRaw != null ? DateTime.tryParse(publishedRaw) : null,
       source: VideoPlatform.peertube,
     );
   }
@@ -699,7 +1132,7 @@ class LocalRecommendationService {
     final encoded = Uri.encodeQueryComponent(query);
     try {
       final uri = Uri.parse(
-        'https://api.dailymotion.com/videos?search=$encoded&fields=id,title,thumbnail_720_url,thumbnail_480_url,thumbnail_url,owner.screenname,url&limit=10',
+        'https://api.dailymotion.com/videos?search=$encoded&fields=id,title,thumbnail_720_url,thumbnail_480_url,thumbnail_url,owner,owner.screenname,url&limit=10',
       );
       final res = await http
           .get(uri, headers: _headers)
@@ -718,6 +1151,7 @@ class LocalRecommendationService {
         final title = raw['title']?.toString().trim() ?? 'Dailymotion Video';
         final channel =
             raw['owner.screenname']?.toString().trim() ?? 'Dailymotion';
+        final ownerId = raw['owner']?.toString().trim();
         final thumb = (raw['thumbnail_480_url'] ??
                 raw['thumbnail_720_url'] ??
                 raw['thumbnail_url'])
@@ -732,6 +1166,7 @@ class LocalRecommendationService {
             id: 'dm_$id',
             title: title,
             channelName: channel,
+            channelId: (ownerId != null && ownerId.isNotEmpty) ? ownerId : null,
             thumbnailUrl: thumb,
             originalUrl: url,
             source: VideoPlatform.dailymotion,
@@ -783,13 +1218,15 @@ class LocalRecommendationService {
         if (identifier.isEmpty) continue;
 
         final title = _firstString(raw['title']) ?? identifier;
-        final creator = _firstString(raw['creator']) ?? 'Internet Archive';
+        final creatorRaw = _firstString(raw['creator']);
+        final creator = creatorRaw ?? 'Internet Archive';
 
         results.add(
           VideoItem(
             id: 'ia_$identifier',
             title: title,
             channelName: creator,
+            channelId: creatorRaw,
             thumbnailUrl: 'https://archive.org/services/img/$identifier',
             originalUrl: 'https://archive.org/details/$identifier',
             instanceHost: 'archive.org',
