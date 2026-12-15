@@ -1,5 +1,5 @@
 // ============================================================================
-// TITLE: Usher Phase 2 Step 5A — Encrypted OAuth Token Vault
+// TITLE: Usher Phase 2 Step 5A â€” Encrypted OAuth Token Vault
 // FILE: lib/core/storage/secure_vault.dart
 // NOTE: Save this note in NotebookLM as: lib/core/storage/secure_vault.dart
 //       Requires dependency: flutter_secure_storage: ^9.2.2 in pubspec.yaml
@@ -146,11 +146,11 @@ class SecureVault {
 }
 
 // ============================================================================
-// ENDING COMMENT — SAVE INSTRUCTIONS & NEXT STEP
+// ENDING COMMENT â€” SAVE INSTRUCTIONS & NEXT STEP
 // SAVE NOTE AS: lib/core/storage/secure_vault.dart
 // DEPENDENCY:   flutter_secure_storage: ^9.2.2 in pubspec.yaml
 // VERIFY:       flutter pub get && flutter analyze lib/core/storage/secure_vault.dart
-// NEXT FILE:    Phase 2 Step 5B — lib/core/storage/local_library.dart
+// NEXT FILE:    Phase 2 Step 5B â€” lib/core/storage/local_library.dart
 //               Reply "yes" or "next" when ready for me to display File 2.
 // ============================================================================
 

@@ -1,5 +1,5 @@
 // ============================================================================
-// TITLE: Usher Phase 4 + Phase 6 — Step 3B of 3 (FINAL — Home Shell)
+// TITLE: Usher Phase 4 + Phase 6 â€” Step 3B of 3 (FINAL â€” Home Shell)
 // FILE: lib/ui/screens/usher_home_shell.dart
 // SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\screens\usher_home_shell.dart
 //
@@ -15,7 +15,6 @@ import 'package:flutter/material.dart';
 import '../../core/models/video_item.dart';
 import '../../core/storage/local_library.dart';
 import '../../core/storage/secure_vault.dart';
-import '../../providers/dailymotion_provider.dart';
 import '../../providers/peertube_provider.dart';
 import 'library_screen.dart';
 import 'server_login_screen.dart';
@@ -38,7 +37,6 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
   late final SecureVault _vault;
   late final LocalLibrary _library;
   late final PeerTubeProvider _peerTubeProvider;
-  late final DailymotionProvider _dailymotionProvider;
 
   int _currentIndex = 0;
   String? _activePlayerUrl;
@@ -49,7 +47,6 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
     _vault = SecureVault();
     _library = LocalLibrary();
     _peerTubeProvider = PeerTubeProvider(vault: _vault);
-    _dailymotionProvider = DailymotionProvider(vault: _vault);
     _activePlayerUrl = widget.initialSharedUrl;
     _library.init().then((_) {
       if (mounted) setState(() {});
@@ -152,7 +149,7 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
 }
 
 // ============================================================================
-// FINAL STEP — SAVE & PUSH PHASE 4 + PHASE 6 TO GITHUB:
+// FINAL STEP â€” SAVE & PUSH PHASE 4 + PHASE 6 TO GITHUB:
 // 1. Replace and save this file at:
 //    C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\screens\usher_home_shell.dart
 // 2. Run this single command in your Git Bash (UCRT64) terminal at

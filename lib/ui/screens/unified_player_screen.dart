@@ -1,5 +1,5 @@
 // ============================================================================
-// TITLE: Usher Core Fix — Match PlayerRouter.parseUrl & PrivacyYtPlayer Signature
+// TITLE: Usher Core Fix â€” Match PlayerRouter.parseUrl & PrivacyYtPlayer Signature
 // FILE: lib/ui/screens/unified_player_screen.dart
 // SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\screens\unified_player_screen.dart
 // ============================================================================
@@ -81,7 +81,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     final cleanTitle = (title != null && title.trim().isNotEmpty)
         ? title.trim()
         : (route.videoId.isNotEmpty
-            ? '$label • ${route.videoId}'
+            ? '$label â€¢ ${route.videoId}'
             : route.originalUrl);
 
     final thumbUrl = route.platform == VideoPlatform.youtube &&
@@ -573,5 +573,5 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
   }
 }
 // ============================================================================
-// END OF FILE — Reply "done" after saving this in Notepad
+// END OF FILE â€” Reply "done" after saving this in Notepad
 // ============================================================================

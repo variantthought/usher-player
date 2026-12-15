@@ -1,5 +1,5 @@
 // ============================================================================
-// TITLE: Usher Thumbnail Fix — Step 2 of 3 (Subscriptions & Discovery Feed)
+// TITLE: Usher Thumbnail Fix â€” Step 2 of 3 (Subscriptions & Discovery Feed)
 // FILE: lib/ui/screens/subscriptions_feed_screen.dart
 // SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\screens\subscriptions_feed_screen.dart
 //
@@ -56,11 +56,12 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
 
   Future<List<String>> _getConnectedPeerTubeHosts() async {
     try {
-      final creds = await widget.vault.getAllCredentials();
-      return creds.keys
-          .where((k) => k.startsWith('peertube_'))
-          .map((k) => k.replaceFirst('peertube_', '').trim())
+      final tokens = await widget.vault.getAllTokens();
+      return tokens
+          .where((t) => t.platform == PeerTubeProvider.platformId)
+          .map((t) => t.instanceHost.trim())
           .where((h) => h.isNotEmpty)
+          .toSet()
           .toList();
     } catch (_) {
       return const [];
@@ -90,13 +91,12 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       final extraItems = <VideoItem>[];
       if (queryText.isEmpty) {
         if (_selectedPlatform == 'all' || _selectedPlatform == 'peertube') {
+          final ptProvider = PeerTubeProvider(vault: widget.vault);
           for (final host in connectedHosts.take(2)) {
             try {
-              final ptProvider = PeerTubeProvider(
+              final subItems = await ptProvider.fetchSubscriptionsFeed(
                 instanceHost: host,
-                vault: widget.vault,
               );
-              final subItems = await ptProvider.fetchSubscriptionsFeed();
               extraItems.addAll(subItems.take(5));
             } catch (_) {}
           }
@@ -319,3 +319,215 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
+                      _searchController.text.trim().isEmpty
+                          ? 'Suggested from local history: "$_activeTopicLabel"'
+                          : 'Results for: "$_activeTopicLabel"',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white54,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+          // Thumbnail Card Feed
+          Expanded(
+            child: _isLoading
+                ? const Center(
+                    child: CircularProgressIndicator(color: Colors.amber),
+                  )
+                : _errorMessage != null
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(20),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                _errorMessage!,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(color: Colors.white70),
+                              ),
+                              const SizedBox(height: 12),
+                              OutlinedButton(
+                                onPressed: () => _loadFeed(),
+                                child: const Text('Retry'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+                    : _items.isEmpty
+                        ? Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: Text(
+                                'No thumbnails found for "$_activeTopicLabel". Try another search term or switch platforms.',
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(color: Colors.white54),
+                              ),
+                            ),
+                          )
+                        : RefreshIndicator(
+                            color: Colors.amber,
+                            onRefresh: () => _loadFeed(),
+                            child: ListView.builder(
+                              padding: const EdgeInsets.fromLTRB(12, 6, 12, 16),
+                              itemCount: _items.length,
+                              itemBuilder: (context, index) {
+                                return _buildVideoCard(_items[index]);
+                              },
+                            ),
+                          ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFilterChip(String label, String value) {
+    final selected = _selectedPlatform == value;
+    return ChoiceChip(
+      label: Text(label),
+      selected: selected,
+      onSelected: (_) => _selectPlatform(value),
+      selectedColor: Colors.amber,
+      backgroundColor: const Color(0xFF1E1E1E),
+      labelStyle: TextStyle(
+        color: selected ? Colors.black : Colors.white70,
+        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+        fontSize: 12.5,
+      ),
+      side: BorderSide(
+        color: selected ? Colors.amber : Colors.white12,
+      ),
+    );
+  }
+
+  Widget _buildVideoCard(VideoItem item) {
+    final badge = _badgeStyle(item.source);
+    final isSaved = widget.library.isBookmarked(item.originalUrl);
+    final thumbUrl = item.thumbnailUrl?.trim() ?? '';
+
+    return Card(
+      color: const Color(0xFF1A1A1A),
+      margin: const EdgeInsets.only(bottom: 12),
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      child: InkWell(
+        onTap: () => widget.onPlayUrl(item.originalUrl),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // 16:9 Thumbnail + Platform Identification Badge
+            AspectRatio(
+              aspectRatio: 16 / 9,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (thumbUrl.isNotEmpty)
+                    Image.network(
+                      thumbUrl,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => Container(
+                        color: const Color(0xFF262626),
+                        alignment: Alignment.center,
+                        child: const Icon(
+                          Icons.play_circle_outline,
+                          color: Colors.white38,
+                          size: 44,
+                        ),
+                      ),
+                    )
+                  else
+                    Container(
+                      color: const Color(0xFF262626),
+                      alignment: Alignment.center,
+                      child: const Icon(
+                        Icons.play_circle_outline,
+                        color: Colors.white38,
+                        size: 44,
+                      ),
+                    ),
+                  Positioned(
+                    top: 8,
+                    left: 8,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: badge.bg.withValues(alpha: 0.92),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        badge.label,
+                        style: TextStyle(
+                          color: badge.fg,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.5,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+            // Title, Channel & Bookmark Action
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          item.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w600,
+                            height: 1.25,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          item.channelName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white54,
+                            fontSize: 12.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: isSaved ? 'Remove bookmark' : 'Save to Library',
+                    icon: Icon(
+                      isSaved ? Icons.bookmark : Icons.bookmark_border,
+                      color: isSaved ? Colors.amber : Colors.white54,
+                    ),
+                    onPressed: () => _toggleBookmark(item),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

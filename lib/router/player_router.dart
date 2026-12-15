@@ -1,5 +1,5 @@
 // ============================================================================
-// TITLE: Usher Core Hardening Hotfix — Step 2 of 4 (Clean URL & ID Router)
+// TITLE: Usher Core Hardening Hotfix â€” Step 2 of 4 (Clean URL & ID Router)
 // FILE: lib/router/player_router.dart
 // SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\router\player_router.dart
 // NOTE: Replaces lib/router/player_router.dart to enforce Rule 0:
@@ -178,7 +178,7 @@ class PlayerRouter {
 }
 
 // ============================================================================
-// ENDING COMMENT — HOTFIX STEP 2 SAVE & NEXT STEP PROMPT
+// ENDING COMMENT â€” HOTFIX STEP 2 SAVE & NEXT STEP PROMPT
 // FILE SAVED: lib/router/player_router.dart
 // SAVE AT:    C:\Users\SDH-ATX\Desktop\usher-player\lib\router\player_router.dart
 //

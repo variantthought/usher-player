@@ -1,5 +1,5 @@
 // ============================================================================
-// TITLE: Usher Phase 2 Step 7 — PeerTube Multi-Server Login & Accounts Screen
+// TITLE: Usher Phase 2 Step 7 â€” PeerTube Multi-Server Login & Accounts Screen
 // FILE: lib/ui/screens/server_login_screen.dart
 // NOTE: Save this note in NotebookLM as: lib/ui/screens/server_login_screen.dart
 //       Imports:
@@ -265,8 +265,8 @@ class _ServerLoginScreenState extends State<ServerLoginScreen> {
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
                 color: _isError
-                    ? Colors.redAccent.withOpacity(0.15)
-                    : Colors.greenAccent.withOpacity(0.12),
+                    ? Colors.redAccent.withValues(alpha: 0.15)
+                    : Colors.greenAccent.withValues(alpha: 0.12),
                 borderRadius: BorderRadius.circular(8),
               ),
               child: Text(
@@ -335,12 +335,12 @@ class _ServerLoginScreenState extends State<ServerLoginScreen> {
 }
 
 // ============================================================================
-// ENDING COMMENT — SAVE INSTRUCTIONS & NEXT STEP
+// ENDING COMMENT â€” SAVE INSTRUCTIONS & NEXT STEP
 // SAVE NOTE AS: lib/ui/screens/server_login_screen.dart
 // DEPENDENCIES: Imports lib/core/storage/secure_vault.dart (Step 5A)
 //               Imports lib/providers/peertube_provider.dart (Step 6)
 // VERIFY:       flutter analyze lib/ui/screens/server_login_screen.dart
-// NEXT FILE:    Phase 3 Step 8 — lib/providers/dailymotion_provider.dart
+// NEXT FILE:    Phase 3 Step 8 â€” lib/providers/dailymotion_provider.dart
 //               (Dailymotion REST API & OAuth 2.0 Feed/Search Provider)
 //               Reply "next" or "yes" when ready for me to display Step 8.
 // ============================================================================

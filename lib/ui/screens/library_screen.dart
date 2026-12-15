@@ -1,5 +1,5 @@
 // ============================================================================
-// TITLE: Usher Phase 3 Step 9 — Local Library, Bookmarks & JSON Backup Screen
+// TITLE: Usher Phase 3 Step 9 â€” Local Library, Bookmarks & JSON Backup Screen
 // FILE: lib/ui/screens/library_screen.dart
 // NOTE: Save this note in NotebookLM as: lib/ui/screens/library_screen.dart
 //       Imports:
@@ -160,7 +160,7 @@ class _LibraryScreenState extends State<LibraryScreen>
       separatorBuilder: (_, __) => const SizedBox(height: 8),
       itemBuilder: (context, index) {
         final item = items[index];
-        final bookmarked = widget.library.isBookmarked(item);
+        final bookmarked = widget.library.isBookmarked(item.originalUrl);
         final durationLabel = _formatDuration(item.duration);
 
         return Card(
@@ -177,7 +177,8 @@ class _LibraryScreenState extends State<LibraryScreen>
                 width: 88,
                 height: 50,
                 color: Colors.black,
-                child: item.thumbnailUrl != null
+                child: item.thumbnailUrl != null &&
+                        item.thumbnailUrl!.isNotEmpty
                     ? Image.network(
                         item.thumbnailUrl!,
                         fit: BoxFit.cover,
@@ -207,7 +208,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                 item.channelName,
                 item.source.name.toUpperCase(),
                 if (durationLabel.isNotEmpty) durationLabel,
-              ].join(' • '),
+              ].join(' â€¢ '),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(color: Colors.white60, fontSize: 12),
@@ -286,12 +287,12 @@ class _LibraryScreenState extends State<LibraryScreen>
 }
 
 // ============================================================================
-// ENDING COMMENT — SAVE INSTRUCTIONS & NEXT STEP
+// ENDING COMMENT â€” SAVE INSTRUCTIONS & NEXT STEP
 // SAVE NOTE AS: lib/ui/screens/library_screen.dart
 // DEPENDENCIES: Imports lib/core/models/video_item.dart (Step 4B)
 //               Imports lib/core/storage/local_library.dart (Step 5B)
 // VERIFY:       flutter analyze lib/ui/screens/library_screen.dart
-// NEXT FILE:    Phase 3 Step 10 — lib/ui/screens/subscriptions_feed_screen.dart
+// NEXT FILE:    Phase 3 Step 10 â€” lib/ui/screens/subscriptions_feed_screen.dart
 //               (Unified PeerTube & Dailymotion Subscriptions + Search Feed UI)
 //               Reply "next" or "yes" when ready for me to display Step 10.
 // ============================================================================

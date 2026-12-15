@@ -1,5 +1,5 @@
 // ============================================================================
-// TITLE: Usher Thumbnail Fix — LocalLibrary URL Bookmark Helpers
+// TITLE: Usher Thumbnail Fix â€” LocalLibrary URL Bookmark Helpers
 // FILE: lib/core/storage/local_library.dart
 // SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\core\storage\local_library.dart
 //

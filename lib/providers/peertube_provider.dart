@@ -1,5 +1,5 @@
 // ============================================================================
-// TITLE: Usher Phase 2 Step 6 — PeerTube OAuth 2.0 & API Provider
+// TITLE: Usher Phase 2 Step 6 â€” PeerTube OAuth 2.0 & API Provider
 // FILE: lib/providers/peertube_provider.dart
 // NOTE: Save this note in NotebookLM as: lib/providers/peertube_provider.dart
 //       Requires dependency: http: ^1.2.1 in pubspec.yaml (already added in Phase 1)
@@ -296,13 +296,13 @@ class PeerTubeProvider {
 }
 
 // ============================================================================
-// ENDING COMMENT — SAVE INSTRUCTIONS & NEXT STEP
+// ENDING COMMENT â€” SAVE INSTRUCTIONS & NEXT STEP
 // SAVE NOTE AS: lib/providers/peertube_provider.dart
 // DEPENDENCIES: http: ^1.2.1 (already in pubspec.yaml from Phase 1)
 //               Imports lib/core/models/video_item.dart (Step 4B)
 //               Imports lib/core/storage/secure_vault.dart (Step 5A)
 // VERIFY:       flutter analyze lib/providers/peertube_provider.dart
-// NEXT FILE:    Phase 2 Step 7 — lib/ui/screens/server_login_screen.dart
+// NEXT FILE:    Phase 2 Step 7 â€” lib/ui/screens/server_login_screen.dart
 //               (PeerTube Multi-Server Login & Connected Accounts UI)
 //               Reply "next" or "yes" when ready for me to display Step 7.
 // ============================================================================

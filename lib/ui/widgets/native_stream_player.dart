@@ -1,5 +1,5 @@
 // ============================================================================
-// TITLE: Usher Core Hardening — Universal Restriction Overlay in Native Stream Player (Step 3 of 4)
+// TITLE: Usher Core Hardening â€” Universal Restriction Overlay in Native Stream Player (Step 3 of 4)
 // FILE: lib/ui/widgets/native_stream_player.dart
 // SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\widgets\native_stream_player.dart
 //

@@ -1,5 +1,5 @@
 // ============================================================================
-// TITLE: Usher Phase 2 Step 4B — Unified VideoItem Data Model
+// TITLE: Usher Phase 2 Step 4B â€” Unified VideoItem Data Model
 // FILE: lib/core/models/video_item.dart
 // SAVE NOTE AS: lib/core/models/video_item.dart
 //
@@ -234,7 +234,7 @@ class VideoItem {
 }
 
 // ============================================================================
-// ENDING COMMENT — SAVE INSTRUCTIONS, SUMMARY & VERIFICATION
+// ENDING COMMENT â€” SAVE INSTRUCTIONS, SUMMARY & VERIFICATION
 // SAVE NOTE AS: lib/core/models/video_item.dart
 // ABOUT:        Core VideoItem model used across local storage, PeerTube,
 //               Dailymotion, and all UI feed/library screens.
