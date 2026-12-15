@@ -1,5 +1,5 @@
 // ============================================================================
-// TITLE: Usher Core Fix — Clean UnifiedPlayerScreen
+// TITLE: Usher Core Fix — Match PlayerRouter.parseUrl & PrivacyYtPlayer Signature
 // FILE: lib/ui/screens/unified_player_screen.dart
 // SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\screens\unified_player_screen.dart
 // ============================================================================
@@ -80,18 +80,17 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     final label = _platformLabel(route.platform);
     final cleanTitle = (title != null && title.trim().isNotEmpty)
         ? title.trim()
-        : (route.videoId != null && route.videoId!.isNotEmpty
+        : (route.videoId.isNotEmpty
             ? '$label • ${route.videoId}'
             : route.originalUrl);
 
     final thumbUrl = route.platform == VideoPlatform.youtube &&
-            route.videoId != null &&
-            route.videoId!.isNotEmpty
+            route.videoId.isNotEmpty
         ? 'https://i.ytimg.com/vi/${route.videoId}/hqdefault.jpg'
         : '';
 
     return VideoItem(
-      id: '${label.toLowerCase()}_${route.videoId ?? route.originalUrl.hashCode}',
+      id: '${label.toLowerCase()}_${route.videoId.isNotEmpty ? route.videoId : route.originalUrl.hashCode}',
       title: cleanTitle,
       channelName: label,
       thumbnailUrl: thumbUrl,
@@ -114,7 +113,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     final raw = _urlController.text.trim();
     if (lib == null || raw.isEmpty) return;
 
-    final route = _activeRoute ?? PlayerRouter.parse(raw);
+    final route = _activeRoute ?? PlayerRouter.parseUrl(raw);
     final targetUrl = route.originalUrl.isNotEmpty ? route.originalUrl : raw;
     final alreadySaved = lib.isBookmarked(targetUrl);
 
@@ -142,7 +141,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     final trimmed = rawInput.trim();
     if (trimmed.isEmpty) return;
 
-    final route = PlayerRouter.parse(trimmed);
+    final route = PlayerRouter.parseUrl(trimmed);
     final nonce = ++_loadNonce;
 
     setState(() {
@@ -189,7 +188,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     try {
       final uri = Uri.parse(route.originalUrl);
       final videoId = route.videoId;
-      if (videoId == null || videoId.isEmpty) {
+      if (videoId.isEmpty) {
         throw Exception('Missing PeerTube video ID');
       }
 
@@ -267,7 +266,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
   Future<void> _resolveDailymotion(ParsedVideoRoute route, int nonce) async {
     try {
       final videoId = route.videoId;
-      if (videoId == null || videoId.isEmpty) {
+      if (videoId.isEmpty) {
         throw Exception('Missing Dailymotion video ID');
       }
 
@@ -398,13 +397,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       );
     }
 
-    if (route.platform == VideoPlatform.youtube &&
-        route.videoId != null &&
-        route.videoId!.isNotEmpty) {
+    if (route.platform == VideoPlatform.youtube && route.videoId.isNotEmpty) {
       return PrivacyYtPlayer(
         key: ValueKey('yt_${route.videoId}_$_loadNonce'),
-        videoId: route.videoId!,
-        originalUrl: route.originalUrl,
+        videoId: route.videoId,
       );
     }
 
@@ -436,7 +432,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
   Widget build(BuildContext context) {
     final currentText = _urlController.text.trim();
     final checkUrl = currentText.isNotEmpty
-        ? PlayerRouter.parse(currentText).originalUrl
+        ? PlayerRouter.parseUrl(currentText).originalUrl
         : '';
     final isBookmarked = widget.library != null &&
         checkUrl.isNotEmpty &&
