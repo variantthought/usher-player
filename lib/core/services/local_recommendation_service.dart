@@ -1,20 +1,17 @@
 // ============================================================================
-// TITLE: Usher Phase 4 + Phase 6 — Step 1 of 3 (Local Recommendation Service)
+// TITLE: Usher Thumbnail Fix — Step 1 of 3 (Local Recommendation Service)
 // FILE: lib/core/services/local_recommendation_service.dart
 // SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\core\services\local_recommendation_service.dart
 //
-// WHAT THIS FILE DOES:
-// - Reads local on-device watch history and bookmarks from LocalLibrary
-//   (zero cloud tracking or account login required).
-// - Extracts top search keywords from recent watch titles/queries and fetches
-//   matching video thumbnails across YouTube (public Piped/Invidious JSON
-//   endpoints), PeerTube instances, and Dailymotion's public REST API.
-// - Supports live keyword search and platform filtering ('all', 'youtube',
-//   'peertube', 'dailymotion') for the Feed screen.
+// WHAT THIS FIXES:
+// - Uses your exact VideoItem fields (source: VideoPlatform.*, originalUrl)
+//   and LocalLibrary getters (history, bookmarks) so the thumbnail feed
+//   compiles cleanly.
 // ============================================================================
 import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import '../../router/player_router.dart';
 import '../models/video_item.dart';
 import '../storage/local_library.dart';
 
@@ -41,35 +38,10 @@ class LocalRecommendationService {
   ];
 
   static const Set<String> _stopWords = {
-    'the',
-    'and',
-    'for',
-    'with',
-    'from',
-    'that',
-    'this',
-    'what',
-    'when',
-    'where',
-    'how',
-    'why',
-    'you',
-    'your',
-    'are',
-    'was',
-    'were',
-    'have',
-    'has',
-    'had',
-    'official',
-    'video',
-    'audio',
-    'full',
-    'live',
-    'watch',
-    'youtube',
-    'peertube',
-    'dailymotion',
+    'the', 'and', 'for', 'with', 'from', 'that', 'this', 'what', 'when',
+    'where', 'how', 'why', 'you', 'your', 'are', 'was', 'were', 'have',
+    'has', 'had', 'official', 'video', 'audio', 'full', 'live', 'watch',
+    'youtube', 'peertube', 'dailymotion',
   };
 
   final LocalLibrary library;
@@ -81,15 +53,13 @@ class LocalRecommendationService {
         'Accept': 'application/json',
       };
 
-  /// Derives a search query from recent watch history & bookmarks, or falls
-  /// back to curated open topics when history is still empty.
   String deriveQueryFromHistory({String? explicitQuery}) {
     final trimmed = explicitQuery?.trim() ?? '';
     if (trimmed.isNotEmpty) return trimmed;
 
-    final entries = [
-      ...library.getHistory(),
-      ...library.getBookmarks(),
+    final entries = <VideoItem>[
+      ...library.history,
+      ...library.bookmarks,
     ];
 
     if (entries.isEmpty) {
@@ -118,8 +88,6 @@ class LocalRecommendationService {
     return sorted.take(2).map((e) => e.key).join(' ');
   }
 
-  /// Fetches recommended or searched videos across YouTube, PeerTube, and
-  /// Dailymotion based on local watch history or an explicit search query.
   Future<List<VideoItem>> fetchFeed({
     String? query,
     String platformFilter = 'all',
@@ -152,12 +120,11 @@ class LocalRecommendationService {
       (prev, list) => list.length > prev ? list.length : prev,
     );
 
-    // Interleave results across platforms so no single platform dominates
     for (int i = 0; i < maxLen; i++) {
       for (final group in groups) {
         if (i < group.length) {
           final item = group[i];
-          if (seenUrls.add(item.streamUrl)) {
+          if (seenUrls.add(item.originalUrl)) {
             merged.add(item);
           }
         }
@@ -202,8 +169,8 @@ class LocalRecommendationService {
               title: title,
               channelName: uploader,
               thumbnailUrl: thumb,
-              streamUrl: 'https://www.youtube.com/watch?v=$videoId',
-              platform: 'youtube',
+              originalUrl: 'https://www.youtube.com/watch?v=$videoId',
+              source: VideoPlatform.youtube,
             ),
           );
           if (results.length >= 10) break;
@@ -237,4 +204,133 @@ class LocalRecommendationService {
               id: 'yt_$videoId',
               title: title,
               channelName: author,
-              thumbnailUrl: '
+              thumbnailUrl: 'https://i.ytimg.com/vi/$videoId/hqdefault.jpg',
+              originalUrl: 'https://www.youtube.com/watch?v=$videoId',
+              source: VideoPlatform.youtube,
+            ),
+          );
+          if (results.length >= 10) break;
+        }
+        if (results.isNotEmpty) return results;
+      } catch (_) {}
+    }
+
+    return const [];
+  }
+
+  Future<List<VideoItem>> _searchPeerTube(
+    String query,
+    List<String> hosts,
+  ) async {
+    final encoded = Uri.encodeQueryComponent(query);
+    final results = <VideoItem>[];
+
+    for (final rawHost in hosts.take(2)) {
+      final host = rawHost
+          .replaceFirst(RegExp(r'^https?://'), '')
+          .replaceAll('/', '')
+          .trim();
+      if (host.isEmpty) continue;
+
+      try {
+        final uri = Uri.parse(
+          'https://$host/api/v1/search/videos?search=$encoded&count=8&sort=-match',
+        );
+        final res = await http
+            .get(uri, headers: _headers)
+            .timeout(const Duration(seconds: 8));
+        if (res.statusCode != 200) continue;
+
+        final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+        final data = decoded['data'] as List<dynamic>? ?? const [];
+
+        for (final raw in data) {
+          if (raw is! Map<String, dynamic>) continue;
+          final uuid = raw['uuid']?.toString().trim() ??
+              raw['shortUUID']?.toString().trim() ??
+              '';
+          if (uuid.isEmpty) continue;
+
+          final title = raw['name']?.toString().trim() ?? 'PeerTube Video';
+          final channelMap = raw['channel'] as Map<String, dynamic>?;
+          final channel =
+              channelMap?['displayName']?.toString().trim() ?? host;
+
+          final thumbPath = raw['thumbnailPath']?.toString().trim() ??
+              raw['previewPath']?.toString().trim() ??
+              '';
+          final thumbUrl = thumbPath.startsWith('http')
+              ? thumbPath
+              : (thumbPath.isNotEmpty ? 'https://$host$thumbPath' : '');
+
+          final watchUrl =
+              raw['url']?.toString().trim() ?? 'https://$host/w/$uuid';
+
+          results.add(
+            VideoItem(
+              id: 'pt_${host}_$uuid',
+              title: title,
+              channelName: channel,
+              thumbnailUrl: thumbUrl,
+              originalUrl: watchUrl,
+              source: VideoPlatform.peertube,
+            ),
+          );
+          if (results.length >= 10) return results;
+        }
+      } catch (_) {}
+    }
+
+    return results;
+  }
+
+  Future<List<VideoItem>> _searchDailymotion(String query) async {
+    final encoded = Uri.encodeQueryComponent(query);
+    try {
+      final uri = Uri.parse(
+        'https://api.dailymotion.com/videos?search=$encoded&fields=id,title,thumbnail_480_url,owner.screenname,url&limit=10',
+      );
+      final res = await http
+          .get(uri, headers: _headers)
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode != 200) return const [];
+
+      final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+      final list = decoded['list'] as List<dynamic>? ?? const [];
+
+      final results = <VideoItem>[];
+      for (final raw in list) {
+        if (raw is! Map<String, dynamic>) continue;
+        final id = raw['id']?.toString().trim() ?? '';
+        if (id.isEmpty) continue;
+
+        final title = raw['title']?.toString().trim() ?? 'Dailymotion Video';
+        final channel =
+            raw['owner.screenname']?.toString().trim() ?? 'Dailymotion';
+        final thumb = raw['thumbnail_480_url']?.toString().trim() ?? '';
+        final url = raw['url']?.toString().trim() ??
+            'https://www.dailymotion.com/video/$id';
+
+        results.add(
+          VideoItem(
+            id: 'dm_$id',
+            title: title,
+            channelName: channel,
+            thumbnailUrl: thumb,
+            originalUrl: url,
+            source: VideoPlatform.dailymotion,
+          ),
+        );
+      }
+      return results;
+    } catch (_) {
+      return const [];
+    }
+  }
+}
+
+// ============================================================================
+// PAUSE HERE:
+// Save C:\Users\SDH-ATX\Desktop\usher-player\lib\core\services\local_recommendation_service.dart
+// Reply "done" when saved, and I will give you Step 2 of 3.
+// ============================================================================

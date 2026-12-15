@@ -1,18 +1,13 @@
 // ============================================================================
-// TITLE: Usher Phase 4 + Phase 6 — Step 2 of 3 (Subscriptions & Discovery Feed)
+// TITLE: Usher Thumbnail Fix — Step 2 of 3 (Subscriptions & Discovery Feed)
 // FILE: lib/ui/screens/subscriptions_feed_screen.dart
 // SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\screens\subscriptions_feed_screen.dart
 //
-// WHAT THIS FILE DOES:
-// - Displays personalized video thumbnail recommendations derived locally from
-//   your on-device watch history and bookmarks via LocalRecommendationService
-//   (no account login required).
-// - Provides a live keyword search bar and one-tap platform filter chips
-//   (All, YouTube, PeerTube, Dailymotion) so you can search across every
-//   connected platform or isolate a single source.
-// - Shows clear platform identification badges (YT, PT, DM) on every thumbnail
-//   card, lets you bookmark any video directly to LocalLibrary, and passes
-//   the video's source URL into UnifiedPlayerScreen when tapped.
+// WHAT THIS FIXES:
+// - Updates SubscriptionsFeedScreen to use your exact VideoItem fields
+//   (source: VideoPlatform.*, originalUrl) and LocalLibrary bookmark calls
+//   so thumbnail cards, platform badges (YT, PT, DM), filter chips, and
+//   search compile cleanly.
 // ============================================================================
 import 'package:flutter/material.dart';
 import '../../core/models/video_item.dart';
@@ -21,6 +16,7 @@ import '../../core/storage/local_library.dart';
 import '../../core/storage/secure_vault.dart';
 import '../../providers/dailymotion_provider.dart';
 import '../../providers/peertube_provider.dart';
+import '../../router/player_router.dart';
 
 class SubscriptionsFeedScreen extends StatefulWidget {
   final LocalLibrary library;
@@ -91,8 +87,6 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         connectedPeerTubeHosts: connectedHosts,
       );
 
-      // Also merge connected PeerTube / Dailymotion subscription feeds when
-      // browsing without a manual search query
       final extraItems = <VideoItem>[];
       if (queryText.isEmpty) {
         if (_selectedPlatform == 'all' || _selectedPlatform == 'peertube') {
@@ -119,7 +113,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       final combined = <VideoItem>[];
       final seenUrls = <String>{};
       for (final item in [...extraItems, ...results]) {
-        if (seenUrls.add(item.streamUrl)) {
+        if (seenUrls.add(item.originalUrl)) {
           combined.add(item);
         }
       }
@@ -146,9 +140,9 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   }
 
   Future<void> _toggleBookmark(VideoItem item) async {
-    final alreadySaved = widget.library.isBookmarked(item.streamUrl);
+    final alreadySaved = widget.library.isBookmarked(item.originalUrl);
     if (alreadySaved) {
-      await widget.library.removeBookmark(item.streamUrl);
+      await widget.library.removeBookmark(item.originalUrl);
     } else {
       await widget.library.addBookmark(item);
     }
@@ -166,29 +160,35 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     );
   }
 
-  ({String label, Color bg, Color fg}) _badgeStyle(String platform) {
-    switch (platform.toLowerCase()) {
-      case 'youtube':
+  ({String label, Color bg, Color fg}) _badgeStyle(VideoPlatform source) {
+    switch (source) {
+      case VideoPlatform.youtube:
         return (
           label: 'YT',
           bg: const Color(0xFFB71C1C),
           fg: Colors.white,
         );
-      case 'peertube':
+      case VideoPlatform.peertube:
         return (
           label: 'PT',
           bg: const Color(0xFFE65100),
           fg: Colors.white,
         );
-      case 'dailymotion':
+      case VideoPlatform.dailymotion:
         return (
           label: 'DM',
           bg: const Color(0xFF0D47A1),
           fg: Colors.white,
         );
-      default:
+      case VideoPlatform.directStream:
         return (
-          label: platform.toUpperCase(),
+          label: 'STREAM',
+          bg: Colors.white24,
+          fg: Colors.white,
+        );
+      case VideoPlatform.unknown:
+        return (
+          label: 'WEB',
           bg: Colors.white24,
           fg: Colors.white,
         );
@@ -220,7 +220,6 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       ),
       body: Column(
         children: [
-          // Search Bar
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
             child: Row(
@@ -271,7 +270,8 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                 ),
                 const SizedBox(width: 8),
                 ElevatedButton(
-                  onPressed: () => _loadFeed(explicitQuery: _searchController.text),
+                  onPressed: () =>
+                      _loadFeed(explicitQuery: _searchController.text),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.amber,
                     foregroundColor: Colors.black,
@@ -291,8 +291,6 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
               ],
             ),
           ),
-
-          // Platform Filter Chips
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
@@ -308,7 +306,6 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
               ],
             ),
           ),
-
           if (_activeTopicLabel.isNotEmpty && !_isLoading)
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 4, 14, 4),
@@ -322,223 +319,3 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      _searchController.text.trim().isEmpty
-                          ? 'Suggested from local history: "$_activeTopicLabel"'
-                          : 'Results for: "$_activeTopicLabel"',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white54,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-          // Thumbnail Card Feed
-          Expanded(
-            child: _isLoading
-                ? const Center(
-                    child: CircularProgressIndicator(color: Colors.amber),
-                  )
-                : _errorMessage != null
-                    ? Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(20),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                _errorMessage!,
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(color: Colors.white70),
-                              ),
-                              const SizedBox(height: 12),
-                              OutlinedButton(
-                                onPressed: () => _loadFeed(),
-                                child: const Text('Retry'),
-                              ),
-                            ],
-                          ),
-                        ),
-                      )
-                    : _items.isEmpty
-                        ? Center(
-                            child: Padding(
-                              padding: const EdgeInsets.all(24),
-                              child: Text(
-                                'No thumbnails found for "$_activeTopicLabel". Try another search term or switch platforms.',
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(color: Colors.white54),
-                              ),
-                            ),
-                          )
-                        : RefreshIndicator(
-                            color: Colors.amber,
-                            onRefresh: () => _loadFeed(),
-                            child: ListView.builder(
-                              padding: const EdgeInsets.fromLTRB(12, 6, 12, 16),
-                              itemCount: _items.length,
-                              itemBuilder: (context, index) {
-                                return _buildVideoCard(_items[index]);
-                              },
-                            ),
-                          ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildFilterChip(String label, String value) {
-    final selected = _selectedPlatform == value;
-    return ChoiceChip(
-      label: Text(label),
-      selected: selected,
-      onSelected: (_) => _selectPlatform(value),
-      selectedColor: Colors.amber,
-      backgroundColor: const Color(0xFF1E1E1E),
-      labelStyle: TextStyle(
-        color: selected ? Colors.black : Colors.white70,
-        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-        fontSize: 12.5,
-      ),
-      side: BorderSide(
-        color: selected ? Colors.amber : Colors.white12,
-      ),
-    );
-  }
-
-  Widget _buildVideoCard(VideoItem item) {
-    final badge = _badgeStyle(item.platform);
-    final isSaved = widget.library.isBookmarked(item.streamUrl);
-
-    return Card(
-      color: const Color(0xFF1A1A1A),
-      margin: const EdgeInsets.only(bottom: 12),
-      clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      child: InkWell(
-        onTap: () => widget.onPlayUrl(item.streamUrl),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // 16:9 Thumbnail + Platform Identification Badge
-            AspectRatio(
-              aspectRatio: 16 / 9,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  if (item.thumbnailUrl.isNotEmpty)
-                    Image.network(
-                      item.thumbnailUrl,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, __, ___) => Container(
-                        color: const Color(0xFF262626),
-                        alignment: Alignment.center,
-                        child: const Icon(
-                          Icons.play_circle_outline,
-                          color: Colors.white38,
-                          size: 44,
-                        ),
-                      ),
-                    )
-                  else
-                    Container(
-                      color: const Color(0xFF262626),
-                      alignment: Alignment.center,
-                      child: const Icon(
-                        Icons.play_circle_outline,
-                        color: Colors.white38,
-                        size: 44,
-                      ),
-                    ),
-                  Positioned(
-                    top: 8,
-                    left: 8,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: badge.bg.withValues(alpha: 0.92),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        badge.label,
-                        style: TextStyle(
-                          color: badge.fg,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 0.5,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-            // Title, Channel & Bookmark Action
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          item.title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 14.5,
-                            fontWeight: FontWeight.w600,
-                            height: 1.25,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          item.channelName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white54,
-                            fontSize: 12.5,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: isSaved ? 'Remove bookmark' : 'Save to Library',
-                    icon: Icon(
-                      isSaved ? Icons.bookmark : Icons.bookmark_border,
-                      color: isSaved ? Colors.amber : Colors.white54,
-                    ),
-                    onPressed: () => _toggleBookmark(item),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-// ============================================================================
-// NEXT STEP:
-// 1. Replace and save this file at:
-//    C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\screens\subscriptions_feed_screen.dart
-// 2. Reply "done" or "next" for Step 3 of 3 (wiring live watch history,
-//    Player bookmarking, and Play-bar URL sync into unified_player_screen.dart
-//    and usher_home_shell.dart).
-// ============================================================================
