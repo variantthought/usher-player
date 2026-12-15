@@ -101,13 +101,13 @@ class LocalRecommendationService {
     'insane', 'crazy', 'epic', 'ultimate', 'complete', 'free', 'download',
     'subscribe', 'subtitled', 'subtitles', 'dubbed', 'explicit', 'clean',
     'lyric', 'lyrics', 'visualizer', 'behind', 'scenes', 'bonus', 'special',
-    'youtube', 'peertube', 'dailymotion', 'archive', 'internet', 'direct',
+    'youtube', 'peertube', 'archive', 'internet', 'direct',
     'web', 'untitled', 'unknown', 'creator', 'uploaded', 'upload', 'www',
     'http', 'https', 'com', 'org', 'net',
   };
 
   static final RegExp _placeholderTitleRegex = RegExp(
-    r'^(youtube|peertube|dailymotion|direct|web)\s*[•\-|:]\s*\S+$',
+    r'^(youtube|peertube|direct|web)\s*[•\-|:]\s*\S+$',
     caseSensitive: false,
   );
 
@@ -478,9 +478,6 @@ class LocalRecommendationService {
     if (normalizedFilter == 'all' || normalizedFilter == 'youtube') {
       topicFutures.add(_searchYouTubeMirrors(upstreamQuery));
     }
-    if (normalizedFilter == 'all' || normalizedFilter == 'dailymotion') {
-      topicFutures.add(_searchDailymotion(upstreamQuery));
-    }
     if (normalizedFilter == 'all' || normalizedFilter == 'peertube') {
       final hosts = connectedPeerTubeHosts.isNotEmpty
           ? connectedPeerTubeHosts
@@ -551,9 +548,6 @@ class LocalRecommendationService {
     if (normalizedFilter == 'peertube') {
       return channel.platform == VideoPlatform.peertube;
     }
-    if (normalizedFilter == 'dailymotion') {
-      return channel.platform == VideoPlatform.dailymotion;
-    }
     if (normalizedFilter == 'archive') {
       return channel.instanceHost == 'archive.org';
     }
@@ -596,8 +590,6 @@ class LocalRecommendationService {
         return _fetchYouTubeChannelRss(channel);
       case VideoPlatform.peertube:
         return _fetchPeerTubeChannelUploads(channel);
-      case VideoPlatform.dailymotion:
-        return _fetchDailymotionUserUploads(channel);
       case VideoPlatform.directStream:
       case VideoPlatform.unknown:
         return Future.value(const []);
@@ -1303,89 +1295,6 @@ class LocalRecommendationService {
     }
   }
 
-  Future<List<VideoItem>> _fetchDailymotionUserUploads(
-    FavoriteChannel channel,
-  ) async {
-    final userId = channel.channelId.trim();
-    if (userId.isEmpty) return const [];
-
-    try {
-      final uri = Uri.https(
-        'api.dailymotion.com',
-        '/user/$userId/videos',
-        {
-          'fields':
-              'id,title,thumbnail_720_url,thumbnail_480_url,thumbnail_url,owner,owner.screenname,url,created_time,duration,description,tags',
-          'limit': '$favoriteChannelUploadLimit',
-          'sort': 'recent',
-        },
-      );
-      final res = await http
-          .get(uri, headers: _headers)
-          .timeout(const Duration(seconds: 7));
-      if (res.statusCode != 200) return const [];
-
-      final decoded = jsonDecode(res.body) as Map<String, dynamic>;
-      final list = decoded['list'] as List<dynamic>? ?? const [];
-
-      final results = <VideoItem>[];
-      for (final raw in list) {
-        if (raw is! Map<String, dynamic>) continue;
-        final id = raw['id']?.toString().trim() ?? '';
-        if (id.isEmpty) continue;
-
-        final title = raw['title']?.toString().trim() ?? 'Dailymotion Video';
-        final channelName =
-            raw['owner.screenname']?.toString().trim() ?? channel.name;
-        final ownerId = raw['owner']?.toString().trim() ?? userId;
-        final createdTime = raw['created_time'];
-        final duration = _parseFlexibleDuration(raw['duration']);
-        final description = raw['description']?.toString().trim();
-        final tags = _parseStringList(raw['tags']);
-        final thumb = (raw['thumbnail_480_url'] ??
-                raw['thumbnail_720_url'] ??
-                raw['thumbnail_url'])
-            ?.toString()
-            .trim() ??
-            '';
-        final url = raw['url']?.toString().trim() ??
-            'https://www.dailymotion.com/video/$id';
-        final possibleAi = AiContentDetector.isPossibleAiMetadata(
-          title: title,
-          description: description,
-          tags: tags,
-          channelName: channelName,
-        );
-
-        results.add(
-          VideoItem(
-            id: 'dm_$id',
-            title: title,
-            channelName: channelName,
-            channelId: ownerId,
-            thumbnailUrl: thumb,
-            originalUrl: url,
-            duration: duration,
-            publishedAt: (createdTime is num && createdTime > 0)
-                ? DateTime.fromMillisecondsSinceEpoch(
-                    createdTime.round() * 1000,
-                    isUtc: true,
-                  )
-                : null,
-            description: description,
-            tags: tags,
-            source: VideoPlatform.dailymotion,
-            isPossibleAi: possibleAi,
-          ),
-        );
-        if (results.length >= favoriteChannelUploadLimit) break;
-      }
-      return results;
-    } catch (_) {
-      return const [];
-    }
-  }
-
   Future<List<VideoItem>> _fetchArchiveOrgCreatorUploads(
     FavoriteChannel channel,
   ) async {
@@ -1868,77 +1777,6 @@ class LocalRecommendationService {
       source: VideoPlatform.peertube,
       isPossibleAi: possibleAi,
     );
-  }
-
-  Future<List<VideoItem>> _searchDailymotion(String query) async {
-    final encoded = Uri.encodeQueryComponent(query);
-    try {
-      final uri = Uri.parse(
-        'https://api.dailymotion.com/videos?search=$encoded&fields=id,title,thumbnail_720_url,thumbnail_480_url,thumbnail_url,owner,owner.screenname,url,duration,created_time,description,tags&limit=10',
-      );
-      final res = await http
-          .get(uri, headers: _headers)
-          .timeout(const Duration(seconds: 7));
-      if (res.statusCode != 200) return const [];
-
-      final decoded = jsonDecode(res.body) as Map<String, dynamic>;
-      final list = decoded['list'] as List<dynamic>? ?? const [];
-
-      final results = <VideoItem>[];
-      for (final raw in list) {
-        if (raw is! Map<String, dynamic>) continue;
-        final id = raw['id']?.toString().trim() ?? '';
-        if (id.isEmpty) continue;
-
-        final title = raw['title']?.toString().trim() ?? 'Dailymotion Video';
-        final channel =
-            raw['owner.screenname']?.toString().trim() ?? 'Dailymotion';
-        final ownerId = raw['owner']?.toString().trim();
-        final duration = _parseFlexibleDuration(raw['duration']);
-        final createdTime = raw['created_time'];
-        final description = raw['description']?.toString().trim();
-        final tags = _parseStringList(raw['tags']);
-        final thumb = (raw['thumbnail_480_url'] ??
-                raw['thumbnail_720_url'] ??
-                raw['thumbnail_url'])
-            ?.toString()
-            .trim() ??
-            '';
-        final url = raw['url']?.toString().trim() ??
-            'https://www.dailymotion.com/video/$id';
-        final possibleAi = AiContentDetector.isPossibleAiMetadata(
-          title: title,
-          description: description,
-          tags: tags,
-          channelName: channel,
-        );
-
-        results.add(
-          VideoItem(
-            id: 'dm_$id',
-            title: title,
-            channelName: channel,
-            channelId: (ownerId != null && ownerId.isNotEmpty) ? ownerId : null,
-            thumbnailUrl: thumb,
-            originalUrl: url,
-            duration: duration,
-            publishedAt: (createdTime is num && createdTime > 0)
-                ? DateTime.fromMillisecondsSinceEpoch(
-                    createdTime.round() * 1000,
-                    isUtc: true,
-                  )
-                : null,
-            description: description,
-            tags: tags,
-            source: VideoPlatform.dailymotion,
-            isPossibleAi: possibleAi,
-          ),
-        );
-      }
-      return results;
-    } catch (_) {
-      return const [];
-    }
   }
 
   Future<List<VideoItem>> _searchInternetArchive(String query) async {

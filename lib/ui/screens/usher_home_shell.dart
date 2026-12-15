@@ -89,10 +89,8 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
 
   Future<void> _handlePlayVideo(VideoItem item) async {
     await _library.recordWatch(item);
-    // Always route YouTube and Dailymotion via originalUrl so they use
-    // PrivacyYtPlayer and PrivacyDmPlayer respectively.
-    final preferOriginal = item.source == VideoPlatform.dailymotion ||
-        item.source == VideoPlatform.youtube;
+    // Always route YouTube via originalUrl so it uses PrivacyYtPlayer.
+    final preferOriginal = item.source == VideoPlatform.youtube;
     final playableUrl =
         (!preferOriginal && item.streamUrl != null && item.streamUrl!.isNotEmpty)
             ? item.streamUrl!

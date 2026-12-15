@@ -4,7 +4,6 @@ import '../../core/services/ai_content_detector.dart';
 import '../../core/services/local_recommendation_service.dart';
 import '../../core/storage/local_library.dart';
 import '../../core/storage/secure_vault.dart';
-import '../../providers/dailymotion_provider.dart';
 import '../../providers/peertube_provider.dart';
 import '../../router/player_router.dart';
 
@@ -93,13 +92,6 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
             } catch (_) {}
           }
         }
-        if (_selectedPlatform == 'all' || _selectedPlatform == 'dailymotion') {
-          try {
-            final dmProvider = DailymotionProvider(vault: widget.vault);
-            final dmSubs = await dmProvider.fetchSubscriptionsFeed();
-            extraItems.addAll(dmSubs.take(5));
-          } catch (_) {}
-        }
       }
 
       final combined = <VideoItem>[];
@@ -182,12 +174,6 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         return (
           label: 'PT',
           bg: const Color(0xFFE65100),
-          fg: Colors.white,
-        );
-      case VideoPlatform.dailymotion:
-        return (
-          label: 'DM',
-          bg: const Color(0xFF0D47A1),
           fg: Colors.white,
         );
       case VideoPlatform.directStream:
@@ -384,8 +370,6 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                 _buildFilterChip('YouTube', 'youtube'),
                 const SizedBox(width: 8),
                 _buildFilterChip('PeerTube', 'peertube'),
-                const SizedBox(width: 8),
-                _buildFilterChip('Dailymotion', 'dailymotion'),
                 const SizedBox(width: 8),
                 _buildFilterChip('Archive', 'archive'),
               ],

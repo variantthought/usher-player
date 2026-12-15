@@ -10,7 +10,6 @@ import '../../core/storage/local_library.dart';
 import '../../router/player_router.dart';
 import '../widgets/native_stream_player.dart';
 import '../widgets/playback_restriction_overlay.dart';
-import '../widgets/privacy_dm_player.dart';
 import '../widgets/privacy_yt_player.dart';
 
 typedef _ResolvedVideoMetadata = ({
@@ -85,8 +84,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   bool _isAiPillPulsing = false;
   bool _isResolving = false;
   bool _isTogglingFavorite = false;
+  String? _restrictionTitle;
   String? _restrictionMessage;
   String? _restrictionUrl;
+  bool _isUnsupportedLink = false;
   int _loadNonce = 0;
   bool? _isImmersiveUi;
 
@@ -164,8 +165,6 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         return 'YOUTUBE';
       case VideoPlatform.peertube:
         return 'PEERTUBE';
-      case VideoPlatform.dailymotion:
-        return 'DAILYMOTION';
       case VideoPlatform.directStream:
         return 'DIRECT';
       case VideoPlatform.unknown:
@@ -239,6 +238,15 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     );
   }
 
+  bool _isDailymotionUrl(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null) return false;
+    final host = uri.host.toLowerCase();
+    return host == 'dailymotion.com' ||
+        host.endsWith('.dailymotion.com') ||
+        host == 'dai.ly';
+  }
+
   bool _isArchiveOrgDetailsUrl(String url) {
     final uri = Uri.tryParse(url);
     if (uri == null) return false;
@@ -299,8 +307,6 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     switch (route.platform) {
       case VideoPlatform.youtube:
         return _fetchYouTubeMetadata(route);
-      case VideoPlatform.dailymotion:
-        return _fetchDailymotionMetadata(route);
       case VideoPlatform.peertube:
         return _fetchPeerTubeMetadata(route);
       case VideoPlatform.directStream:
@@ -674,115 +680,6 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     );
   }
 
-  Future<_ResolvedVideoMetadata> _fetchDailymotionMetadata(
-    ParsedVideoRoute route,
-  ) async {
-    final videoId = route.videoId.trim();
-    if (videoId.isEmpty) return _emptyMetadata;
-
-    final watchUrl = 'https://www.dailymotion.com/video/$videoId';
-
-    // 1. Public Dailymotion REST API (including description & tags for watch metadata)
-    try {
-      final apiUri = Uri.https(
-        'api.dailymotion.com',
-        '/video/$videoId',
-        {
-          'fields':
-              'title,owner,owner.screenname,owner.username,thumbnail_480_url,description,tags',
-        },
-      );
-      final res = await http.get(
-        apiUri,
-        headers: const {
-          'User-Agent': _browserUserAgent,
-          'Accept': 'application/json',
-        },
-      ).timeout(const Duration(seconds: 6));
-
-      if (res.statusCode == 200) {
-        final decoded = jsonDecode(res.body);
-        if (decoded is Map<String, dynamic>) {
-          final title = decoded['title']?.toString().trim();
-          final channel =
-              (decoded['owner.screenname'] ?? decoded['owner.username'])
-                  ?.toString()
-                  .trim();
-          final channelId =
-              (decoded['owner'] ?? decoded['owner.username'])
-                  ?.toString()
-                  .trim();
-          final thumb = decoded['thumbnail_480_url']?.toString().trim();
-          final description = decoded['description']?.toString().trim();
-          final tags = _parseMetadataStringList(decoded['tags']);
-          if ((title != null && title.isNotEmpty) ||
-              (channelId != null && channelId.isNotEmpty)) {
-            return (
-              title: (title != null && title.isNotEmpty) ? title : null,
-              channelName:
-                  (channel != null && channel.isNotEmpty) ? channel : null,
-              channelId: (channelId != null && channelId.isNotEmpty)
-                  ? channelId
-                  : null,
-              thumbnailUrl: (thumb != null && thumb.isNotEmpty) ? thumb : null,
-              instanceHost: 'api.dailymotion.com',
-              description: (description != null && description.isNotEmpty)
-                  ? description
-                  : null,
-              tags: tags,
-              isPeerTubeAiFlagged: false,
-            );
-          }
-        }
-      }
-    } catch (_) {}
-
-    // 2. Public Dailymotion oEmbed fallback
-    try {
-      final oembedUri = Uri.https(
-        'www.dailymotion.com',
-        '/services/oembed',
-        {'url': watchUrl, 'format': 'json'},
-      );
-      final res = await http.get(
-        oembedUri,
-        headers: const {
-          'User-Agent': _browserUserAgent,
-          'Accept': 'application/json',
-        },
-      ).timeout(const Duration(seconds: 6));
-
-      if (res.statusCode == 200) {
-        final decoded = jsonDecode(res.body);
-        if (decoded is Map<String, dynamic>) {
-          final title = decoded['title']?.toString().trim();
-          final author = decoded['author_name']?.toString().trim();
-          final authorUrl = decoded['author_url']?.toString().trim() ?? '';
-          final authorUri = Uri.tryParse(authorUrl);
-          final dmUser = (authorUri != null && authorUri.pathSegments.isNotEmpty)
-              ? authorUri.pathSegments.last.trim()
-              : null;
-          final thumb = decoded['thumbnail_url']?.toString().trim();
-          if (title != null && title.isNotEmpty) {
-            return (
-              title: title,
-              channelName:
-                  (author != null && author.isNotEmpty) ? author : null,
-              channelId: (dmUser != null && dmUser.isNotEmpty) ? dmUser : null,
-              thumbnailUrl: (thumb != null && thumb.isNotEmpty) ? thumb : null,
-              instanceHost: 'api.dailymotion.com',
-              description: null,
-              tags: const <String>[],
-              isPeerTubeAiFlagged: false,
-            );
-          }
-        }
-      }
-    } catch (_) {}
-
-    return _emptyMetadata;
-  }
-
   Future<_ResolvedVideoMetadata> _fetchPeerTubeMetadata(
     ParsedVideoRoute route,
   ) async {
@@ -1007,7 +904,6 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
 
     final shouldFetchFullWatchMeta = fetchRemoteIfIncomplete &&
         (route.platform == VideoPlatform.youtube ||
-            route.platform == VideoPlatform.dailymotion ||
             route.platform == VideoPlatform.peertube ||
             _isArchiveOrgDetailsUrl(route.originalUrl));
 
@@ -1291,8 +1187,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       _resolvedTags = matchingSeed?.tags ?? const [];
       _wasInitiallyPossibleAi = seededPossibleAi;
       _isPossibleAi = seededPossibleAi;
+      _restrictionTitle = null;
       _restrictionMessage = null;
       _restrictionUrl = null;
+      _isUnsupportedLink = false;
       _isResolving = route.platform == VideoPlatform.peertube || isArchiveOrg;
     });
 
@@ -1305,34 +1203,6 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         });
         return;
       }
-      unawaited(
-        _hydrateWatchMetadataAndRecordHistory(
-          route,
-          nonce: nonce,
-          title: _resolvedTitle,
-          channelName: _resolvedChannelName,
-          channelId: _resolvedChannelId,
-          thumbnailUrl: _resolvedThumbnailUrl,
-          description: _resolvedDescription,
-          tags: _resolvedTags,
-        ).then((_) {
-          if (mounted && nonce == _loadNonce) setState(() {});
-        }).catchError((_) {}),
-      );
-      return;
-    }
-
-    if (route.platform == VideoPlatform.dailymotion) {
-      if (route.videoId.isEmpty) {
-        setState(() {
-          _restrictionUrl = route.originalUrl;
-          _restrictionMessage =
-              'Invalid Dailymotion video link. Tap Open in Browser to view externally.';
-        });
-        return;
-      }
-      // Route directly to PrivacyDmPlayer; hydrate watch metadata in the background
-      // so any metadata API failure never blocks or silences playback.
       unawaited(
         _hydrateWatchMetadataAndRecordHistory(
           route,
@@ -1377,11 +1247,16 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       return;
     }
 
+    final isDailymotion = _isDailymotionUrl(route.originalUrl);
     setState(() {
       _isResolving = false;
+      _isUnsupportedLink = true;
       _restrictionUrl = route.originalUrl;
-      _restrictionMessage =
-          'This link format is not supported for in-app playback. Tap Open in Browser to watch externally.';
+      _restrictionTitle =
+          isDailymotion ? 'Dailymotion Not Supported' : 'Unsupported Link';
+      _restrictionMessage = isDailymotion
+          ? 'Dailymotion is not supported for in-app playback in Usher. Tap Open in Browser to watch externally.'
+          : 'This link format is not supported for in-app playback. Tap Open in Browser to watch externally.';
     });
   }
 
@@ -1775,14 +1650,16 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     if (_restrictionUrl != null) {
       return PlaybackRestrictionOverlay(
         externalUrl: _restrictionUrl!,
-        title: PlaybackRestrictionOverlay.defaultTitle,
+        title: _restrictionTitle ?? PlaybackRestrictionOverlay.defaultTitle,
         message: _restrictionMessage ??
             'This video could not start inside Usher. Tap Open in Browser to watch externally.',
-        onRetry: () => _loadUrl(_restrictionUrl!),
+        onRetry: _isUnsupportedLink ? null : () => _loadUrl(_restrictionUrl!),
         onDismiss: () {
           setState(() {
+            _restrictionTitle = null;
             _restrictionUrl = null;
             _restrictionMessage = null;
+            _isUnsupportedLink = false;
             _activeRoute = null;
             _resolvedStreamUrl = null;
             _peerTubeEmbedUrl = null;
@@ -1811,7 +1688,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         alignment: Alignment.center,
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
         child: const Text(
-          'Paste any YouTube, PeerTube, Dailymotion, or direct stream URL below.',
+          'Paste any YouTube, PeerTube, Internet Archive, or direct stream URL below.',
           textAlign: TextAlign.justify,
           style: TextStyle(
             color: Colors.white70,
@@ -1826,15 +1703,6 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       return PrivacyYtPlayer(
         key: ValueKey('yt_${route.videoId}_$_loadNonce'),
         videoId: route.videoId,
-      );
-    }
-
-    if (route.platform == VideoPlatform.dailymotion &&
-        route.videoId.isNotEmpty) {
-      return PrivacyDmPlayer(
-        key: ValueKey('dm_${route.videoId}_$_loadNonce'),
-        videoId: route.videoId,
-        originalUrl: route.originalUrl,
       );
     }
 

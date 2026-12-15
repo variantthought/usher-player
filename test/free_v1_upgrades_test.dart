@@ -94,8 +94,8 @@ void main() {
         id: '3',
         title: 'Undated',
         channelName: 'Ch',
-        source: VideoPlatform.dailymotion,
-        originalUrl: 'https://www.dailymotion.com/video/x3',
+        source: VideoPlatform.directStream,
+        originalUrl: 'https://archive.org/details/sample-3',
       );
 
       final items = [undated, older, newest];
@@ -214,29 +214,18 @@ void main() {
       expect(item.durationSeconds, 45);
       expect(item.publishedAt, isNotNull);
     });
-
-    test('VideoItem.fromDailymotionJson parses created_time and durationSeconds',
-        () {
-      final item = VideoItem.fromDailymotionJson({
-        'id': 'x8abcde',
-        'title': 'Dailymotion Clip',
-        'owner.screenname': 'DM Channel',
-        'duration': 312,
-        'created_time': 1765000000,
-      });
-      expect(item.durationSeconds, 312);
-      expect(
-        item.publishedAt,
-        DateTime.fromMillisecondsSinceEpoch(1765000000 * 1000, isUtc: true),
-      );
-    });
   });
 
   group('Player routing', () {
-    test('Dailymotion URLs parse to VideoPlatform.dailymotion', () {
-      final route = PlayerRouter.parseUrl('https://www.dailymotion.com/video/x8abcde');
-      expect(route.platform, VideoPlatform.dailymotion);
-      expect(route.videoId, 'x8abcde');
+    test('Dailymotion URLs parse to VideoPlatform.unknown (unsupported)', () {
+      final fullRoute =
+          PlayerRouter.parseUrl('https://www.dailymotion.com/video/x8abcde');
+      expect(fullRoute.platform, VideoPlatform.unknown);
+      expect(fullRoute.videoId, isEmpty);
+
+      final shortRoute = PlayerRouter.parseUrl('https://dai.ly/x8abcde');
+      expect(shortRoute.platform, VideoPlatform.unknown);
+      expect(shortRoute.videoId, isEmpty);
     });
   });
 }

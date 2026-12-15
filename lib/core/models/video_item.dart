@@ -205,52 +205,6 @@ class VideoItem {
     );
   }
 
-  factory VideoItem.fromDailymotionJson(Map<String, dynamic> json) {
-    final id = (json['id'] ?? '').toString();
-    final durationRaw = json['duration'];
-    final durationSec = durationRaw is num ? durationRaw.round() : null;
-    final createdTimeRaw = json['created_time'];
-    final createdTime =
-        createdTimeRaw is num ? createdTimeRaw.round() : null;
-    final rawTags = json['tags'] as List<dynamic>?;
-    final parsedTags = rawTags?.map((e) => e.toString()).toList() ?? const [];
-    final title = json['title'] as String? ?? 'Untitled Dailymotion Video';
-    final channelName = (json['owner.screenname'] ??
-            json['owner.username'] ??
-            'Dailymotion Creator')
-        .toString();
-    final description = json['description'] as String?;
-
-    final possibleAi = AiContentDetector.isPossibleAiMetadata(
-      title: title,
-      description: description,
-      tags: parsedTags,
-      channelName: channelName,
-    );
-
-    return VideoItem(
-      id: id,
-      title: title,
-      channelName: channelName,
-      channelId: json['owner']?.toString(),
-      source: VideoPlatform.dailymotion,
-      originalUrl:
-          (json['url'] as String?) ?? 'https://www.dailymotion.com/video/$id',
-      thumbnailUrl: (json['thumbnail_720_url'] ??
-              json['thumbnail_480_url'] ??
-              json['thumbnail_url']) as String?,
-      duration: (durationSec != null && durationSec > 0)
-          ? Duration(seconds: durationSec)
-          : null,
-      publishedAt: (createdTime != null && createdTime > 0)
-          ? DateTime.fromMillisecondsSinceEpoch(createdTime * 1000, isUtc: true)
-          : null,
-      description: description,
-      tags: parsedTags,
-      isPossibleAi: possibleAi,
-    );
-  }
-
   @override
   bool operator ==(Object other) {
     if (identical(this, other)) return true;

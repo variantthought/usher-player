@@ -1,21 +1,17 @@
 // ============================================================================
-// TITLE: Usher Core Hardening Hotfix — Step 2 of 4 (Clean URL & ID Router)
 // FILE: lib/router/player_router.dart
-// SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\router\player_router.dart
-// NOTE: Replaces lib/router/player_router.dart to enforce Rule 0:
+// NOTE: Clean URL & ID Router:
 //       1. Extracts the first clean https:// or http:// URL from multi-line
 //          mobile share text and strips trailing punctuation.
 //       2. Strips tracking query parameters (?si=, ?is=, ?feature=, etc.)
 //          and normalizes watch?v=, youtu.be/, /shorts/, and /live/ into a
 //          clean 11-character YouTube videoId.
-//       3. Preserves PeerTube (/w/<id>, /videos/watch/<id>), Dailymotion
-//          (dailymotion.com/video/<id>, dai.ly/<id>), and direct .m3u8/.mp4
-//          stream routing.
+//       3. Preserves PeerTube (/w/<id>, /videos/watch/<id>) and direct
+//          .m3u8/.mp4/.webm/.mpd stream routing.
 // ============================================================================
 enum VideoPlatform {
   youtube,
   peertube,
-  dailymotion,
   directStream,
   unknown,
 }
@@ -112,25 +108,7 @@ class PlayerRouter {
       );
     }
 
-    // 2. Dailymotion (dailymotion.com/video/<id> or dai.ly/<id>)
-    if (host.contains('dailymotion.com') || host == 'dai.ly') {
-      String dmId = '';
-      if (host == 'dai.ly' && uri.pathSegments.isNotEmpty) {
-        dmId = uri.pathSegments.first;
-      } else if (uri.pathSegments.length >= 2 && uri.pathSegments.first == 'video') {
-        dmId = uri.pathSegments[1];
-      }
-      dmId = dmId.split('_').first.split('?').first.trim();
-      if (dmId.isNotEmpty) {
-        return ParsedVideoRoute(
-          platform: VideoPlatform.dailymotion,
-          originalUrl: cleanUrl,
-          videoId: dmId,
-        );
-      }
-    }
-
-    // 3. Direct HLS (.m3u8) or MP4/WebM streams
+    // 2. Direct HLS (.m3u8) or MP4/WebM streams
     final lowerPath = uri.path.toLowerCase();
     if (lowerPath.endsWith('.m3u8') ||
         lowerPath.endsWith('.mp4') ||
@@ -143,7 +121,7 @@ class PlayerRouter {
       );
     }
 
-    // 4. PeerTube (/w/<id> or /videos/watch/<id>)
+    // 3. PeerTube (/w/<id> or /videos/watch/<id>)
     if (uri.pathSegments.length >= 2 && uri.pathSegments.first == 'w') {
       final ptId = uri.pathSegments[1].split('?').first.trim();
       if (ptId.isNotEmpty) {
@@ -176,16 +154,3 @@ class PlayerRouter {
     );
   }
 }
-
-// ============================================================================
-// ENDING COMMENT — HOTFIX STEP 2 SAVE & NEXT STEP PROMPT
-// FILE SAVED: lib/router/player_router.dart
-// SAVE AT:    C:\Users\SDH-ATX\Desktop\usher-player\lib\router\player_router.dart
-//
-// NEXT STEP (HOTFIX STEP 3 OF 4):
-//   lib/ui/screens/unified_player_screen.dart (Browser headers, 10-second
-//   timeouts on Dailymotion/PeerTube metadata requests, and a one-tap
-//   "Open in Browser" fallback button when third-party embedding is refused)
-//
-// Reply "done" or "next" once lib/router/player_router.dart is saved.
-// ============================================================================

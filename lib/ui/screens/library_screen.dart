@@ -286,15 +286,4 @@ class _LibraryScreenState extends State<LibraryScreen>
   }
 }
 
-// ============================================================================
-// ENDING COMMENT — SAVE INSTRUCTIONS & NEXT STEP
-// SAVE NOTE AS: lib/ui/screens/library_screen.dart
-// DEPENDENCIES: Imports lib/core/models/video_item.dart (Step 4B)
-//               Imports lib/core/storage/local_library.dart (Step 5B)
-// VERIFY:       flutter analyze lib/ui/screens/library_screen.dart
-// NEXT FILE:    Phase 3 Step 10 — lib/ui/screens/subscriptions_feed_screen.dart
-//               (Unified PeerTube & Dailymotion Subscriptions + Search Feed UI)
-//               Reply "next" or "yes" when ready for me to display Step 10.
-// ============================================================================
-
 

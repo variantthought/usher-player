@@ -334,15 +334,4 @@ class _ServerLoginScreenState extends State<ServerLoginScreen> {
   }
 }
 
-// ============================================================================
-// ENDING COMMENT — SAVE INSTRUCTIONS & NEXT STEP
-// SAVE NOTE AS: lib/ui/screens/server_login_screen.dart
-// DEPENDENCIES: Imports lib/core/storage/secure_vault.dart (Step 5A)
-//               Imports lib/providers/peertube_provider.dart (Step 6)
-// VERIFY:       flutter analyze lib/ui/screens/server_login_screen.dart
-// NEXT FILE:    Phase 3 Step 8 — lib/providers/dailymotion_provider.dart
-//               (Dailymotion REST API & OAuth 2.0 Feed/Search Provider)
-//               Reply "next" or "yes" when ready for me to display Step 8.
-// ============================================================================
-
 
