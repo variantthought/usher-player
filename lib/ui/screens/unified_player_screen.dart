@@ -8,11 +8,13 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:webview_flutter/webview_flutter.dart';
 import '../../core/models/video_item.dart';
 import '../../core/storage/local_library.dart';
 import '../../router/player_router.dart';
 import '../widgets/native_stream_player.dart';
 import '../widgets/playback_restriction_overlay.dart';
+import '../widgets/privacy_dm_player.dart';
 import '../widgets/privacy_yt_player.dart';
 
 class UnifiedPlayerScreen extends StatefulWidget {
@@ -45,6 +47,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
   late final TextEditingController _urlController;
   ParsedVideoRoute? _activeRoute;
   String? _resolvedStreamUrl;
+  String? _peerTubeEmbedUrl;
   String? _resolvedTitle;
   String? _resolvedChannelName;
   String? _resolvedChannelId;
@@ -886,6 +889,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     setState(() {
       _activeRoute = route;
       _resolvedStreamUrl = null;
+      _peerTubeEmbedUrl = null;
       _resolvedTitle = null;
       _resolvedChannelName = null;
       _resolvedChannelId = null;
@@ -893,12 +897,16 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       _resolvedInstanceHost = route.instanceHost;
       _restrictionMessage = null;
       _restrictionUrl = null;
-      _isResolving = route.platform == VideoPlatform.peertube ||
-          route.platform == VideoPlatform.dailymotion ||
-          isArchiveOrg;
+      _isResolving = route.platform == VideoPlatform.peertube || isArchiveOrg;
     });
 
     if (route.platform == VideoPlatform.youtube) {
+      await _recordHistory(route);
+      if (mounted && nonce == _loadNonce) setState(() {});
+      return;
+    }
+
+    if (route.platform == VideoPlatform.dailymotion) {
       await _recordHistory(route);
       if (mounted && nonce == _loadNonce) setState(() {});
       return;
@@ -912,12 +920,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     }
 
     if (route.platform == VideoPlatform.peertube) {
-      await _resolvePeerTube(route, nonce);
-      return;
-    }
-
-    if (route.platform == VideoPlatform.dailymotion) {
-      await _resolveDailymotion(route, nonce);
+      await _resolvePeerTubeStream(route, nonce);
       return;
     }
 
@@ -1017,15 +1020,33 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     }
   }
 
-  Future<void> _resolvePeerTube(ParsedVideoRoute route, int nonce) async {
-    try {
-      final uri = Uri.parse(route.originalUrl);
-      final videoId = route.videoId;
-      if (videoId.isEmpty) {
-        throw Exception('Missing PeerTube video ID');
-      }
+  Future<void> _resolvePeerTubeStream(ParsedVideoRoute route, int nonce) async {
+    final uri = Uri.tryParse(route.originalUrl);
+    final videoId = route.videoId.trim();
+    final instanceHost = (route.instanceHost ?? uri?.host ?? '').trim();
 
-      final apiUri = Uri.parse('https://${uri.host}/api/v1/videos/$videoId');
+    if (videoId.isEmpty || instanceHost.isEmpty) {
+      if (!mounted || nonce != _loadNonce) return;
+      setState(() {
+        _isResolving = false;
+        _restrictionUrl = route.originalUrl;
+        _restrictionMessage =
+            'Invalid PeerTube link format. Tap Open in Browser to view externally.';
+      });
+      return;
+    }
+
+    final fallbackEmbedUrl =
+        'https://$instanceHost/videos/embed/${Uri.encodeComponent(videoId)}?autoplay=1&warningTitle=0&peertubeLink=0';
+
+    String? title;
+    String? channelName;
+    String? channelId;
+    String? channelHost;
+    String? thumbUrl;
+
+    try {
+      final apiUri = Uri.https(instanceHost, '/api/v1/videos/$videoId');
       final res = await http.get(
         apiUri,
         headers: const {
@@ -1036,195 +1057,101 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
 
       if (!mounted || nonce != _loadNonce) return;
 
-      if (res.statusCode == 401 || res.statusCode == 403 || res.statusCode == 451) {
-        setState(() {
-          _isResolving = false;
-          _restrictionUrl = route.originalUrl;
-          _restrictionMessage =
-              'This PeerTube instance blocked third-party embed access (HTTP ${res.statusCode}).';
-        });
-        return;
-      }
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        title = data['name']?.toString().trim();
+        final channelMap = data['channel'] as Map<String, dynamic>?;
+        final accountMap = data['account'] as Map<String, dynamic>?;
+        channelName = (channelMap?['displayName'] ??
+                accountMap?['displayName'] ??
+                channelMap?['name'])
+            ?.toString()
+            .trim();
+        channelId =
+            (channelMap?['name'] ?? channelMap?['uuid'])?.toString().trim();
+        channelHost =
+            (channelMap?['host'] ?? accountMap?['host'] ?? instanceHost)
+                .toString()
+                .trim();
+        final rawThumb =
+            (data['thumbnailPath'] ?? data['previewPath'])?.toString().trim();
+        thumbUrl = (rawThumb != null && rawThumb.isNotEmpty)
+            ? (rawThumb.startsWith('http')
+                ? rawThumb
+                : 'https://$instanceHost$rawThumb')
+            : null;
 
-      if (res.statusCode != 200) {
-        throw Exception('PeerTube API returned HTTP ${res.statusCode}');
-      }
+        String? streamUrl;
 
-      final data = jsonDecode(res.body) as Map<String, dynamic>;
-      final title = data['name']?.toString().trim();
-      final channelMap = data['channel'] as Map<String, dynamic>?;
-      final accountMap = data['account'] as Map<String, dynamic>?;
-      final channelName = (channelMap?['displayName'] ??
-              accountMap?['displayName'] ??
-              channelMap?['name'])
-          ?.toString()
-          .trim();
-      final channelId =
-          (channelMap?['name'] ?? channelMap?['uuid'])?.toString().trim();
-      final channelHost =
-          (channelMap?['host'] ?? accountMap?['host'] ?? uri.host)
-              .toString()
-              .trim();
-      final rawThumb =
-          (data['thumbnailPath'] ?? data['previewPath'])?.toString().trim();
-      final thumbUrl = (rawThumb != null && rawThumb.isNotEmpty)
-          ? (rawThumb.startsWith('http')
-              ? rawThumb
-              : 'https://${uri.host}$rawThumb')
-          : null;
-      String? streamUrl;
-
-      final streamingPlaylists =
-          data['streamingPlaylists'] as List<dynamic>? ?? const [];
-      if (streamingPlaylists.isNotEmpty) {
-        final first = streamingPlaylists.first as Map<String, dynamic>;
-        streamUrl = first['playlistUrl']?.toString();
-      }
-
-      if (streamUrl == null || streamUrl.isEmpty) {
-        final files = data['files'] as List<dynamic>? ?? const [];
-        if (files.isNotEmpty) {
-          final firstFile = files.first as Map<String, dynamic>;
-          streamUrl = firstFile['fileUrl']?.toString();
-        }
-      }
-
-      if (streamUrl == null || streamUrl.isEmpty) {
-        setState(() {
-          _isResolving = false;
-          _restrictionUrl = route.originalUrl;
-          _restrictionMessage =
-              'No direct playable stream was exposed for this PeerTube video.';
-        });
-        return;
-      }
-
-      setState(() {
-        _isResolving = false;
-        _resolvedStreamUrl = streamUrl;
-      });
-      await _recordHistory(
-        route,
-        title: title,
-        channelName: channelName,
-        channelId: channelId,
-        thumbnailUrl: thumbUrl,
-        instanceHost: channelHost.isNotEmpty ? channelHost : uri.host,
-      );
-      if (mounted && nonce == _loadNonce) setState(() {});
-    } catch (_) {
-      if (!mounted || nonce != _loadNonce) return;
-      setState(() {
-        _isResolving = false;
-        _restrictionUrl = route.originalUrl;
-        _restrictionMessage =
-            'Could not load this PeerTube stream inside Usher. Tap Open in Browser to watch externally.';
-      });
-    }
-  }
-
-  Future<void> _resolveDailymotion(ParsedVideoRoute route, int nonce) async {
-    try {
-      final videoId = route.videoId;
-      if (videoId.isEmpty) {
-        throw Exception('Missing Dailymotion video ID');
-      }
-
-      final metaUri = Uri.parse(
-        'https://www.dailymotion.com/player/metadata/video/$videoId',
-      );
-      final res = await http.get(
-        metaUri,
-        headers: const {
-          'User-Agent': _browserUserAgent,
-          'Referer': 'https://www.dailymotion.com/',
-          'Accept': 'application/json',
-        },
-      ).timeout(const Duration(seconds: 10));
-
-      if (!mounted || nonce != _loadNonce) return;
-
-      if (res.statusCode != 200) {
-        setState(() {
-          _isResolving = false;
-          _restrictionUrl = route.originalUrl;
-          _restrictionMessage =
-              'Dailymotion blocked third-party metadata access (HTTP ${res.statusCode}).';
-        });
-        return;
-      }
-
-      final data = jsonDecode(res.body) as Map<String, dynamic>;
-      if (data['error'] != null) {
-        setState(() {
-          _isResolving = false;
-          _restrictionUrl = route.originalUrl;
-          _restrictionMessage =
-              'This Dailymotion video is geo-restricted or disabled for third-party playback.';
-        });
-        return;
-      }
-
-      final title = data['title']?.toString().trim();
-      final ownerMap = data['owner'] as Map<String, dynamic>?;
-      final channelName = (ownerMap?['screenname'] ?? ownerMap?['username'])
-          ?.toString()
-          .trim();
-      final channelId =
-          (ownerMap?['id'] ?? ownerMap?['username'])?.toString().trim();
-      final posters = data['posters'] as Map<String, dynamic>?;
-      final thumbUrl = (posters?['480'] ??
-              posters?['720'] ??
-              posters?['360'] ??
-              data['poster_url'])
-          ?.toString()
-          .trim();
-      final qualities = data['qualities'] as Map<String, dynamic>? ?? const {};
-      final autoList = qualities['auto'] as List<dynamic>? ?? const [];
-      String? hlsUrl;
-
-      for (final entry in autoList) {
-        if (entry is Map<String, dynamic>) {
-          final url = entry['url']?.toString() ?? '';
-          if (url.isNotEmpty) {
-            hlsUrl = url;
-            break;
+        final streamingPlaylists =
+            data['streamingPlaylists'] as List<dynamic>? ?? const [];
+        if (streamingPlaylists.isNotEmpty) {
+          final first = streamingPlaylists.first;
+          if (first is Map<String, dynamic>) {
+            streamUrl = first['playlistUrl']?.toString().trim();
+            if (streamUrl == null || streamUrl.isEmpty) {
+              final nestedFiles = first['files'] as List<dynamic>? ?? const [];
+              if (nestedFiles.isNotEmpty &&
+                  nestedFiles.first is Map<String, dynamic>) {
+                streamUrl =
+                    (nestedFiles.first as Map<String, dynamic>)['fileUrl']
+                        ?.toString()
+                        .trim();
+              }
+            }
           }
         }
-      }
 
-      if (hlsUrl == null || hlsUrl.isEmpty) {
-        setState(() {
-          _isResolving = false;
-          _restrictionUrl = route.originalUrl;
-          _restrictionMessage =
-              'No embeddable Dailymotion stream was returned for this video.';
-        });
-        return;
-      }
+        if (streamUrl == null || streamUrl.isEmpty) {
+          final files = data['files'] as List<dynamic>? ?? const [];
+          if (files.isNotEmpty && files.first is Map<String, dynamic>) {
+            streamUrl = (files.first as Map<String, dynamic>)['fileUrl']
+                ?.toString()
+                .trim();
+          }
+        }
 
-      setState(() {
-        _isResolving = false;
-        _resolvedStreamUrl = hlsUrl;
-      });
-      await _recordHistory(
-        route,
-        title: title,
-        channelName: channelName,
-        channelId: channelId,
-        thumbnailUrl: thumbUrl,
-        instanceHost: 'api.dailymotion.com',
-      );
-      if (mounted && nonce == _loadNonce) setState(() {});
-    } catch (_) {
-      if (!mounted || nonce != _loadNonce) return;
-      setState(() {
-        _isResolving = false;
-        _restrictionUrl = route.originalUrl;
-        _restrictionMessage =
-            'Could not load this Dailymotion video inside Usher. Tap Open in Browser to watch externally.';
-      });
-    }
+        if (streamUrl != null && streamUrl.isNotEmpty) {
+          setState(() {
+            _isResolving = false;
+            _resolvedStreamUrl = streamUrl;
+            _peerTubeEmbedUrl = null;
+          });
+          await _recordHistory(
+            route,
+            title: title,
+            channelName: channelName,
+            channelId: channelId,
+            thumbnailUrl: thumbUrl,
+            instanceHost:
+                channelHost.isNotEmpty ? channelHost : instanceHost,
+          );
+          if (mounted && nonce == _loadNonce) setState(() {});
+          return;
+        }
+      }
+    } catch (_) {}
+
+    if (!mounted || nonce != _loadNonce) return;
+
+    // Fallback: embed https://<instanceHost>/videos/embed/<videoId> in an
+    // isolated WebView before showing PlaybackRestrictionOverlay.
+    setState(() {
+      _isResolving = false;
+      _resolvedStreamUrl = null;
+      _peerTubeEmbedUrl = fallbackEmbedUrl;
+    });
+    await _recordHistory(
+      route,
+      title: title,
+      channelName: channelName,
+      channelId: channelId,
+      thumbnailUrl: thumbUrl,
+      instanceHost: (channelHost != null && channelHost.isNotEmpty)
+          ? channelHost
+          : instanceHost,
+    );
+    if (mounted && nonce == _loadNonce) setState(() {});
   }
 
   Future<void> _pasteFromClipboard() async {
@@ -1246,6 +1173,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
             _restrictionMessage = null;
             _activeRoute = null;
             _resolvedStreamUrl = null;
+            _peerTubeEmbedUrl = null;
           });
         },
       );
@@ -1284,11 +1212,31 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       );
     }
 
+    if (route.platform == VideoPlatform.dailymotion &&
+        route.videoId.isNotEmpty) {
+      return PrivacyDmPlayer(
+        key: ValueKey('dm_${route.videoId}_$_loadNonce'),
+        videoId: route.videoId,
+        originalUrl: route.originalUrl,
+      );
+    }
+
     if (_resolvedStreamUrl != null && _resolvedStreamUrl!.isNotEmpty) {
       return NativeStreamPlayer(
         key: ValueKey('native_${_resolvedStreamUrl}_$_loadNonce'),
         streamUrl: _resolvedStreamUrl!,
         originalUrl: route.originalUrl,
+      );
+    }
+
+    if (_peerTubeEmbedUrl != null && _peerTubeEmbedUrl!.isNotEmpty) {
+      final host =
+          route.instanceHost ?? Uri.tryParse(route.originalUrl)?.host ?? '';
+      return _IsolatedPeerTubeEmbedPlayer(
+        key: ValueKey('pt_embed_${_peerTubeEmbedUrl}_$_loadNonce'),
+        embedUrl: _peerTubeEmbedUrl!,
+        originalUrl: route.originalUrl,
+        instanceHost: host,
       );
     }
 
@@ -1555,6 +1503,152 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
             ],
           );
         },
+      ),
+    );
+  }
+}
+
+class _IsolatedPeerTubeEmbedPlayer extends StatefulWidget {
+  final String embedUrl;
+  final String originalUrl;
+  final String instanceHost;
+
+  const _IsolatedPeerTubeEmbedPlayer({
+    super.key,
+    required this.embedUrl,
+    required this.originalUrl,
+    required this.instanceHost,
+  });
+
+  @override
+  State<_IsolatedPeerTubeEmbedPlayer> createState() =>
+      _IsolatedPeerTubeEmbedPlayerState();
+}
+
+class _IsolatedPeerTubeEmbedPlayerState
+    extends State<_IsolatedPeerTubeEmbedPlayer> {
+  static const String _chromeMobileUserAgent =
+      'Mozilla/5.0 (Linux; Android 13; SM-N986B) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+
+  late final WebViewController _controller;
+  final WebViewCookieManager _cookieManager = WebViewCookieManager();
+
+  bool _isLoading = true;
+  bool _isRestricted = false;
+  String _restrictionMessage =
+      'This PeerTube instance restricted embedded playback. Tap Open in Browser to watch externally.';
+
+  @override
+  void initState() {
+    super.initState();
+    final allowedHost = widget.instanceHost.trim().toLowerCase();
+
+    _controller = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setBackgroundColor(Colors.black)
+      ..setUserAgent(_chromeMobileUserAgent)
+      ..setNavigationDelegate(
+        NavigationDelegate(
+          onPageFinished: (_) {
+            if (mounted) setState(() => _isLoading = false);
+          },
+          onWebResourceError: (WebResourceError error) {
+            if (error.isForMainFrame == true && mounted && !_isRestricted) {
+              setState(() {
+                _isLoading = false;
+                _isRestricted = true;
+                _restrictionMessage =
+                    'Could not load this PeerTube embed inside Usher. Tap Open in Browser to watch externally.';
+              });
+            }
+          },
+          onNavigationRequest: (NavigationRequest request) {
+            final uri = Uri.tryParse(request.url);
+            if (uri == null) return NavigationDecision.prevent;
+            final host = uri.host.toLowerCase();
+            if (request.url == 'about:blank' ||
+                (allowedHost.isNotEmpty &&
+                    (host == allowedHost || host.endsWith('.$allowedHost')))) {
+              return NavigationDecision.navigate;
+            }
+            return NavigationDecision.prevent;
+          },
+        ),
+      );
+
+    _loadEmbed();
+  }
+
+  @override
+  void didUpdateWidget(covariant _IsolatedPeerTubeEmbedPlayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.embedUrl != widget.embedUrl) {
+      _loadEmbed();
+    }
+  }
+
+  Future<void> _clearSession() async {
+    try {
+      await _cookieManager.clearCookies();
+      await _controller.clearCache();
+      await _controller.clearLocalStorage();
+    } catch (_) {}
+  }
+
+  Future<void> _loadEmbed() async {
+    if (mounted) {
+      setState(() {
+        _isLoading = true;
+        _isRestricted = false;
+      });
+    }
+    await _clearSession();
+    final uri = Uri.tryParse(widget.embedUrl);
+    if (uri == null || !uri.hasScheme) {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _isRestricted = true;
+        });
+      }
+      return;
+    }
+    await _controller.loadRequest(uri);
+  }
+
+  @override
+  void dispose() {
+    _clearSession();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      height: double.infinity,
+      color: Colors.black,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          WebViewWidget(controller: _controller),
+          if (_isLoading && !_isRestricted)
+            Container(
+              color: Colors.black,
+              alignment: Alignment.center,
+              child: const CircularProgressIndicator(color: Colors.amber),
+            ),
+          if (_isRestricted)
+            PlaybackRestrictionOverlay(
+              externalUrl: widget.originalUrl,
+              title: 'Playback Restricted by Source',
+              message: _restrictionMessage,
+              onDismiss: () {
+                if (mounted) setState(() => _isRestricted = false);
+              },
+            ),
+        ],
       ),
     );
   }
