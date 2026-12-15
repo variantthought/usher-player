@@ -1,17 +1,15 @@
 // ============================================================================
-// TITLE: Usher Phase 3 Step 11 — Unified Bottom Navigation & Home Shell
+// TITLE: Usher Phase 4 + Phase 6 — Step 3B of 3 (FINAL — Home Shell)
 // FILE: lib/ui/screens/usher_home_shell.dart
-// NOTE: Save this note in NotebookLM as: lib/ui/screens/usher_home_shell.dart
-//       Imports:
-//         - lib/core/models/video_item.dart (Step 4B)
-//         - lib/core/storage/secure_vault.dart (Step 5A)
-//         - lib/core/storage/local_library.dart (Step 5B)
-//         - lib/providers/peertube_provider.dart (Step 6)
-//         - lib/providers/dailymotion_provider.dart (Step 8)
-//         - lib/ui/screens/unified_player_screen.dart (Phase 1 File 6)
-//         - lib/ui/screens/subscriptions_feed_screen.dart (Step 10)
-//         - lib/ui/screens/library_screen.dart (Step 9)
-//         - lib/ui/screens/server_login_screen.dart (Step 7)
+// SAVE AT: C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\screens\usher_home_shell.dart
+//
+// WHAT THIS FILE DOES:
+// - Connects LocalLibrary into UnifiedPlayerScreen so the Player screen's
+//   Bookmark button and automatic watch-history recording persist locally,
+//   appear immediately in the Library tab, and power Phase 4 recommendations.
+// - Connects SubscriptionsFeedScreen's onPlayUrl callback directly to
+//   UnifiedPlayerScreen's URL bar and switches to the Player tab when you
+//   tap any recommended or searched thumbnail.
 // ============================================================================
 import 'package:flutter/material.dart';
 import '../../core/models/video_item.dart';
@@ -53,7 +51,9 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
     _peerTubeProvider = PeerTubeProvider(vault: _vault);
     _dailymotionProvider = DailymotionProvider(vault: _vault);
     _activePlayerUrl = widget.initialSharedUrl;
-    _library.init();
+    _library.init().then((_) {
+      if (mounted) setState(() {});
+    });
   }
 
   @override
@@ -67,6 +67,15 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
         _currentIndex = 0;
       });
     }
+  }
+
+  void _handlePlayUrl(String url) {
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) return;
+    setState(() {
+      _activePlayerUrl = trimmed;
+      _currentIndex = 0;
+    });
   }
 
   Future<void> _handlePlayVideo(VideoItem item) async {
@@ -85,12 +94,14 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
   @override
   Widget build(BuildContext context) {
     final pages = <Widget>[
-      UnifiedPlayerScreen(initialUrl: _activePlayerUrl),
-      SubscriptionsFeedScreen(
-        peerTubeProvider: _peerTubeProvider,
-        dailymotionProvider: _dailymotionProvider,
+      UnifiedPlayerScreen(
+        initialUrl: _activePlayerUrl,
         library: _library,
-        onPlayVideo: _handlePlayVideo,
+      ),
+      SubscriptionsFeedScreen(
+        library: _library,
+        vault: _vault,
+        onPlayUrl: _handlePlayUrl,
       ),
       LibraryScreen(
         library: _library,
@@ -109,7 +120,7 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
       bottomNavigationBar: NavigationBar(
         selectedIndex: _currentIndex,
         backgroundColor: Colors.black,
-        indicatorColor: Colors.amber.withOpacity(0.22),
+        indicatorColor: Colors.amber.withValues(alpha: 0.22),
         onDestinationSelected: (index) {
           setState(() => _currentIndex = index);
         },
@@ -141,16 +152,10 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
 }
 
 // ============================================================================
-// ENDING COMMENT — SAVE INSTRUCTIONS & NEXT STEP
-// SAVE NOTE AS: lib/ui/screens/usher_home_shell.dart
-// DEPENDENCIES: Imports VideoItem, SecureVault, LocalLibrary, PeerTubeProvider,
-//               DailymotionProvider, UnifiedPlayerScreen,
-//               SubscriptionsFeedScreen, LibraryScreen, ServerLoginScreen.
-// VERIFY:       flutter analyze lib/ui/screens/usher_home_shell.dart
-// NEXT FILE:    Phase 3 Step 12 — lib/main.dart (Updated Entrypoint)
-//               (Wires OS Share Intent directly into UsherHomeShell instead of
-//                standalone UnifiedPlayerScreen, completing the full app shell)
-//               Reply "next" or "yes" when ready for me to display Step 12.
+// FINAL STEP — SAVE & PUSH PHASE 4 + PHASE 6 TO GITHUB:
+// 1. Replace and save this file at:
+//    C:\Users\SDH-ATX\Desktop\usher-player\lib\ui\screens\usher_home_shell.dart
+// 2. Run this single command in your Git Bash (UCRT64) terminal at
+//    ~/Desktop/usher-player to push all 4 Phase 4 + Phase 6 files:
+//    git add lib/core/services/local_recommendation_service.dart lib/ui/screens/subscriptions_feed_screen.dart lib/ui/screens/unified_player_screen.dart lib/ui/screens/usher_home_shell.dart && git commit -m "Phase 4 & 6: Local recommendations, search feed, player bookmarks & watch history" && git push
 // ============================================================================
-
-
