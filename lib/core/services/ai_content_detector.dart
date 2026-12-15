@@ -53,6 +53,7 @@ class AiContentDetector {
     'ai slop',
     'generative ai',
     'generative-ai',
+    'synthetic',
     'synthetic media',
     'deepfake',
     'deep fake',
@@ -71,8 +72,12 @@ class AiContentDetector {
     'klingai',
     'elevenlabs',
     'eleven labs',
+    'pika',
     'pika labs',
+    'luma',
     'luma dream machine',
+    'hailuo',
+    'haiper',
     'stable video',
     'stable diffusion',
     'dall-e',
@@ -93,7 +98,7 @@ class AiContentDetector {
       caseSensitive: false,
     ),
     RegExp(
-      r'\b(?:text[\s\-]+to[\s\-]+video|image[\s\-]+to[\s\-]+video|generative[\s\-]+ai|synthetic[\s\-]+media|deep[\s\-]?fake)\b',
+      r'\b(?:text[\s\-]+to[\s\-]+video|image[\s\-]+to[\s\-]+video|generative[\s\-]+ai|synthetic|deep[\s\-]?fake)\b',
       caseSensitive: false,
     ),
     RegExp(r'\bsora\b', caseSensitive: false),
@@ -103,11 +108,11 @@ class AiContentDetector {
     RegExp(r'\bkling(?:\s*ai)?\b', caseSensitive: false),
     RegExp(r'\beleven\s*labs\b', caseSensitive: false),
     RegExp(
-      r'\b(?:pika\s*labs|luma\s*dream\s*machine|haiper|hailuo|stable\s*video|stable\s*diffusion|dall[\-\s]?e|heygen|synthesia|suno\s*ai|udio)\b',
+      r'\b(?:pika(?:\s*labs)?|luma(?:\s*dream\s*machine)?|haiper|hailuo|stable\s*video|stable\s*diffusion|dall[\-\s]?e|heygen|synthesia|suno\s*ai|udio)\b',
       caseSensitive: false,
     ),
     RegExp(
-      r'(?:^|[\s,])#(aigenerated|aivideo|aifilm|aiart|sora|veo|veo2|veo3|midjourney|runway|runwayml|kling|klingai|elevenlabs)\b',
+      r'(?:^|[\s,])#(ai|aigenerated|aivideo|aifilm|aiart|sora|veo|veo2|veo3|midjourney|runway|runwayml|kling|klingai|pika|hailuo|luma|elevenlabs)\b',
       caseSensitive: false,
     ),
   ];
@@ -176,7 +181,7 @@ class AiContentDetector {
     return false;
   }
 
-  /// Checks title, description, tags, and channel name for explicit AI keywords.
+  /// Checks title, description, and tags for explicit AI disclosure keywords.
   static bool hasExplicitAiKeywords({
     String? title,
     String? description,
@@ -198,7 +203,6 @@ class AiContentDetector {
       title ?? '',
       description ?? '',
       tags.join(' '),
-      channelName ?? '',
     ].where((part) => part.trim().isNotEmpty).join('\n');
 
     if (combined.isEmpty) return false;

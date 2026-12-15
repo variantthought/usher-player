@@ -56,6 +56,12 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     'https://invidious.nerdvpn.de',
   ];
 
+  static const List<String> _pipedMetaMirrors = [
+    'https://pipedapi.kavin.rocks',
+    'https://api.piped.private.coffee',
+    'https://pipedapi.adminforge.de',
+  ];
+
   late final TextEditingController _urlController;
   late final AnimationController _aiPulseController;
   late final Animation<double> _aiPulseAnimation;
@@ -394,136 +400,276 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     if (videoId.isEmpty) return _emptyMetadata;
 
     final watchUrl = 'https://www.youtube.com/watch?v=$videoId';
-    String? title;
-    String? channelName;
-    String? channelId;
-    String? thumbnailUrl;
-    String? description;
-    List<String> tags = const [];
 
-    // 1. Public oEmbed (YouTube + noembed fallback)
-    final endpoints = <Uri>[
-      Uri.https(
-        'www.youtube.com',
-        '/oembed',
-        {'url': watchUrl, 'format': 'json'},
-      ),
-      Uri.https(
-        'noembed.com',
-        '/embed',
-        {'url': watchUrl},
-      ),
-    ];
-
-    for (final uri in endpoints) {
-      try {
-        final res = await http.get(
-          uri,
-          headers: const {
-            'User-Agent': _browserUserAgent,
-            'Accept': 'application/json',
-          },
-        ).timeout(const Duration(seconds: 6));
-
-        if (res.statusCode != 200) continue;
-        final decoded = jsonDecode(res.body);
-        if (decoded is! Map<String, dynamic>) continue;
-
-        final rawTitle = decoded['title']?.toString().trim();
-        final rawAuthor = decoded['author_name']?.toString().trim();
-        final rawAuthorUrl = decoded['author_url']?.toString().trim() ?? '';
-        final rawThumb = decoded['thumbnail_url']?.toString().trim();
-
-        if (rawTitle != null && rawTitle.isNotEmpty) title ??= rawTitle;
-        if (rawAuthor != null && rawAuthor.isNotEmpty) {
-          channelName ??= rawAuthor;
-        }
-        if (rawThumb != null && rawThumb.isNotEmpty) thumbnailUrl ??= rawThumb;
-        if (rawAuthorUrl.isNotEmpty) {
-          channelId ??= _extractYouTubeChannelIdFromText(rawAuthorUrl);
-        }
-        if (title != null && title.isNotEmpty) break;
-      } catch (_) {}
-    }
-
-    // 2. Fetch YouTube watch page for UC... channelId + full description & keywords
-    try {
-      final res = await http.get(
-        Uri.parse(watchUrl),
-        headers: const {
-          'User-Agent': _browserUserAgent,
-          'Accept': 'text/html',
-        },
-      ).timeout(const Duration(seconds: 6));
-      if (res.statusCode == 200) {
-        channelId ??= _extractYouTubeChannelIdFromText(res.body);
-        final watchMeta = _extractYouTubeWatchTextMeta(res.body);
-        if (watchMeta.description != null &&
-            watchMeta.description!.isNotEmpty) {
-          description ??= watchMeta.description;
-        }
-        if (watchMeta.tags.isNotEmpty) {
-          tags = watchMeta.tags;
-        }
-      }
-    } catch (_) {}
-
-    // 3. Invidious mirror fallback for channelId/title/author/description/keywords
-    if (channelId == null ||
-        channelId.isEmpty ||
-        title == null ||
-        title.isEmpty ||
-        (description == null && tags.isEmpty)) {
-      for (final base in _invidiousMetaMirrors) {
+    Future<
+        ({
+          String? title,
+          String? channelName,
+          String? channelId,
+          String? thumbnailUrl,
+        })> fetchOembed() async {
+      final endpoints = <Uri>[
+        Uri.https(
+          'www.youtube.com',
+          '/oembed',
+          {'url': watchUrl, 'format': 'json'},
+        ),
+        Uri.https(
+          'noembed.com',
+          '/embed',
+          {'url': watchUrl},
+        ),
+      ];
+      for (final uri in endpoints) {
         try {
-          final uri = Uri.parse('$base/api/v1/videos/$videoId');
           final res = await http.get(
             uri,
             headers: const {
               'User-Agent': _browserUserAgent,
               'Accept': 'application/json',
             },
-          ).timeout(const Duration(seconds: 5));
+          ).timeout(const Duration(seconds: 6));
           if (res.statusCode != 200) continue;
-
           final decoded = jsonDecode(res.body);
           if (decoded is! Map<String, dynamic>) continue;
 
-          final invTitle = decoded['title']?.toString().trim();
-          final invAuthor = decoded['author']?.toString().trim();
-          final invAuthorId = decoded['authorId']?.toString().trim();
-          final invDesc = decoded['description']?.toString().trim();
-          final invKeywords = _parseMetadataStringList(decoded['keywords']);
-          if (invTitle != null && invTitle.isNotEmpty) title ??= invTitle;
-          if (invAuthor != null && invAuthor.isNotEmpty) {
-            channelName ??= invAuthor;
-          }
-          if (invAuthorId != null && invAuthorId.isNotEmpty) {
-            channelId ??= invAuthorId;
-          }
-          if (invDesc != null && invDesc.isNotEmpty) {
-            description ??= invDesc;
-          }
-          if (tags.isEmpty && invKeywords.isNotEmpty) {
-            tags = invKeywords;
-          }
-          if (channelId != null &&
-              channelId.isNotEmpty &&
-              (description != null || tags.isNotEmpty)) {
-            break;
+          final rawTitle = decoded['title']?.toString().trim();
+          final rawAuthor = decoded['author_name']?.toString().trim();
+          final rawAuthorUrl = decoded['author_url']?.toString().trim() ?? '';
+          final rawThumb = decoded['thumbnail_url']?.toString().trim();
+          final chId = rawAuthorUrl.isNotEmpty
+              ? _extractYouTubeChannelIdFromText(rawAuthorUrl)
+              : null;
+
+          if ((rawTitle != null && rawTitle.isNotEmpty) ||
+              (rawAuthor != null && rawAuthor.isNotEmpty)) {
+            return (
+              title: (rawTitle != null && rawTitle.isNotEmpty) ? rawTitle : null,
+              channelName:
+                  (rawAuthor != null && rawAuthor.isNotEmpty) ? rawAuthor : null,
+              channelId: chId,
+              thumbnailUrl:
+                  (rawThumb != null && rawThumb.isNotEmpty) ? rawThumb : null,
+            );
           }
         } catch (_) {}
       }
+      return (
+        title: null,
+        channelName: null,
+        channelId: null,
+        thumbnailUrl: null,
+      );
     }
 
+    Future<
+        ({
+          String? title,
+          String? channelName,
+          String? channelId,
+          String? thumbnailUrl,
+          String? description,
+          List<String> tags,
+        })> fetchInvidiousOrPiped() async {
+      final completer = Completer<
+          ({
+            String? title,
+            String? channelName,
+            String? channelId,
+            String? thumbnailUrl,
+            String? description,
+            List<String> tags,
+          })>();
+
+      final mirrorFutures = <Future<
+          ({
+            String? title,
+            String? channelName,
+            String? channelId,
+            String? thumbnailUrl,
+            String? description,
+            List<String> tags,
+          })?>>[
+        ..._invidiousMetaMirrors.map((base) async {
+          try {
+            final uri = Uri.parse('$base/api/v1/videos/$videoId');
+            final res = await http.get(
+              uri,
+              headers: const {
+                'User-Agent': _browserUserAgent,
+                'Accept': 'application/json',
+              },
+            ).timeout(const Duration(seconds: 5));
+            if (res.statusCode != 200) return null;
+            final decoded = jsonDecode(res.body);
+            if (decoded is! Map<String, dynamic>) return null;
+            return (
+              title: decoded['title']?.toString().trim(),
+              channelName: decoded['author']?.toString().trim(),
+              channelId: decoded['authorId']?.toString().trim(),
+              thumbnailUrl: null,
+              description: decoded['description']?.toString().trim(),
+              tags: _parseMetadataStringList(decoded['keywords']),
+            );
+          } catch (_) {
+            return null;
+          }
+        }),
+        ..._pipedMetaMirrors.map((base) async {
+          try {
+            final uri = Uri.parse('$base/streams/$videoId');
+            final res = await http.get(
+              uri,
+              headers: const {
+                'User-Agent': _browserUserAgent,
+                'Accept': 'application/json',
+              },
+            ).timeout(const Duration(seconds: 5));
+            if (res.statusCode != 200) return null;
+            final decoded = jsonDecode(res.body);
+            if (decoded is! Map<String, dynamic>) return null;
+            final uploaderUrl = decoded['uploaderUrl']?.toString().trim() ?? '';
+            final chId = uploaderUrl.isNotEmpty
+                ? _extractYouTubeChannelIdFromText(uploaderUrl)
+                : null;
+            return (
+              title: decoded['title']?.toString().trim(),
+              channelName: decoded['uploader']?.toString().trim(),
+              channelId: chId,
+              thumbnailUrl: decoded['thumbnailUrl']?.toString().trim(),
+              description: decoded['description']?.toString().trim(),
+              tags: _parseMetadataStringList(decoded['tags']),
+            );
+          } catch (_) {
+            return null;
+          }
+        }),
+      ];
+
+      var remaining = mirrorFutures.length;
+      for (final f in mirrorFutures) {
+        f.then((result) {
+          final hasUseful = result != null &&
+              ((result.title?.isNotEmpty ?? false) ||
+                  (result.description?.isNotEmpty ?? false) ||
+                  result.tags.isNotEmpty);
+          if (hasUseful && !completer.isCompleted) {
+            completer.complete(result);
+          } else {
+            remaining--;
+            if (remaining == 0 && !completer.isCompleted) {
+              completer.complete((
+                title: null,
+                channelName: null,
+                channelId: null,
+                thumbnailUrl: null,
+                description: null,
+                tags: const <String>[],
+              ));
+            }
+          }
+        }).catchError((_) {
+          remaining--;
+          if (remaining == 0 && !completer.isCompleted) {
+            completer.complete((
+              title: null,
+              channelName: null,
+              channelId: null,
+              thumbnailUrl: null,
+              description: null,
+              tags: const <String>[],
+            ));
+          }
+        });
+      }
+
+      return completer.future.timeout(
+        const Duration(seconds: 6),
+        onTimeout: () => (
+          title: null,
+          channelName: null,
+          channelId: null,
+          thumbnailUrl: null,
+          description: null,
+          tags: const <String>[],
+        ),
+      );
+    }
+
+    Future<({String? channelId, String? description, List<String> tags})>
+        fetchWatchPageHtml() async {
+      try {
+        final res = await http.get(
+          Uri.parse(watchUrl),
+          headers: const {
+            'User-Agent': _browserUserAgent,
+            'Accept': 'text/html',
+          },
+        ).timeout(const Duration(seconds: 6));
+        if (res.statusCode == 200) {
+          final watchMeta = _extractYouTubeWatchTextMeta(res.body);
+          return (
+            channelId: _extractYouTubeChannelIdFromText(res.body),
+            description: watchMeta.description,
+            tags: watchMeta.tags,
+          );
+        }
+      } catch (_) {}
+      return (channelId: null, description: null, tags: const <String>[]);
+    }
+
+    // Query YouTube oEmbed in parallel with Invidious/Piped and watch HTML
+    // so title, description, and tags are checked reliably and rapidly.
+    final parallel = await Future.wait<dynamic>([
+      fetchOembed(),
+      fetchInvidiousOrPiped(),
+      fetchWatchPageHtml(),
+    ]);
+
+    final oembed = parallel[0] as ({
+      String? title,
+      String? channelName,
+      String? channelId,
+      String? thumbnailUrl,
+    });
+    final mirror = parallel[1] as ({
+      String? title,
+      String? channelName,
+      String? channelId,
+      String? thumbnailUrl,
+      String? description,
+      List<String> tags,
+    });
+    final watchHtml = parallel[2] as ({
+      String? channelId,
+      String? description,
+      List<String> tags,
+    });
+
+    String? pickNonEmpty(List<String?> candidates) {
+      for (final c in candidates) {
+        if (c != null && c.trim().isNotEmpty) return c.trim();
+      }
+      return null;
+    }
+
+    final mergedTags = <String>{
+      ...mirror.tags,
+      ...watchHtml.tags,
+    }.toList();
+
     return (
-      title: title,
-      channelName: channelName,
-      channelId: channelId,
-      thumbnailUrl: thumbnailUrl,
+      title: pickNonEmpty([oembed.title, mirror.title]),
+      channelName: pickNonEmpty([oembed.channelName, mirror.channelName]),
+      channelId: pickNonEmpty([
+        oembed.channelId,
+        mirror.channelId,
+        watchHtml.channelId,
+      ]),
+      thumbnailUrl: pickNonEmpty([oembed.thumbnailUrl, mirror.thumbnailUrl]),
       instanceHost: null,
-      description: description,
-      tags: tags,
+      description: pickNonEmpty([mirror.description, watchHtml.description]),
+      tags: mergedTags,
       isPeerTubeAiFlagged: false,
     );
   }
@@ -1159,17 +1305,20 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         });
         return;
       }
-      await _hydrateWatchMetadataAndRecordHistory(
-        route,
-        nonce: nonce,
-        title: _resolvedTitle,
-        channelName: _resolvedChannelName,
-        channelId: _resolvedChannelId,
-        thumbnailUrl: _resolvedThumbnailUrl,
-        description: _resolvedDescription,
-        tags: _resolvedTags,
+      unawaited(
+        _hydrateWatchMetadataAndRecordHistory(
+          route,
+          nonce: nonce,
+          title: _resolvedTitle,
+          channelName: _resolvedChannelName,
+          channelId: _resolvedChannelId,
+          thumbnailUrl: _resolvedThumbnailUrl,
+          description: _resolvedDescription,
+          tags: _resolvedTags,
+        ).then((_) {
+          if (mounted && nonce == _loadNonce) setState(() {});
+        }).catchError((_) {}),
       );
-      if (mounted && nonce == _loadNonce) setState(() {});
       return;
     }
 

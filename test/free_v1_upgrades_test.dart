@@ -2,12 +2,75 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:usher_player/core/models/video_item.dart';
 import 'package:usher_player/core/services/ai_content_detector.dart';
 import 'package:usher_player/core/services/local_recommendation_service.dart';
+import 'package:usher_player/core/storage/local_library.dart';
 import 'package:usher_player/router/player_router.dart';
 
 void main() {
   group('Feed freshness & quoted search', () {
     test('favoriteChannelUploadLimit is capped at 2', () {
       expect(LocalRecommendationService.favoriteChannelUploadLimit, 2);
+    });
+
+    test('capFavoriteChannelItems prevents any favorite channel from exceeding 2 items total',
+        () {
+      final favorites = [
+        FavoriteChannel(
+          id: FavoriteChannel.buildId(
+            platform: VideoPlatform.youtube,
+            channelId: 'UC_JAKE_BROE',
+          ),
+          name: 'Jake Broe',
+          channelId: 'UC_JAKE_BROE',
+          platform: VideoPlatform.youtube,
+        ),
+      ];
+
+      final feed = [
+        const VideoItem(
+          id: '1',
+          title: 'RSS Upload 1',
+          channelName: 'Jake Broe',
+          channelId: 'UC_JAKE_BROE',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=1',
+        ),
+        const VideoItem(
+          id: '2',
+          title: 'RSS Upload 2',
+          channelName: 'Jake Broe',
+          channelId: 'UC_JAKE_BROE',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=2',
+        ),
+        const VideoItem(
+          id: '3',
+          title: 'Search Flood 3 (matched by name)',
+          channelName: 'Jake Broe',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=3',
+        ),
+        const VideoItem(
+          id: '4',
+          title: 'Search Flood 4 (matched by channelId)',
+          channelName: 'Jake Broe',
+          channelId: 'UC_JAKE_BROE',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=4',
+        ),
+        const VideoItem(
+          id: '5',
+          title: 'Other Channel Video',
+          channelName: 'Other Creator',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=5',
+        ),
+      ];
+
+      final capped = LocalRecommendationService.capFavoriteChannelItems(
+        feed,
+        favorites,
+      );
+      expect(capped.map((e) => e.id).toList(), ['1', '2', '5']);
     });
 
     test('sortNewestFirst orders publishedAt descending with nulls last', () {
@@ -103,12 +166,20 @@ void main() {
     test('detects explicit AI keywords without substring false positives', () {
       for (final kw in const [
         'AI generated short film',
+        'AI-generated documentary',
+        'Made with AI tools',
+        'Synthetic actor test',
         'Made with Sora 2',
         'Veo 3 cinematic demo',
         'Midjourney concept trailer',
         'Runway Gen-3 test',
         'Kling animation test',
+        'Pika short clip',
+        'Hailuo video demo',
+        'Luma animation clip',
         'Voiced by ElevenLabs',
+        'Cool video #ai',
+        'Demo clip #aivideo',
       ]) {
         expect(
           AiContentDetector.hasExplicitAiKeywords(title: kw),

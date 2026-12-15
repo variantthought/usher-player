@@ -32,7 +32,10 @@ class _PrivacyDmPlayerState extends State<PrivacyDmPlayer> {
   bool _isLoading = true;
   bool _isRestricted = false;
   bool _hasStartedPlaying = false;
-  String _restrictionTitle = PlaybackRestrictionOverlay.defaultTitle;
+  static const String _restrictionOverlayTitle =
+      'Playback Restricted by Source';
+
+  String _restrictionTitle = _restrictionOverlayTitle;
   String _restrictionMessage =
       'This Dailymotion video could not play inside Usher (geo-restricted, embed disabled, or timed out). Tap Open in Browser to watch externally.';
 
@@ -110,7 +113,7 @@ class _PrivacyDmPlayerState extends State<PrivacyDmPlayer> {
     setState(() {
       _isLoading = false;
       _isRestricted = true;
-      _restrictionTitle = PlaybackRestrictionOverlay.defaultTitle;
+      _restrictionTitle = _restrictionOverlayTitle;
       _restrictionMessage = message;
     });
   }

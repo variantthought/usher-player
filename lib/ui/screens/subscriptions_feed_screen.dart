@@ -110,12 +110,19 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         }
       }
 
-      // Enforce newest-first (publishedAt descending) across all merged sources.
+      // Enforce newest-first (publishedAt descending) and strict 2-video cap
+      // per starred ★ Favorite channel across all merged Feed sources.
       LocalRecommendationService.sortNewestFirst(combined);
+      final cappedCombined = LocalRecommendationService.capFavoriteChannelItems(
+        combined,
+        widget.library.favoriteChannels,
+        maxPerFavoriteChannel:
+            LocalRecommendationService.favoriteChannelUploadLimit,
+      );
 
       if (!mounted) return;
       setState(() {
-        _items = combined;
+        _items = cappedCombined;
         _activeTopicLabel = topic;
         _isLoading = false;
       });

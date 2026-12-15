@@ -186,6 +186,67 @@ class LocalRecommendationService {
     });
   }
 
+  static FavoriteChannel? _findMatchingFavoriteChannel(
+    VideoItem item,
+    List<FavoriteChannel> favorites,
+  ) {
+    final itemHost = item.instanceHost?.trim().toLowerCase() ?? '';
+    final itemChannelId = item.channelId?.trim().toLowerCase() ?? '';
+    final itemChannelName = item.channelName.trim().toLowerCase();
+
+    for (final fav in favorites) {
+      if (fav.platform != item.source) continue;
+
+      final favHost = fav.instanceHost?.trim().toLowerCase() ?? '';
+      if (item.source == VideoPlatform.peertube &&
+          itemHost.isNotEmpty &&
+          favHost.isNotEmpty &&
+          itemHost != favHost) {
+        continue;
+      }
+
+      if (itemChannelId.isNotEmpty &&
+          fav.channelId.trim().toLowerCase() == itemChannelId) {
+        return fav;
+      }
+      if (itemChannelName.isNotEmpty &&
+          fav.name.trim().toLowerCase() == itemChannelName) {
+        return fav;
+      }
+    }
+    return null;
+  }
+
+  /// Caps the total number of videos from any starred ★ Favorite channel across
+  /// the entire merged Feed (both favorite RSS/channel uploads and general
+  /// keyword search results) so no favorite channel ever floods the Feed.
+  static List<VideoItem> capFavoriteChannelItems(
+    List<VideoItem> items,
+    List<FavoriteChannel> favorites, {
+    int maxPerFavoriteChannel = favoriteChannelUploadLimit,
+  }) {
+    if (favorites.isEmpty || items.isEmpty) return items;
+
+    final favoriteCounts = <String, int>{};
+    final capped = <VideoItem>[];
+
+    for (final item in items) {
+      final matchedFavorite = _findMatchingFavoriteChannel(item, favorites);
+      if (matchedFavorite == null) {
+        capped.add(item);
+        continue;
+      }
+      final currentCount = favoriteCounts[matchedFavorite.id] ?? 0;
+      if (currentCount >= maxPerFavoriteChannel) {
+        continue;
+      }
+      favoriteCounts[matchedFavorite.id] = currentCount + 1;
+      capped.add(item);
+    }
+
+    return capped;
+  }
+
   /// Extracts pure subject/topic keywords from watched and bookmarked video
   /// titles while stripping channel names, raw IDs, brackets, and filler words.
   String deriveQueryFromHistory({String? explicitQuery}) {
@@ -472,7 +533,11 @@ class LocalRecommendationService {
         : merged;
 
     sortNewestFirst(filtered);
-    return filtered;
+    return capFavoriteChannelItems(
+      filtered,
+      library.favoriteChannels,
+      maxPerFavoriteChannel: favoriteChannelUploadLimit,
+    );
   }
 
   bool _channelMatchesFilter(
@@ -1104,6 +1169,36 @@ class LocalRecommendationService {
           return null;
         }
       }),
+      (() async {
+        try {
+          final uri = Uri.https(
+            'www.youtube.com',
+            '/watch',
+            {'v': videoId},
+          );
+          final res = await http
+              .get(
+                uri,
+                headers: const {
+                  'User-Agent': _browserUserAgent,
+                  'Accept': 'text/html',
+                },
+              )
+              .timeout(const Duration(seconds: 4));
+          if (res.statusCode != 200) return null;
+          final match = RegExp(r'"lengthSeconds"\s*:\s*"(\d+)"')
+              .firstMatch(res.body);
+          final dur = _parseFlexibleDuration(match?.group(1));
+          if (dur == null || dur.inSeconds <= 0) return null;
+          return (
+            duration: dur,
+            description: null,
+            tags: const <String>[],
+          );
+        } catch (_) {
+          return null;
+        }
+      })(),
     ];
 
     var remaining = futures.length;
