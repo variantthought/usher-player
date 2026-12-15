@@ -37,6 +37,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
   late final TextEditingController _urlController;
   ParsedVideoRoute? _activeRoute;
   String? _resolvedStreamUrl;
+  String? _resolvedTitle;
+  String? _resolvedChannelName;
+  String? _resolvedThumbnailUrl;
   bool _isResolving = false;
   String? _restrictionMessage;
   String? _restrictionUrl;
@@ -76,35 +79,357 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     }
   }
 
-  VideoItem _buildCurrentVideoItem(ParsedVideoRoute route, {String? title}) {
+  VideoItem _buildCurrentVideoItem(
+    ParsedVideoRoute route, {
+    String? title,
+    String? channelName,
+    String? thumbnailUrl,
+  }) {
     final label = _platformLabel(route.platform);
-    final cleanTitle = (title != null && title.trim().isNotEmpty)
-        ? title.trim()
+    final resolvedTitle = title?.trim();
+    final cleanTitle = (resolvedTitle != null && resolvedTitle.isNotEmpty)
+        ? resolvedTitle
         : (route.videoId.isNotEmpty
             ? '$label • ${route.videoId}'
             : route.originalUrl);
 
-    final thumbUrl = route.platform == VideoPlatform.youtube &&
-            route.videoId.isNotEmpty
-        ? 'https://i.ytimg.com/vi/${route.videoId}/hqdefault.jpg'
-        : '';
+    final resolvedChannel = channelName?.trim();
+    final cleanChannel = (resolvedChannel != null && resolvedChannel.isNotEmpty)
+        ? resolvedChannel
+        : label;
+
+    final resolvedThumb = thumbnailUrl?.trim();
+    final thumbUrl = (resolvedThumb != null && resolvedThumb.isNotEmpty)
+        ? resolvedThumb
+        : (route.platform == VideoPlatform.youtube && route.videoId.isNotEmpty
+            ? 'https://i.ytimg.com/vi/${route.videoId}/hqdefault.jpg'
+            : '');
+
+    final parsedUri = Uri.tryParse(route.originalUrl);
+    final host = route.instanceHost ??
+        ((parsedUri != null && parsedUri.host.isNotEmpty)
+            ? parsedUri.host
+            : null);
 
     return VideoItem(
       id: '${label.toLowerCase()}_${route.videoId.isNotEmpty ? route.videoId : route.originalUrl.hashCode}',
       title: cleanTitle,
-      channelName: label,
+      channelName: cleanChannel,
       thumbnailUrl: thumbUrl,
       originalUrl: route.originalUrl,
       streamUrl: _resolvedStreamUrl,
+      instanceHost: host,
       source: route.platform,
     );
   }
 
-  Future<void> _recordHistory(ParsedVideoRoute route, {String? title}) async {
+  bool _isArchiveOrgDetailsUrl(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null) return false;
+    final host = uri.host.toLowerCase();
+    return (host == 'archive.org' || host.endsWith('.archive.org')) &&
+        uri.pathSegments.length >= 2 &&
+        uri.pathSegments.first == 'details' &&
+        uri.pathSegments[1].trim().isNotEmpty;
+  }
+
+  String? _firstMetadataString(dynamic value) {
+    if (value is String) {
+      final trimmed = value.trim();
+      return trimmed.isNotEmpty ? trimmed : null;
+    }
+    if (value is List && value.isNotEmpty) {
+      return _firstMetadataString(value.first);
+    }
+    return null;
+  }
+
+  Future<({String? title, String? channelName, String? thumbnailUrl})>
+      _fetchVideoMetadata(ParsedVideoRoute route) async {
+    switch (route.platform) {
+      case VideoPlatform.youtube:
+        return _fetchYouTubeMetadata(route);
+      case VideoPlatform.dailymotion:
+        return _fetchDailymotionMetadata(route);
+      case VideoPlatform.peertube:
+        return _fetchPeerTubeMetadata(route);
+      case VideoPlatform.directStream:
+      case VideoPlatform.unknown:
+        return (title: null, channelName: null, thumbnailUrl: null);
+    }
+  }
+
+  Future<({String? title, String? channelName, String? thumbnailUrl})>
+      _fetchYouTubeMetadata(ParsedVideoRoute route) async {
+    final videoId = route.videoId.trim();
+    if (videoId.isEmpty) {
+      return (title: null, channelName: null, thumbnailUrl: null);
+    }
+
+    final watchUrl = 'https://www.youtube.com/watch?v=$videoId';
+    final endpoints = <Uri>[
+      Uri.https(
+        'www.youtube.com',
+        '/oembed',
+        {'url': watchUrl, 'format': 'json'},
+      ),
+      Uri.https(
+        'noembed.com',
+        '/embed',
+        {'url': watchUrl},
+      ),
+    ];
+
+    for (final uri in endpoints) {
+      try {
+        final res = await http.get(
+          uri,
+          headers: const {
+            'User-Agent': _browserUserAgent,
+            'Accept': 'application/json',
+          },
+        ).timeout(const Duration(seconds: 6));
+
+        if (res.statusCode != 200) continue;
+        final decoded = jsonDecode(res.body);
+        if (decoded is! Map<String, dynamic>) continue;
+
+        final title = decoded['title']?.toString().trim();
+        final author = decoded['author_name']?.toString().trim();
+        final thumb = decoded['thumbnail_url']?.toString().trim();
+        if (title != null && title.isNotEmpty) {
+          return (
+            title: title,
+            channelName: (author != null && author.isNotEmpty) ? author : null,
+            thumbnailUrl: (thumb != null && thumb.isNotEmpty) ? thumb : null,
+          );
+        }
+      } catch (_) {}
+    }
+
+    return (title: null, channelName: null, thumbnailUrl: null);
+  }
+
+  Future<({String? title, String? channelName, String? thumbnailUrl})>
+      _fetchDailymotionMetadata(ParsedVideoRoute route) async {
+    final videoId = route.videoId.trim();
+    if (videoId.isEmpty) {
+      return (title: null, channelName: null, thumbnailUrl: null);
+    }
+
+    final watchUrl = 'https://www.dailymotion.com/video/$videoId';
+
+    // 1. Public Dailymotion REST API
+    try {
+      final apiUri = Uri.https(
+        'api.dailymotion.com',
+        '/video/$videoId',
+        {'fields': 'title,owner.screenname,owner.username,thumbnail_480_url'},
+      );
+      final res = await http.get(
+        apiUri,
+        headers: const {
+          'User-Agent': _browserUserAgent,
+          'Accept': 'application/json',
+        },
+      ).timeout(const Duration(seconds: 6));
+
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map<String, dynamic>) {
+          final title = decoded['title']?.toString().trim();
+          final channel = (decoded['owner.screenname'] ??
+                  decoded['owner.username'])
+              ?.toString()
+              .trim();
+          final thumb = decoded['thumbnail_480_url']?.toString().trim();
+          if (title != null && title.isNotEmpty) {
+            return (
+              title: title,
+              channelName:
+                  (channel != null && channel.isNotEmpty) ? channel : null,
+              thumbnailUrl: (thumb != null && thumb.isNotEmpty) ? thumb : null,
+            );
+          }
+        }
+      }
+    } catch (_) {}
+
+    // 2. Public Dailymotion oEmbed fallback
+    try {
+      final oembedUri = Uri.https(
+        'www.dailymotion.com',
+        '/services/oembed',
+        {'url': watchUrl, 'format': 'json'},
+      );
+      final res = await http.get(
+        oembedUri,
+        headers: const {
+          'User-Agent': _browserUserAgent,
+          'Accept': 'application/json',
+        },
+      ).timeout(const Duration(seconds: 6));
+
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map<String, dynamic>) {
+          final title = decoded['title']?.toString().trim();
+          final author = decoded['author_name']?.toString().trim();
+          final thumb = decoded['thumbnail_url']?.toString().trim();
+          if (title != null && title.isNotEmpty) {
+            return (
+              title: title,
+              channelName:
+                  (author != null && author.isNotEmpty) ? author : null,
+              thumbnailUrl: (thumb != null && thumb.isNotEmpty) ? thumb : null,
+            );
+          }
+        }
+      }
+    } catch (_) {}
+
+    return (title: null, channelName: null, thumbnailUrl: null);
+  }
+
+  Future<({String? title, String? channelName, String? thumbnailUrl})>
+      _fetchPeerTubeMetadata(ParsedVideoRoute route) async {
+    final videoId = route.videoId.trim();
+    final parsedUri = Uri.tryParse(route.originalUrl);
+    final host = (route.instanceHost ?? parsedUri?.host ?? '').trim();
+    if (videoId.isEmpty || host.isEmpty) {
+      return (title: null, channelName: null, thumbnailUrl: null);
+    }
+
+    // 1. PeerTube public REST API
+    try {
+      final apiUri = Uri.https(host, '/api/v1/videos/$videoId');
+      final res = await http.get(
+        apiUri,
+        headers: const {
+          'User-Agent': _browserUserAgent,
+          'Accept': 'application/json',
+        },
+      ).timeout(const Duration(seconds: 6));
+
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map<String, dynamic>) {
+          final title = decoded['name']?.toString().trim();
+          final channelMap = decoded['channel'] as Map<String, dynamic>?;
+          final accountMap = decoded['account'] as Map<String, dynamic>?;
+          final channel = (channelMap?['displayName'] ??
+                  accountMap?['displayName'] ??
+                  channelMap?['name'])
+              ?.toString()
+              .trim();
+          final rawThumb = (decoded['thumbnailPath'] ?? decoded['previewPath'])
+              ?.toString()
+              .trim();
+          final thumb = (rawThumb != null && rawThumb.isNotEmpty)
+              ? (rawThumb.startsWith('http')
+                  ? rawThumb
+                  : 'https://$host$rawThumb')
+              : null;
+          if (title != null && title.isNotEmpty) {
+            return (
+              title: title,
+              channelName:
+                  (channel != null && channel.isNotEmpty) ? channel : null,
+              thumbnailUrl: thumb,
+            );
+          }
+        }
+      }
+    } catch (_) {}
+
+    // 2. PeerTube oEmbed fallback
+    try {
+      final oembedUri = Uri.https(
+        host,
+        '/services/oembed',
+        {'url': route.originalUrl},
+      );
+      final res = await http.get(
+        oembedUri,
+        headers: const {
+          'User-Agent': _browserUserAgent,
+          'Accept': 'application/json',
+        },
+      ).timeout(const Duration(seconds: 6));
+
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map<String, dynamic>) {
+          final title = decoded['title']?.toString().trim();
+          final author = decoded['author_name']?.toString().trim();
+          final thumb = decoded['thumbnail_url']?.toString().trim();
+          if (title != null && title.isNotEmpty) {
+            return (
+              title: title,
+              channelName:
+                  (author != null && author.isNotEmpty) ? author : null,
+              thumbnailUrl: (thumb != null && thumb.isNotEmpty) ? thumb : null,
+            );
+          }
+        }
+      }
+    } catch (_) {}
+
+    return (title: null, channelName: null, thumbnailUrl: null);
+  }
+
+  Future<void> _recordHistory(
+    ParsedVideoRoute route, {
+    String? title,
+    String? channelName,
+    String? thumbnailUrl,
+  }) async {
     final lib = widget.library;
     if (lib == null) return;
+
+    var finalTitle = title?.trim();
+    var finalChannel = channelName?.trim();
+    var finalThumb = thumbnailUrl?.trim();
+
+    if ((finalTitle == null || finalTitle.isEmpty) &&
+        (route.platform == VideoPlatform.youtube ||
+            route.platform == VideoPlatform.dailymotion ||
+            route.platform == VideoPlatform.peertube)) {
+      final fetched = await _fetchVideoMetadata(route);
+      if (fetched.title != null && fetched.title!.isNotEmpty) {
+        finalTitle = fetched.title;
+      }
+      if ((finalChannel == null || finalChannel.isEmpty) &&
+          fetched.channelName != null &&
+          fetched.channelName!.isNotEmpty) {
+        finalChannel = fetched.channelName;
+      }
+      if ((finalThumb == null || finalThumb.isEmpty) &&
+          fetched.thumbnailUrl != null &&
+          fetched.thumbnailUrl!.isNotEmpty) {
+        finalThumb = fetched.thumbnailUrl;
+      }
+    }
+
+    if (finalTitle != null && finalTitle.isNotEmpty) {
+      _resolvedTitle = finalTitle;
+    }
+    if (finalChannel != null && finalChannel.isNotEmpty) {
+      _resolvedChannelName = finalChannel;
+    }
+    if (finalThumb != null && finalThumb.isNotEmpty) {
+      _resolvedThumbnailUrl = finalThumb;
+    }
+
     try {
-      await lib.recordWatch(_buildCurrentVideoItem(route, title: title));
+      await lib.recordWatch(
+        _buildCurrentVideoItem(
+          route,
+          title: finalTitle,
+          channelName: finalChannel,
+          thumbnailUrl: finalThumb,
+        ),
+      );
     } catch (_) {}
   }
 
@@ -120,7 +445,25 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     if (alreadySaved) {
       await lib.removeBookmark(targetUrl);
     } else {
-      await lib.addBookmark(_buildCurrentVideoItem(route));
+      String? title = _resolvedTitle;
+      String? channelName = _resolvedChannelName;
+      String? thumbnailUrl = _resolvedThumbnailUrl;
+
+      if (title == null || title.trim().isEmpty) {
+        final fetched = await _fetchVideoMetadata(route);
+        title = fetched.title;
+        channelName ??= fetched.channelName;
+        thumbnailUrl ??= fetched.thumbnailUrl;
+      }
+
+      await lib.addBookmark(
+        _buildCurrentVideoItem(
+          route,
+          title: title,
+          channelName: channelName,
+          thumbnailUrl: thumbnailUrl,
+        ),
+      );
     }
 
     if (!mounted) return;
@@ -142,27 +485,33 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
     if (trimmed.isEmpty) return;
 
     final route = PlayerRouter.parseUrl(trimmed);
+    final isArchiveOrg = route.platform == VideoPlatform.unknown &&
+        _isArchiveOrgDetailsUrl(route.originalUrl);
     final nonce = ++_loadNonce;
 
     setState(() {
       _activeRoute = route;
       _resolvedStreamUrl = null;
+      _resolvedTitle = null;
+      _resolvedChannelName = null;
+      _resolvedThumbnailUrl = null;
       _restrictionMessage = null;
       _restrictionUrl = null;
       _isResolving = route.platform == VideoPlatform.peertube ||
-          route.platform == VideoPlatform.dailymotion;
+          route.platform == VideoPlatform.dailymotion ||
+          isArchiveOrg;
     });
 
     if (route.platform == VideoPlatform.youtube) {
       await _recordHistory(route);
-      if (mounted) setState(() {});
+      if (mounted && nonce == _loadNonce) setState(() {});
       return;
     }
 
     if (route.platform == VideoPlatform.directStream) {
       setState(() => _resolvedStreamUrl = route.originalUrl);
       await _recordHistory(route);
-      if (mounted) setState(() {});
+      if (mounted && nonce == _loadNonce) setState(() {});
       return;
     }
 
@@ -176,12 +525,98 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       return;
     }
 
+    if (isArchiveOrg) {
+      await _resolveArchiveOrg(route, nonce);
+      return;
+    }
+
     setState(() {
       _isResolving = false;
       _restrictionUrl = route.originalUrl;
       _restrictionMessage =
           'This link format is not supported for in-app playback. Tap Open in Browser to watch externally.';
     });
+  }
+
+  Future<void> _resolveArchiveOrg(ParsedVideoRoute route, int nonce) async {
+    try {
+      final uri = Uri.parse(route.originalUrl);
+      final identifier = uri.pathSegments[1].trim();
+      final metaUri = Uri.https('archive.org', '/metadata/$identifier');
+      final res = await http.get(
+        metaUri,
+        headers: const {
+          'User-Agent': _browserUserAgent,
+          'Accept': 'application/json',
+        },
+      ).timeout(const Duration(seconds: 10));
+
+      if (!mounted || nonce != _loadNonce) return;
+
+      if (res.statusCode != 200) {
+        throw Exception('Internet Archive API returned HTTP ${res.statusCode}');
+      }
+
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      final metadata = data['metadata'] as Map<String, dynamic>?;
+      final title = _firstMetadataString(metadata?['title']) ?? identifier;
+      final creator = _firstMetadataString(metadata?['creator']) ??
+          'Internet Archive';
+      final thumbUrl = 'https://archive.org/services/img/$identifier';
+
+      final files = data['files'] as List<dynamic>? ?? const [];
+      String? mp4File;
+      for (final entry in files) {
+        if (entry is! Map<String, dynamic>) continue;
+        final name = entry['name']?.toString() ?? '';
+        final lower = name.toLowerCase();
+        if (lower.endsWith('.mp4')) {
+          mp4File = name;
+          if (!lower.contains('.ia.mp4')) break;
+        }
+      }
+
+      if (mp4File == null || mp4File.isEmpty) {
+        setState(() {
+          _isResolving = false;
+          _restrictionUrl = route.originalUrl;
+          _restrictionMessage =
+              'No direct MP4 stream was found for this Internet Archive item. Tap Open in Browser to view externally.';
+        });
+        return;
+      }
+
+      final encodedFile = mp4File
+          .split('/')
+          .map(Uri.encodeComponent)
+          .join('/');
+      final streamUrl = 'https://archive.org/download/$identifier/$encodedFile';
+
+      setState(() {
+        _isResolving = false;
+        _resolvedStreamUrl = streamUrl;
+      });
+      await _recordHistory(
+        ParsedVideoRoute(
+          platform: VideoPlatform.directStream,
+          originalUrl: route.originalUrl,
+          videoId: identifier,
+          instanceHost: 'archive.org',
+        ),
+        title: title,
+        channelName: creator,
+        thumbnailUrl: thumbUrl,
+      );
+      if (mounted && nonce == _loadNonce) setState(() {});
+    } catch (_) {
+      if (!mounted || nonce != _loadNonce) return;
+      setState(() {
+        _isResolving = false;
+        _restrictionUrl = route.originalUrl;
+        _restrictionMessage =
+            'Could not load this Internet Archive video inside Usher. Tap Open in Browser to watch externally.';
+      });
+    }
   }
 
   Future<void> _resolvePeerTube(ParsedVideoRoute route, int nonce) async {
@@ -218,7 +653,21 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
       }
 
       final data = jsonDecode(res.body) as Map<String, dynamic>;
-      final title = data['name']?.toString();
+      final title = data['name']?.toString().trim();
+      final channelMap = data['channel'] as Map<String, dynamic>?;
+      final accountMap = data['account'] as Map<String, dynamic>?;
+      final channelName = (channelMap?['displayName'] ??
+              accountMap?['displayName'] ??
+              channelMap?['name'])
+          ?.toString()
+          .trim();
+      final rawThumb =
+          (data['thumbnailPath'] ?? data['previewPath'])?.toString().trim();
+      final thumbUrl = (rawThumb != null && rawThumb.isNotEmpty)
+          ? (rawThumb.startsWith('http')
+              ? rawThumb
+              : 'https://${uri.host}$rawThumb')
+          : null;
       String? streamUrl;
 
       final streamingPlaylists =
@@ -250,8 +699,13 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
         _isResolving = false;
         _resolvedStreamUrl = streamUrl;
       });
-      await _recordHistory(route, title: title);
-      if (mounted) setState(() {});
+      await _recordHistory(
+        route,
+        title: title,
+        channelName: channelName,
+        thumbnailUrl: thumbUrl,
+      );
+      if (mounted && nonce == _loadNonce) setState(() {});
     } catch (_) {
       if (!mounted || nonce != _loadNonce) return;
       setState(() {
@@ -305,7 +759,18 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
         return;
       }
 
-      final title = data['title']?.toString();
+      final title = data['title']?.toString().trim();
+      final ownerMap = data['owner'] as Map<String, dynamic>?;
+      final channelName = (ownerMap?['screenname'] ?? ownerMap?['username'])
+          ?.toString()
+          .trim();
+      final posters = data['posters'] as Map<String, dynamic>?;
+      final thumbUrl = (posters?['480'] ??
+              posters?['720'] ??
+              posters?['360'] ??
+              data['poster_url'])
+          ?.toString()
+          .trim();
       final qualities = data['qualities'] as Map<String, dynamic>? ?? const {};
       final autoList = qualities['auto'] as List<dynamic>? ?? const [];
       String? hlsUrl;
@@ -334,8 +799,13 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen> {
         _isResolving = false;
         _resolvedStreamUrl = hlsUrl;
       });
-      await _recordHistory(route, title: title);
-      if (mounted) setState(() {});
+      await _recordHistory(
+        route,
+        title: title,
+        channelName: channelName,
+        thumbnailUrl: thumbUrl,
+      );
+      if (mounted && nonce == _loadNonce) setState(() {});
     } catch (_) {
       if (!mounted || nonce != _loadNonce) return;
       setState(() {

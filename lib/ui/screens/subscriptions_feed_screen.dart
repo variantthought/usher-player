@@ -160,8 +160,16 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     );
   }
 
-  ({String label, Color bg, Color fg}) _badgeStyle(VideoPlatform source) {
-    switch (source) {
+  ({String label, Color bg, Color fg}) _badgeStyle(VideoItem item) {
+    if (item.instanceHost == 'archive.org' ||
+        item.originalUrl.contains('archive.org/')) {
+      return (
+        label: 'ARCHIVE',
+        bg: const Color(0xFF2E7D32),
+        fg: Colors.white,
+      );
+    }
+    switch (item.source) {
       case VideoPlatform.youtube:
         return (
           label: 'YT',
@@ -230,7 +238,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                     style: const TextStyle(color: Colors.white, fontSize: 14),
                     decoration: InputDecoration(
                       hintText:
-                          'Search across YouTube, PeerTube, Dailymotion...',
+                          'Search YouTube, PeerTube, Dailymotion, Archive...',
                       hintStyle: const TextStyle(
                         color: Colors.white38,
                         fontSize: 13,
@@ -303,6 +311,8 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                 _buildFilterChip('PeerTube', 'peertube'),
                 const SizedBox(width: 8),
                 _buildFilterChip('Dailymotion', 'dailymotion'),
+                const SizedBox(width: 8),
+                _buildFilterChip('Archive', 'archive'),
               ],
             ),
           ),
@@ -409,7 +419,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   }
 
   Widget _buildVideoCard(VideoItem item) {
-    final badge = _badgeStyle(item.source);
+    final badge = _badgeStyle(item);
     final isSaved = widget.library.isBookmarked(item.originalUrl);
     final thumbUrl = item.thumbnailUrl?.trim() ?? '';
 
