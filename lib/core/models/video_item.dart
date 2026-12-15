@@ -205,6 +205,110 @@ class VideoItem {
     );
   }
 
+  factory VideoItem.fromOdyseeJson(Map<String, dynamic> json) {
+    final claimName = (json['name'] ?? '').toString().trim();
+    final claimId = (json['claim_id'] ?? '').toString().trim();
+    final value = json['value'] as Map<String, dynamic>? ?? const {};
+    final signingChannel =
+        json['signing_channel'] as Map<String, dynamic>? ?? const {};
+    final signingChannelValue =
+        signingChannel['value'] as Map<String, dynamic>? ?? const {};
+    final meta = json['meta'] as Map<String, dynamic>? ?? const {};
+
+    final rawTitle = value['title']?.toString().trim();
+    final title = (rawTitle != null && rawTitle.isNotEmpty)
+        ? rawTitle
+        : (claimName.isNotEmpty ? claimName : 'Untitled Odysee Video');
+
+    final rawChannelTitle = signingChannelValue['title']?.toString().trim();
+    final rawChannelHandle = signingChannel['name']?.toString().trim();
+    final channelName = (rawChannelTitle != null && rawChannelTitle.isNotEmpty)
+        ? rawChannelTitle
+        : ((rawChannelHandle != null && rawChannelHandle.isNotEmpty)
+            ? rawChannelHandle
+            : 'Odysee');
+
+    final rawChannelClaimId = signingChannel['claim_id']?.toString().trim();
+    final channelId =
+        (rawChannelClaimId != null && rawChannelClaimId.isNotEmpty)
+            ? rawChannelClaimId
+            : ((rawChannelHandle != null && rawChannelHandle.isNotEmpty)
+                ? rawChannelHandle
+                : null);
+
+    int? parseEpochSeconds(dynamic raw) {
+      if (raw == null) return null;
+      if (raw is num) return raw.round();
+      final text = raw.toString().trim();
+      if (text.isEmpty) return null;
+      return int.tryParse(text) ?? double.tryParse(text)?.round();
+    }
+
+    final releaseSec = parseEpochSeconds(value['release_time']) ??
+        parseEpochSeconds(json['timestamp']) ??
+        parseEpochSeconds(meta['creation_timestamp']);
+    final publishedAt = (releaseSec != null && releaseSec > 0)
+        ? DateTime.fromMillisecondsSinceEpoch(
+            releaseSec > 100000000000 ? releaseSec : releaseSec * 1000,
+            isUtc: true,
+          )
+        : null;
+
+    final videoMap = value['video'] as Map<String, dynamic>?;
+    final durationSec = parseEpochSeconds(videoMap?['duration']);
+    final duration = (durationSec != null && durationSec > 0)
+        ? Duration(seconds: durationSec)
+        : null;
+
+    final thumbMap = value['thumbnail'] as Map<String, dynamic>?;
+    final rawThumb = thumbMap?['url']?.toString().trim();
+    final thumbnailUrl =
+        (rawThumb != null && rawThumb.isNotEmpty) ? rawThumb : null;
+
+    final rawDescription = value['description']?.toString().trim();
+    final description = (rawDescription != null && rawDescription.isNotEmpty)
+        ? rawDescription
+        : null;
+
+    final rawTags = value['tags'] as List<dynamic>?;
+    final parsedTags = rawTags
+            ?.map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList() ??
+        const <String>[];
+
+    final originalUrl = (claimName.isNotEmpty && claimId.isNotEmpty)
+        ? PlayerRouter.buildOdyseeCanonicalUrl(claimName, claimId)
+        : '';
+    final embedUrl = (claimName.isNotEmpty && claimId.isNotEmpty)
+        ? PlayerRouter.buildOdyseeEmbedUrl(claimName, claimId)
+        : null;
+
+    final possibleAi = AiContentDetector.isPossibleAiMetadata(
+      title: title,
+      description: description,
+      tags: parsedTags,
+      channelName: channelName,
+    );
+
+    return VideoItem(
+      id: claimId.isNotEmpty ? 'odysee_$claimId' : 'odysee_$claimName',
+      title: title,
+      channelName: channelName,
+      channelId: channelId,
+      source: VideoPlatform.odysee,
+      originalUrl: originalUrl,
+      streamUrl: embedUrl,
+      thumbnailUrl: thumbnailUrl,
+      instanceHost: 'odysee.com',
+      duration: duration,
+      publishedAt: publishedAt,
+      description: description,
+      tags: parsedTags,
+      isPossibleAi: possibleAi,
+    );
+  }
+
   @override
   bool operator ==(Object other) {
     if (identical(this, other)) return true;

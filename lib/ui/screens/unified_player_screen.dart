@@ -7,9 +7,11 @@ import 'package:webview_flutter/webview_flutter.dart';
 import '../../core/models/video_item.dart';
 import '../../core/services/ai_content_detector.dart';
 import '../../core/storage/local_library.dart';
+import '../../providers/odysee_provider.dart';
 import '../../router/player_router.dart';
 import '../widgets/native_stream_player.dart';
 import '../widgets/playback_restriction_overlay.dart';
+import '../widgets/privacy_odysee_player.dart';
 import '../widgets/privacy_yt_player.dart';
 
 typedef _ResolvedVideoMetadata = ({
@@ -62,6 +64,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   ];
 
   late final TextEditingController _urlController;
+  final OdyseeProvider _odyseeProvider = OdyseeProvider();
   late final AnimationController _aiPulseController;
   late final Animation<double> _aiPulseAnimation;
   Timer? _aiPulseStopTimer;
@@ -165,6 +168,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         return 'YOUTUBE';
       case VideoPlatform.peertube:
         return 'PEERTUBE';
+      case VideoPlatform.odysee:
+        return 'ODYSEE';
       case VideoPlatform.directStream:
         return 'DIRECT';
       case VideoPlatform.unknown:
@@ -309,6 +314,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         return _fetchYouTubeMetadata(route);
       case VideoPlatform.peertube:
         return _fetchPeerTubeMetadata(route);
+      case VideoPlatform.odysee:
+        return _fetchOdyseeMetadata(route);
       case VideoPlatform.directStream:
       case VideoPlatform.unknown:
         return _emptyMetadata;
@@ -680,6 +687,55 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     );
   }
 
+  Future<_ResolvedVideoMetadata> _fetchOdyseeMetadata(
+    ParsedVideoRoute route,
+  ) async {
+    final claimName = route.claimName?.trim() ?? '';
+    final claimId = route.claimId?.trim() ?? '';
+    if (claimName.isEmpty || claimId.isEmpty) return _emptyMetadata;
+
+    try {
+      final resolved = await _odyseeProvider.resolveVideo(
+        claimName: claimName,
+        claimId: claimId,
+      );
+      if (resolved != null) {
+        return (
+          title: resolved.title.trim().isNotEmpty ? resolved.title.trim() : null,
+          channelName: resolved.channelName.trim().isNotEmpty
+              ? resolved.channelName.trim()
+              : null,
+          channelId: (resolved.channelId != null &&
+                  resolved.channelId!.trim().isNotEmpty)
+              ? resolved.channelId!.trim()
+              : null,
+          thumbnailUrl: (resolved.thumbnailUrl != null &&
+                  resolved.thumbnailUrl!.trim().isNotEmpty)
+              ? resolved.thumbnailUrl!.trim()
+              : null,
+          instanceHost: 'odysee.com',
+          description: (resolved.description != null &&
+                  resolved.description!.trim().isNotEmpty)
+              ? resolved.description!.trim()
+              : null,
+          tags: resolved.tags,
+          isPeerTubeAiFlagged: false,
+        );
+      }
+    } catch (_) {}
+
+    return (
+      title: null,
+      channelName: null,
+      channelId: null,
+      thumbnailUrl: null,
+      instanceHost: 'odysee.com',
+      description: null,
+      tags: const <String>[],
+      isPeerTubeAiFlagged: false,
+    );
+  }
+
   Future<_ResolvedVideoMetadata> _fetchPeerTubeMetadata(
     ParsedVideoRoute route,
   ) async {
@@ -905,6 +961,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     final shouldFetchFullWatchMeta = fetchRemoteIfIncomplete &&
         (route.platform == VideoPlatform.youtube ||
             route.platform == VideoPlatform.peertube ||
+            route.platform == VideoPlatform.odysee ||
             _isArchiveOrgDetailsUrl(route.originalUrl));
 
     if (shouldFetchFullWatchMeta) {
@@ -1211,6 +1268,35 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           channelName: _resolvedChannelName,
           channelId: _resolvedChannelId,
           thumbnailUrl: _resolvedThumbnailUrl,
+          description: _resolvedDescription,
+          tags: _resolvedTags,
+        ).then((_) {
+          if (mounted && nonce == _loadNonce) setState(() {});
+        }).catchError((_) {}),
+      );
+      return;
+    }
+
+    if (route.platform == VideoPlatform.odysee) {
+      final claimName = route.claimName?.trim() ?? '';
+      final claimId = route.claimId?.trim() ?? '';
+      if (claimName.isEmpty || claimId.isEmpty) {
+        setState(() {
+          _restrictionUrl = route.originalUrl;
+          _restrictionMessage =
+              'Invalid Odysee video link. Tap Open in Browser to view externally.';
+        });
+        return;
+      }
+      unawaited(
+        _hydrateWatchMetadataAndRecordHistory(
+          route,
+          nonce: nonce,
+          title: _resolvedTitle,
+          channelName: _resolvedChannelName,
+          channelId: _resolvedChannelId,
+          thumbnailUrl: _resolvedThumbnailUrl,
+          instanceHost: 'odysee.com',
           description: _resolvedDescription,
           tags: _resolvedTags,
         ).then((_) {
@@ -1688,7 +1774,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         alignment: Alignment.center,
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
         child: const Text(
-          'Paste any YouTube, PeerTube, Internet Archive, or direct stream URL below.',
+          'Paste any YouTube, PeerTube, Odysee, Internet Archive, or direct stream URL below.',
           textAlign: TextAlign.justify,
           style: TextStyle(
             color: Colors.white70,
@@ -1703,6 +1789,17 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       return PrivacyYtPlayer(
         key: ValueKey('yt_${route.videoId}_$_loadNonce'),
         videoId: route.videoId,
+      );
+    }
+
+    if (route.platform == VideoPlatform.odysee &&
+        (route.claimName?.isNotEmpty ?? false) &&
+        (route.claimId?.isNotEmpty ?? false)) {
+      return PrivacyOdyseePlayer(
+        key: ValueKey('odysee_${route.claimName}_${route.claimId}_$_loadNonce'),
+        claimName: route.claimName!,
+        claimId: route.claimId!,
+        originalUrl: route.originalUrl,
       );
     }
 

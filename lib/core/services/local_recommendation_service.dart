@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import '../../providers/odysee_provider.dart';
 import '../../router/player_router.dart';
 import '../models/video_item.dart';
 import '../storage/local_library.dart';
@@ -101,22 +102,26 @@ class LocalRecommendationService {
     'insane', 'crazy', 'epic', 'ultimate', 'complete', 'free', 'download',
     'subscribe', 'subtitled', 'subtitles', 'dubbed', 'explicit', 'clean',
     'lyric', 'lyrics', 'visualizer', 'behind', 'scenes', 'bonus', 'special',
-    'youtube', 'peertube', 'archive', 'internet', 'direct',
+    'youtube', 'peertube', 'odysee', 'lbry', 'archive', 'internet', 'direct',
     'web', 'untitled', 'unknown', 'creator', 'uploaded', 'upload', 'www',
     'http', 'https', 'com', 'org', 'net',
   };
 
   static final RegExp _placeholderTitleRegex = RegExp(
-    r'^(youtube|peertube|direct|web)\s*[•\-|:]\s*\S+$',
+    r'^(youtube|peertube|odysee|direct|web)\s*[•\-|:]\s*\S+$',
     caseSensitive: false,
   );
 
   static final RegExp _quotedPhraseRegex = RegExp(r'["“]([^"”]+)["”]');
 
   final LocalLibrary library;
+  final OdyseeProvider _odyseeProvider;
   List<String>? _cachedDynamicInvidious;
 
-  LocalRecommendationService({required this.library});
+  LocalRecommendationService({
+    required this.library,
+    OdyseeProvider? odyseeProvider,
+  }) : _odyseeProvider = odyseeProvider ?? OdyseeProvider();
 
   Map<String, String> get _headers => const {
         'User-Agent': _browserUserAgent,
@@ -484,6 +489,9 @@ class LocalRecommendationService {
           : _defaultPeerTubeHosts;
       topicFutures.add(_searchPeerTube(upstreamQuery, hosts));
     }
+    if (normalizedFilter == 'all' || normalizedFilter == 'odysee') {
+      topicFutures.add(_odyseeProvider.searchVideos(upstreamQuery, limit: 10));
+    }
     if (normalizedFilter == 'all' || normalizedFilter == 'archive') {
       topicFutures.add(_searchInternetArchive(effectiveQuery));
     }
@@ -548,6 +556,9 @@ class LocalRecommendationService {
     if (normalizedFilter == 'peertube') {
       return channel.platform == VideoPlatform.peertube;
     }
+    if (normalizedFilter == 'odysee') {
+      return channel.platform == VideoPlatform.odysee;
+    }
     if (normalizedFilter == 'archive') {
       return channel.instanceHost == 'archive.org';
     }
@@ -590,6 +601,8 @@ class LocalRecommendationService {
         return _fetchYouTubeChannelRss(channel);
       case VideoPlatform.peertube:
         return _fetchPeerTubeChannelUploads(channel);
+      case VideoPlatform.odysee:
+        return _fetchOdyseeChannelUploads(channel);
       case VideoPlatform.directStream:
       case VideoPlatform.unknown:
         return Future.value(const []);
@@ -1293,6 +1306,19 @@ class LocalRecommendationService {
     } catch (_) {
       return const [];
     }
+  }
+
+  Future<List<VideoItem>> _fetchOdyseeChannelUploads(
+    FavoriteChannel channel,
+  ) {
+    final target = channel.channelId.trim().isNotEmpty
+        ? channel.channelId.trim()
+        : channel.name.trim();
+    if (target.isEmpty) return Future.value(const []);
+    return _odyseeProvider.fetchLatestForChannel(
+      target,
+      limit: favoriteChannelUploadLimit,
+    );
   }
 
   Future<List<VideoItem>> _fetchArchiveOrgCreatorUploads(

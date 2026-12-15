@@ -176,6 +176,12 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
           bg: const Color(0xFFE65100),
           fg: Colors.white,
         );
+      case VideoPlatform.odysee:
+        return (
+          label: 'ODYSEE',
+          bg: const Color(0xFFC2185B),
+          fg: Colors.white,
+        );
       case VideoPlatform.directStream:
         return (
           label: 'STREAM',
@@ -370,6 +376,8 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                 _buildFilterChip('YouTube', 'youtube'),
                 const SizedBox(width: 8),
                 _buildFilterChip('PeerTube', 'peertube'),
+                const SizedBox(width: 8),
+                _buildFilterChip('Odysee', 'odysee'),
                 const SizedBox(width: 8),
                 _buildFilterChip('Archive', 'archive'),
               ],

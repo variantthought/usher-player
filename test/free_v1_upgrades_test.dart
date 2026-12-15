@@ -227,5 +227,81 @@ void main() {
       expect(shortRoute.platform, VideoPlatform.unknown);
       expect(shortRoute.videoId, isEmpty);
     });
+
+    test('Odysee and lbry:// URLs parse cleanly into VideoPlatform.odysee', () {
+      final channelRoute = PlayerRouter.parseUrl(
+        'https://odysee.com/@Veritasium:a/quantum-demo:4f8e9b?r=track123&t=45',
+      );
+      expect(channelRoute.platform, VideoPlatform.odysee);
+      expect(channelRoute.claimName, 'quantum-demo');
+      expect(channelRoute.claimId, '4f8e9b');
+      expect(channelRoute.originalUrl, 'https://odysee.com/quantum-demo:4f8e9b');
+
+      final directRoute = PlayerRouter.parseUrl(
+        'https://odysee.com/open-source-film:abcdef1234?r=abc',
+      );
+      expect(directRoute.platform, VideoPlatform.odysee);
+      expect(directRoute.claimName, 'open-source-film');
+      expect(directRoute.claimId, 'abcdef1234');
+      expect(
+        directRoute.originalUrl,
+        'https://odysee.com/open-source-film:abcdef1234',
+      );
+
+      final embedRoute = PlayerRouter.parseUrl(
+        'https://odysee.com/\$/embed/open-source-film/abcdef1234?r=xyz',
+      );
+      expect(embedRoute.platform, VideoPlatform.odysee);
+      expect(embedRoute.claimName, 'open-source-film');
+      expect(embedRoute.claimId, 'abcdef1234');
+
+      final lbryRoute = PlayerRouter.parseUrl(
+        'lbry://@Creator#1/my-video#99aa88bb?r=track',
+      );
+      expect(lbryRoute.platform, VideoPlatform.odysee);
+      expect(lbryRoute.claimName, 'my-video');
+      expect(lbryRoute.claimId, '99aa88bb');
+      expect(lbryRoute.originalUrl, 'https://odysee.com/my-video:99aa88bb');
+    });
+
+    test('VideoItem.fromOdyseeJson maps Odysee claim metadata cleanly', () {
+      final item = VideoItem.fromOdyseeJson({
+        'claim_id': '0123456789abcdef0123456789abcdef01234567',
+        'name': 'linux-kernel-talk',
+        'timestamp': 1765000000,
+        'value': {
+          'title': 'Linux Kernel Deep Dive',
+          'description': 'A technical walkthrough.',
+          'release_time': '1766000000',
+          'thumbnail': {'url': 'https://thumbs.odycdn.com/thumb.webp'},
+          'video': {'duration': 930},
+          'tags': ['linux', 'opensource'],
+        },
+        'signing_channel': {
+          'claim_id': 'fedcba9876543210fedcba9876543210fedcba98',
+          'name': '@LinuxChannel',
+          'value': {'title': 'Linux Channel'},
+        },
+      });
+
+      expect(item.source, VideoPlatform.odysee);
+      expect(item.title, 'Linux Kernel Deep Dive');
+      expect(item.channelName, 'Linux Channel');
+      expect(item.channelId, 'fedcba9876543210fedcba9876543210fedcba98');
+      expect(item.durationSeconds, 930);
+      expect(
+        item.publishedAt,
+        DateTime.fromMillisecondsSinceEpoch(1766000000 * 1000, isUtc: true),
+      );
+      expect(item.thumbnailUrl, 'https://thumbs.odycdn.com/thumb.webp');
+      expect(
+        item.originalUrl,
+        'https://odysee.com/linux-kernel-talk:0123456789abcdef0123456789abcdef01234567',
+      );
+      expect(
+        item.streamUrl,
+        'https://odysee.com/\$/embed/linux-kernel-talk/0123456789abcdef0123456789abcdef01234567',
+      );
+    });
   });
 }
