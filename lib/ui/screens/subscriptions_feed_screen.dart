@@ -198,8 +198,10 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     }
   }
 
-  String? _formatDuration(Duration? duration) {
-    if (duration == null || duration.inSeconds <= 0) return null;
+  String? _formatDuration(VideoItem item) {
+    final totalSeconds = item.durationSeconds;
+    if (totalSeconds <= 0) return null;
+    final duration = Duration(seconds: totalSeconds);
     final hours = duration.inHours;
     final minutes = duration.inMinutes.remainder(60);
     final seconds = duration.inSeconds.remainder(60);
@@ -212,10 +214,10 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   }
 
   ({String label, Color bg, Color fg})? _formatTagStyle(VideoItem item) {
-    final duration = item.duration;
-    if (duration == null || duration.inSeconds <= 0) return null;
+    final totalSeconds = item.durationSeconds;
+    if (totalSeconds <= 0) return null;
 
-    if (duration.inSeconds <= 60) {
+    if (totalSeconds <= 60) {
       return (
         label: 'SHORT',
         bg: const Color(0xFF6A1B9A),
@@ -223,10 +225,10 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       );
     }
 
-    if (duration.inMinutes >= 45) {
+    if (totalSeconds >= 45 * 60) {
       final titleLower = item.title.toLowerCase();
       final tagsLower = item.tags.join(' ').toLowerCase();
-      final isMovie = duration.inMinutes >= 75 ||
+      final isMovie = totalSeconds >= 75 * 60 ||
           item.instanceHost == 'archive.org' ||
           titleLower.contains('movie') ||
           titleLower.contains('film') ||
@@ -487,12 +489,13 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   Widget _buildVideoCard(VideoItem item) {
     final badge = _badgeStyle(item);
     final formatTag = _formatTagStyle(item);
-    final durationLabel = _formatDuration(item.duration);
+    final durationLabel = _formatDuration(item);
     final relativeTime = _formatRelativePublishedAt(item.publishedAt);
     final isPossibleAi = AiContentDetector.isPossibleAiItem(item);
     final isSaved = widget.library.isBookmarked(item.originalUrl);
     final isFavoriteChannel = widget.library.isFavoriteVideo(item);
     final thumbUrl = item.thumbnailUrl?.trim() ?? '';
+    final channelText = item.channelName.trim();
 
     return Card(
       color: const Color(0xFF1A1A1A),
@@ -667,57 +670,60 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                           ),
                         ),
                         const SizedBox(height: 4),
-                        Text(
-                          item.channelName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white60,
-                            fontSize: 12.5,
-                          ),
-                        ),
-                        if (relativeTime != null || isPossibleAi) ...[
-                          const SizedBox(height: 4),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 4,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              if (relativeTime != null)
-                                Text(
-                                  relativeTime,
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            if (channelText.isNotEmpty)
+                              Flexible(
+                                child: Text(
+                                  channelText,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
-                                    color: Colors.white54,
-                                    fontSize: 11.5,
+                                    color: Colors.white60,
+                                    fontSize: 12.5,
                                   ),
                                 ),
-                              if (isPossibleAi)
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 7,
-                                    vertical: 2,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: Colors.amber.withValues(alpha: 0.16),
-                                    borderRadius: BorderRadius.circular(999),
-                                    border: Border.all(
-                                      color: Colors.amber.withValues(alpha: 0.8),
-                                      width: 0.9,
-                                    ),
-                                  ),
-                                  child: const Text(
-                                    AiContentDetector.badgeLabel,
-                                    style: TextStyle(
-                                      color: Colors.amber,
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.w700,
-                                      letterSpacing: 0.2,
-                                    ),
+                              ),
+                            if (relativeTime != null)
+                              Text(
+                                channelText.isNotEmpty
+                                    ? ' • $relativeTime'
+                                    : relativeTime,
+                                maxLines: 1,
+                                style: const TextStyle(
+                                  color: Colors.white54,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            if (isPossibleAi) ...[
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.amber.withValues(alpha: 0.16),
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: Colors.amber.withValues(alpha: 0.8),
+                                    width: 0.9,
                                   ),
                                 ),
+                                child: const Text(
+                                  AiContentDetector.badgeLabel,
+                                  style: TextStyle(
+                                    color: Colors.amber,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: 0.2,
+                                  ),
+                                ),
+                              ),
                             ],
-                          ),
-                        ],
+                          ],
+                        ),
                       ],
                     ),
                   ),

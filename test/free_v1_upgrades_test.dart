@@ -140,7 +140,24 @@ void main() {
       );
       expect(item.isPossibleAi, isTrue);
       expect(item.duration, const Duration(seconds: 45));
+      expect(item.durationSeconds, 45);
       expect(item.publishedAt, isNotNull);
+    });
+
+    test('VideoItem.fromDailymotionJson parses created_time and durationSeconds',
+        () {
+      final item = VideoItem.fromDailymotionJson({
+        'id': 'x8abcde',
+        'title': 'Dailymotion Clip',
+        'owner.screenname': 'DM Channel',
+        'duration': 312,
+        'created_time': 1765000000,
+      });
+      expect(item.durationSeconds, 312);
+      expect(
+        item.publishedAt,
+        DateTime.fromMillisecondsSinceEpoch(1765000000 * 1000, isUtc: true),
+      );
     });
   });
 

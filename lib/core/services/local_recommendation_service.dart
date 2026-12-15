@@ -602,6 +602,8 @@ class LocalRecommendationService {
     if (trimmed.isEmpty) return null;
     final direct = DateTime.tryParse(trimmed);
     if (direct != null) return direct.toUtc();
+    final spaceIso = DateTime.tryParse(trimmed.replaceFirst(' ', 'T'));
+    if (spaceIso != null) return spaceIso.toUtc();
     final yearOnly = RegExp(r'^(\d{4})$').firstMatch(trimmed);
     if (yearOnly != null) {
       final year = int.tryParse(yearOnly.group(1)!);
@@ -726,11 +728,15 @@ class LocalRecommendationService {
               : channel.name;
 
           final rawPublished = RegExp(r'<published>([^<]+)</published>')
-              .firstMatch(block)
-              ?.group(1)
-              ?.trim();
+                  .firstMatch(block)
+                  ?.group(1)
+                  ?.trim() ??
+              RegExp(r'<updated>([^<]+)</updated>')
+                  .firstMatch(block)
+                  ?.group(1)
+                  ?.trim();
           final publishedAt =
-              rawPublished != null ? DateTime.tryParse(rawPublished) : null;
+              rawPublished != null ? DateTime.tryParse(rawPublished)?.toUtc() : null;
 
           final rawDescription =
               RegExp(r'<media:description>([\s\S]*?)</media:description>')
@@ -779,7 +785,9 @@ class LocalRecommendationService {
           if (results.length >= favoriteChannelUploadLimit) break;
         }
 
-        if (results.isNotEmpty) return results;
+        if (results.isNotEmpty) {
+          return await _backfillYouTubeRssDurations(results, channelId);
+        }
       }
     } catch (_) {}
 
@@ -848,6 +856,279 @@ class LocalRecommendationService {
     }).toList();
 
     return _firstNonEmpty(invFutures);
+  }
+
+  /// Backfills missing durationSeconds (and optional description/tags) for
+  /// YouTube Atom RSS entries using Piped and Invidious metadata so starred
+  /// YouTube channels display runtime pills and format tags.
+  Future<List<VideoItem>> _backfillYouTubeRssDurations(
+    List<VideoItem> rssItems,
+    String channelId,
+  ) async {
+    final missingIds = <String>{};
+    for (final item in rssItems) {
+      if (item.durationSeconds <= 0) {
+        final vid = item.id.startsWith('yt_') ? item.id.substring(3) : item.id;
+        if (vid.isNotEmpty) missingIds.add(vid);
+      }
+    }
+    if (missingIds.isEmpty) return rssItems;
+
+    final metaByVideoId = <String,
+        ({Duration? duration, String? description, List<String> tags})>{};
+
+    // 1. Fast single-call channel lookup across Invidious & Piped mirrors.
+    try {
+      final channelMeta = await _firstNonEmptyMap([
+        ..._invidiousInstances.take(2).map(
+              (base) => _fetchInvidiousChannelVideoMetaMap(base, channelId),
+            ),
+        ..._pipedInstances.take(2).map(
+              (base) => _fetchPipedChannelVideoMetaMap(base, channelId),
+            ),
+      ]).timeout(const Duration(seconds: 5), onTimeout: () => const {});
+      metaByVideoId.addAll(channelMeta);
+    } catch (_) {}
+
+    // 2. Per-video fallback for any RSS item still missing durationSeconds.
+    final stillMissing = missingIds.where((id) {
+      final found = metaByVideoId[id];
+      return found == null || (found.duration?.inSeconds ?? 0) <= 0;
+    }).toList();
+
+    if (stillMissing.isNotEmpty) {
+      final fetchedEntries = await Future.wait(
+        stillMissing.map((videoId) async {
+          final meta = await _fetchSingleYouTubeVideoMeta(videoId);
+          return MapEntry(videoId, meta);
+        }),
+      );
+      for (final entry in fetchedEntries) {
+        if (entry.value != null) {
+          metaByVideoId[entry.key] = entry.value!;
+        }
+      }
+    }
+
+    return rssItems.map((item) {
+      final vid = item.id.startsWith('yt_') ? item.id.substring(3) : item.id;
+      final meta = metaByVideoId[vid];
+      if (meta == null) return item;
+
+      final mergedDuration =
+          item.durationSeconds > 0 ? item.duration : meta.duration;
+      final mergedDescription =
+          (item.description != null && item.description!.trim().isNotEmpty)
+              ? item.description
+              : meta.description;
+      final mergedTags = item.tags.isNotEmpty ? item.tags : meta.tags;
+      final mergedAi = item.isPossibleAi ||
+          AiContentDetector.isPossibleAiMetadata(
+            title: item.title,
+            description: mergedDescription,
+            tags: mergedTags,
+            channelName: item.channelName,
+          );
+
+      return item.copyWith(
+        duration: mergedDuration,
+        description: mergedDescription,
+        tags: mergedTags,
+        isPossibleAi: mergedAi,
+      );
+    }).toList();
+  }
+
+  Future<
+      Map<String,
+          ({Duration? duration, String? description, List<String> tags})>>
+      _firstNonEmptyMap(
+    List<
+            Future<
+                Map<
+                    String,
+                    ({
+                      Duration? duration,
+                      String? description,
+                      List<String> tags,
+                    })>>>
+        futures,
+  ) {
+    if (futures.isEmpty) return Future.value(const {});
+    final completer = Completer<
+        Map<String,
+            ({Duration? duration, String? description, List<String> tags})>>();
+    var remaining = futures.length;
+
+    for (final future in futures) {
+      future.then((map) {
+        if (map.isNotEmpty && !completer.isCompleted) {
+          completer.complete(map);
+        } else {
+          remaining--;
+          if (remaining == 0 && !completer.isCompleted) {
+            completer.complete(const {});
+          }
+        }
+      }).catchError((_) {
+        remaining--;
+        if (remaining == 0 && !completer.isCompleted) {
+          completer.complete(const {});
+        }
+      });
+    }
+
+    return completer.future;
+  }
+
+  Future<
+      Map<String,
+          ({Duration? duration, String? description, List<String> tags})>>
+      _fetchInvidiousChannelVideoMetaMap(String base, String channelId) async {
+    try {
+      final uri = Uri.parse('$base/api/v1/channels/$channelId/videos');
+      final res = await http
+          .get(uri, headers: _headers)
+          .timeout(const Duration(seconds: 4));
+      if (res.statusCode != 200) return const {};
+
+      final decoded = jsonDecode(res.body);
+      final list = decoded is List
+          ? decoded
+          : (decoded is Map<String, dynamic>
+              ? (decoded['videos'] as List<dynamic>? ?? const [])
+              : const []);
+
+      final out = <String,
+          ({Duration? duration, String? description, List<String> tags})>{};
+      for (final raw in list) {
+        if (raw is! Map<String, dynamic>) continue;
+        final vid = raw['videoId']?.toString().trim() ?? '';
+        if (vid.isEmpty) continue;
+        final dur = _parseFlexibleDuration(raw['lengthSeconds']);
+        if (dur == null || dur.inSeconds <= 0) continue;
+        out[vid] = (
+          duration: dur,
+          description: raw['description']?.toString().trim(),
+          tags: _parseStringList(raw['keywords']),
+        );
+      }
+      return out;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  Future<
+      Map<String,
+          ({Duration? duration, String? description, List<String> tags})>>
+      _fetchPipedChannelVideoMetaMap(String base, String channelId) async {
+    try {
+      final uri = Uri.parse('$base/channel/$channelId');
+      final res = await http
+          .get(uri, headers: _headers)
+          .timeout(const Duration(seconds: 4));
+      if (res.statusCode != 200) return const {};
+
+      final decoded = jsonDecode(res.body);
+      if (decoded is! Map<String, dynamic>) return const {};
+      final list = decoded['relatedStreams'] as List<dynamic>? ?? const [];
+
+      final out = <String,
+          ({Duration? duration, String? description, List<String> tags})>{};
+      for (final raw in list) {
+        if (raw is! Map<String, dynamic>) continue;
+        final urlPath = raw['url']?.toString() ?? '';
+        final match = RegExp(r'[?&]v=([a-zA-Z0-9_-]{11})').firstMatch(urlPath);
+        final vid = match?.group(1);
+        if (vid == null || vid.isEmpty) continue;
+        final dur = _parseFlexibleDuration(raw['duration']);
+        if (dur == null || dur.inSeconds <= 0) continue;
+        out[vid] = (
+          duration: dur,
+          description: raw['shortDescription']?.toString().trim(),
+          tags: const <String>[],
+        );
+      }
+      return out;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  Future<({Duration? duration, String? description, List<String> tags})?>
+      _fetchSingleYouTubeVideoMeta(String videoId) async {
+    final completer = Completer<
+        ({Duration? duration, String? description, List<String> tags})?>();
+
+    final futures = <
+        Future<
+            ({Duration? duration, String? description, List<String> tags})?>>[
+      ..._pipedInstances.take(2).map((base) async {
+        try {
+          final uri = Uri.parse('$base/streams/$videoId');
+          final res = await http
+              .get(uri, headers: _headers)
+              .timeout(const Duration(seconds: 4));
+          if (res.statusCode != 200) return null;
+          final decoded = jsonDecode(res.body);
+          if (decoded is! Map<String, dynamic>) return null;
+          final dur = _parseFlexibleDuration(decoded['duration']);
+          if (dur == null || dur.inSeconds <= 0) return null;
+          return (
+            duration: dur,
+            description: decoded['description']?.toString().trim(),
+            tags: const <String>[],
+          );
+        } catch (_) {
+          return null;
+        }
+      }),
+      ..._invidiousInstances.take(2).map((base) async {
+        try {
+          final uri = Uri.parse('$base/api/v1/videos/$videoId');
+          final res = await http
+              .get(uri, headers: _headers)
+              .timeout(const Duration(seconds: 4));
+          if (res.statusCode != 200) return null;
+          final decoded = jsonDecode(res.body);
+          if (decoded is! Map<String, dynamic>) return null;
+          final dur = _parseFlexibleDuration(decoded['lengthSeconds']);
+          if (dur == null || dur.inSeconds <= 0) return null;
+          return (
+            duration: dur,
+            description: decoded['description']?.toString().trim(),
+            tags: _parseStringList(decoded['keywords']),
+          );
+        } catch (_) {
+          return null;
+        }
+      }),
+    ];
+
+    var remaining = futures.length;
+    for (final future in futures) {
+      future.then((value) {
+        if (value != null && !completer.isCompleted) {
+          completer.complete(value);
+        } else {
+          remaining--;
+          if (remaining == 0 && !completer.isCompleted) {
+            completer.complete(null);
+          }
+        }
+      }).catchError((_) {
+        remaining--;
+        if (remaining == 0 && !completer.isCompleted) {
+          completer.complete(null);
+        }
+      });
+    }
+
+    return completer.future.timeout(
+      const Duration(seconds: 5),
+      onTimeout: () => null,
+    );
   }
 
   Future<List<VideoItem>> _fetchPeerTubeChannelUploads(
@@ -1001,6 +1282,7 @@ class LocalRecommendationService {
             'publicdate',
             'addeddate',
             'date',
+            'year',
             'runtime',
             'description',
             'subject',
@@ -1032,7 +1314,8 @@ class LocalRecommendationService {
         final creator = _firstString(raw['creator']) ?? channel.name;
         final rawDate = _firstString(raw['publicdate']) ??
             _firstString(raw['addeddate']) ??
-            _firstString(raw['date']);
+            _firstString(raw['date']) ??
+            _firstString(raw['year']);
         final duration = _parseFlexibleDuration(_firstString(raw['runtime']));
         final description = _firstString(raw['description']);
         final tags = _parseStringList(raw['subject']);
@@ -1201,7 +1484,9 @@ class LocalRecommendationService {
         final uploadedRaw = raw['uploaded'];
         final publishedAt = (uploadedRaw is num && uploadedRaw > 0)
             ? DateTime.fromMillisecondsSinceEpoch(
-                uploadedRaw.round(),
+                uploadedRaw < 100000000000
+                    ? uploadedRaw.round() * 1000
+                    : uploadedRaw.round(),
                 isUtc: true,
               )
             : _parseRelativeDateText(raw['uploadedDate']?.toString());
@@ -1408,8 +1693,11 @@ class LocalRecommendationService {
         .trim();
     final channelId =
         (channelMap?['name'] ?? channelMap?['uuid'])?.toString().trim();
-    final publishedRaw =
-        (raw['publishedAt'] ?? raw['createdAt'])?.toString().trim();
+    final publishedRaw = (raw['publishedAt'] ??
+            raw['originallyPublishedAt'] ??
+            raw['createdAt'])
+        ?.toString()
+        .trim();
     final duration = _parseFlexibleDuration(raw['duration']);
     final description =
         (raw['description'] ?? raw['truncatedDescription'])?.toString().trim();
@@ -1565,6 +1853,7 @@ class LocalRecommendationService {
             'publicdate',
             'addeddate',
             'date',
+            'year',
             'runtime',
             'description',
             'subject',
@@ -1598,7 +1887,8 @@ class LocalRecommendationService {
         final creator = creatorRaw ?? 'Internet Archive';
         final rawDate = _firstString(raw['publicdate']) ??
             _firstString(raw['addeddate']) ??
-            _firstString(raw['date']);
+            _firstString(raw['date']) ??
+            _firstString(raw['year']);
         final duration = _parseFlexibleDuration(_firstString(raw['runtime']));
         final description = _firstString(raw['description']);
         final tags = _parseStringList(raw['subject']);
@@ -1638,6 +1928,9 @@ class LocalRecommendationService {
     if (value is String) {
       final trimmed = value.trim();
       return trimmed.isNotEmpty ? trimmed : null;
+    }
+    if (value is num) {
+      return value.toString();
     }
     if (value is List && value.isNotEmpty) {
       return _firstString(value.first);

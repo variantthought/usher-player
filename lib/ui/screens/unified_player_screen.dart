@@ -1182,17 +1182,22 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         });
         return;
       }
-      await _hydrateWatchMetadataAndRecordHistory(
-        route,
-        nonce: nonce,
-        title: _resolvedTitle,
-        channelName: _resolvedChannelName,
-        channelId: _resolvedChannelId,
-        thumbnailUrl: _resolvedThumbnailUrl,
-        description: _resolvedDescription,
-        tags: _resolvedTags,
+      // Route directly to PrivacyDmPlayer; hydrate watch metadata in the background
+      // so any metadata API failure never blocks or silences playback.
+      unawaited(
+        _hydrateWatchMetadataAndRecordHistory(
+          route,
+          nonce: nonce,
+          title: _resolvedTitle,
+          channelName: _resolvedChannelName,
+          channelId: _resolvedChannelId,
+          thumbnailUrl: _resolvedThumbnailUrl,
+          description: _resolvedDescription,
+          tags: _resolvedTags,
+        ).then((_) {
+          if (mounted && nonce == _loadNonce) setState(() {});
+        }).catchError((_) {}),
       );
-      if (mounted && nonce == _loadNonce) setState(() {});
       return;
     }
 

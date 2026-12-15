@@ -36,6 +36,8 @@ class VideoItem {
     this.isPossibleAi = false,
   });
 
+  int get durationSeconds => duration?.inSeconds ?? 0;
+
   VideoItem copyWith({
     String? id,
     String? title,
@@ -99,8 +101,9 @@ class VideoItem {
       orElse: () => VideoPlatform.unknown,
     );
 
-    final durationSeconds = json['durationSeconds'] as int?;
-    final publishedRaw = json['publishedAt'] as String?;
+    final durationRaw = json['durationSeconds'];
+    final durationSeconds = durationRaw is num ? durationRaw.round() : null;
+    final publishedRaw = json['publishedAt']?.toString();
 
     return VideoItem(
       id: json['id'] as String? ?? '',
@@ -157,7 +160,10 @@ class VideoItem {
 
     final durationRaw = json['duration'];
     final durationSec = durationRaw is num ? durationRaw.round() : null;
-    final publishedRaw = (json['publishedAt'] ?? json['createdAt']) as String?;
+    final publishedRaw = (json['publishedAt'] ??
+            json['originallyPublishedAt'] ??
+            json['createdAt'])
+        ?.toString();
     final rawTags = json['tags'] as List<dynamic>?;
     final parsedTags = rawTags?.map((e) => e.toString()).toList() ?? const [];
     final title = json['name'] as String? ?? 'Untitled PeerTube Video';
@@ -203,7 +209,9 @@ class VideoItem {
     final id = (json['id'] ?? '').toString();
     final durationRaw = json['duration'];
     final durationSec = durationRaw is num ? durationRaw.round() : null;
-    final createdTime = json['created_time'] as int?;
+    final createdTimeRaw = json['created_time'];
+    final createdTime =
+        createdTimeRaw is num ? createdTimeRaw.round() : null;
     final rawTags = json['tags'] as List<dynamic>?;
     final parsedTags = rawTags?.map((e) => e.toString()).toList() ?? const [];
     final title = json['title'] as String? ?? 'Untitled Dailymotion Video';
@@ -234,7 +242,7 @@ class VideoItem {
       duration: (durationSec != null && durationSec > 0)
           ? Duration(seconds: durationSec)
           : null,
-      publishedAt: createdTime != null
+      publishedAt: (createdTime != null && createdTime > 0)
           ? DateTime.fromMillisecondsSinceEpoch(createdTime * 1000, isUtc: true)
           : null,
       description: description,
