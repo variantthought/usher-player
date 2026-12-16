@@ -87,10 +87,48 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         (c) => c.platform == VideoPlatform.twitch,
       );
 
+  bool _isPlatformChipVisible(String platformKey) {
+    switch (platformKey) {
+      case 'all':
+        return true;
+      case 'twitch':
+        return _canShowTwitchInFeed;
+      case 'youtube':
+        return widget.library.isProviderEnabled('youtube');
+      case 'peertube':
+        return widget.library.isProviderEnabled('peertube');
+      case 'odysee':
+        return widget.library.isProviderEnabled('odysee');
+      case 'archive':
+        return widget.library.isProviderEnabled('archive');
+      default:
+        return false;
+    }
+  }
+
+  bool _isItemAllowedByProviderSettings(VideoItem item) {
+    if (item.instanceHost == 'archive.org' ||
+        item.originalUrl.contains('archive.org/')) {
+      return widget.library.isProviderEnabled('archive');
+    }
+    switch (item.source) {
+      case VideoPlatform.youtube:
+        return widget.library.isProviderEnabled('youtube');
+      case VideoPlatform.peertube:
+        return widget.library.isProviderEnabled('peertube');
+      case VideoPlatform.odysee:
+        return widget.library.isProviderEnabled('odysee');
+      case VideoPlatform.twitch:
+        return _canShowTwitchInFeed;
+      case VideoPlatform.directStream:
+      case VideoPlatform.unknown:
+        return true;
+    }
+  }
+
   Future<void> _loadFeed({String? explicitQuery}) async {
     if (!mounted) return;
-    final showTwitch = _canShowTwitchInFeed;
-    if (_selectedPlatform == 'twitch' && !showTwitch) {
+    if (!_isPlatformChipVisible(_selectedPlatform)) {
       _selectedPlatform = 'all';
     }
     setState(() {
@@ -113,7 +151,8 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
 
       final extraItems = <VideoItem>[];
       if (queryText.isEmpty) {
-        if (_selectedPlatform == 'all' || _selectedPlatform == 'peertube') {
+        if ((_selectedPlatform == 'all' || _selectedPlatform == 'peertube') &&
+            widget.library.isProviderEnabled('peertube')) {
           final ptProvider = PeerTubeProvider(vault: widget.vault);
           for (final host in connectedHosts.take(2)) {
             try {
@@ -129,7 +168,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       final combined = <VideoItem>[];
       final seenUrls = <String>{};
       for (final item in [...extraItems, ...results]) {
-        if (item.source == VideoPlatform.twitch && !showTwitch) continue;
+        if (!_isItemAllowedByProviderSettings(item)) continue;
         if (widget.library.isBlockedVideo(item)) continue;
         if (!widget.library.includeShorts &&
             LocalRecommendationService.isShortVideo(item)) {
@@ -398,17 +437,21 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       (c) => c.platform == VideoPlatform.twitch,
     );
     final showTwitchChip = twitchEnabled && hasFavoriteTwitch;
-    if (_selectedPlatform == 'twitch' && !showTwitchChip) {
+    final showYouTubeChip = widget.library.isProviderEnabled('youtube');
+    final showPeerTubeChip = widget.library.isProviderEnabled('peertube');
+    final showOdyseeChip = widget.library.isProviderEnabled('odysee');
+    final showArchiveChip = widget.library.isProviderEnabled('archive');
+
+    if (!_isPlatformChipVisible(_selectedPlatform)) {
       _selectedPlatform = 'all';
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _loadFeed();
       });
-    } else if (!showTwitchChip &&
-        _items.any((v) => v.source == VideoPlatform.twitch)) {
+    } else if (_items.any((v) => !_isItemAllowedByProviderSettings(v))) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         setState(() {
-          _items.removeWhere((v) => v.source == VideoPlatform.twitch);
+          _items.removeWhere((v) => !_isItemAllowedByProviderSettings(v));
         });
       });
     }
@@ -511,14 +554,22 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                   const SizedBox(width: 8),
                   _buildFilterChip('Twitch', 'twitch'),
                 ],
-                const SizedBox(width: 8),
-                _buildFilterChip('YouTube', 'youtube'),
-                const SizedBox(width: 8),
-                _buildFilterChip('PeerTube', 'peertube'),
-                const SizedBox(width: 8),
-                _buildFilterChip('Odysee', 'odysee'),
-                const SizedBox(width: 8),
-                _buildFilterChip('Archive', 'archive'),
+                if (showYouTubeChip) ...[
+                  const SizedBox(width: 8),
+                  _buildFilterChip('YouTube', 'youtube'),
+                ],
+                if (showPeerTubeChip) ...[
+                  const SizedBox(width: 8),
+                  _buildFilterChip('PeerTube', 'peertube'),
+                ],
+                if (showOdyseeChip) ...[
+                  const SizedBox(width: 8),
+                  _buildFilterChip('Odysee', 'odysee'),
+                ],
+                if (showArchiveChip) ...[
+                  const SizedBox(width: 8),
+                  _buildFilterChip('Archive', 'archive'),
+                ],
               ],
             ),
           ),

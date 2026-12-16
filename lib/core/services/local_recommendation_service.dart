@@ -773,16 +773,19 @@ class LocalRecommendationService {
 
     final topicFutures = <Future<List<VideoItem>>>[];
 
-    if (normalizedFilter == 'all' || normalizedFilter == 'youtube') {
+    if ((normalizedFilter == 'all' || normalizedFilter == 'youtube') &&
+        library.isProviderEnabled('youtube')) {
       topicFutures.add(_searchYouTubeMirrors(upstreamQuery));
     }
-    if (normalizedFilter == 'all' || normalizedFilter == 'peertube') {
+    if ((normalizedFilter == 'all' || normalizedFilter == 'peertube') &&
+        library.isProviderEnabled('peertube')) {
       final hosts = connectedPeerTubeHosts.isNotEmpty
           ? connectedPeerTubeHosts
           : _defaultPeerTubeHosts;
       topicFutures.add(_searchPeerTube(upstreamQuery, hosts));
     }
-    if (normalizedFilter == 'all' || normalizedFilter == 'odysee') {
+    if ((normalizedFilter == 'all' || normalizedFilter == 'odysee') &&
+        library.isProviderEnabled('odysee')) {
       topicFutures.add(
         _odyseeProvider.searchVideos(
           upstreamQuery,
@@ -792,7 +795,7 @@ class LocalRecommendationService {
     }
     // Exclude Internet Archive from default mixed "All" Feed; only query
     // archive.org when the user explicitly selects the "Archive" chip.
-    if (normalizedFilter == 'archive') {
+    if (normalizedFilter == 'archive' && library.isProviderEnabled('archive')) {
       topicFutures.add(_searchInternetArchive(effectiveQuery));
     }
 
@@ -882,9 +885,12 @@ class LocalRecommendationService {
   ) {
     if (normalizedFilter == 'all') {
       return channel.instanceHost != 'archive.org' &&
-          (channel.platform == VideoPlatform.youtube ||
-              channel.platform == VideoPlatform.peertube ||
-              channel.platform == VideoPlatform.odysee ||
+          ((channel.platform == VideoPlatform.youtube &&
+                  library.isProviderEnabled('youtube')) ||
+              (channel.platform == VideoPlatform.peertube &&
+                  library.isProviderEnabled('peertube')) ||
+              (channel.platform == VideoPlatform.odysee &&
+                  library.isProviderEnabled('odysee')) ||
               (channel.platform == VideoPlatform.twitch &&
                   _shouldFetchFavoriteTwitch));
     }
@@ -893,16 +899,20 @@ class LocalRecommendationService {
           _shouldFetchFavoriteTwitch;
     }
     if (normalizedFilter == 'youtube') {
-      return channel.platform == VideoPlatform.youtube;
+      return channel.platform == VideoPlatform.youtube &&
+          library.isProviderEnabled('youtube');
     }
     if (normalizedFilter == 'peertube') {
-      return channel.platform == VideoPlatform.peertube;
+      return channel.platform == VideoPlatform.peertube &&
+          library.isProviderEnabled('peertube');
     }
     if (normalizedFilter == 'odysee') {
-      return channel.platform == VideoPlatform.odysee;
+      return channel.platform == VideoPlatform.odysee &&
+          library.isProviderEnabled('odysee');
     }
     if (normalizedFilter == 'archive') {
-      return channel.instanceHost == 'archive.org';
+      return channel.instanceHost == 'archive.org' &&
+          library.isProviderEnabled('archive');
     }
     return false;
   }

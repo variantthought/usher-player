@@ -486,7 +486,8 @@ class _LibraryScreenState extends State<LibraryScreen>
               _buildProviderSwitchTile(
                 providerKey: 'twitch',
                 title: 'Twitch (Links)',
-                subtitle: 'Paste or share twitch.tv and clips.twitch.tv links',
+                subtitle:
+                    'Paste/share links & show starred Twitch channels in Feed',
               ),
             ],
           ),
