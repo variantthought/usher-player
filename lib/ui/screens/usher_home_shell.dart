@@ -249,7 +249,7 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
                     label: 'Feed',
                   ),
                   NavigationDestination(
-                    icon: Icon(Icons.theaters_outlined, color: Colors.amber),
+                    icon: Icon(Icons.theaters_outlined, color: Colors.white60),
                     selectedIcon: Icon(Icons.theaters, color: Colors.amber),
                     label: 'Premier',
                   ),
