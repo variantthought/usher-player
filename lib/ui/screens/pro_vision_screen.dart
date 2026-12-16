@@ -50,7 +50,7 @@ class ProVisionScreen extends StatelessWidget {
           _buildOpenCoreCard(),
           const SizedBox(height: 20),
           _buildSectionHeader(
-            title: 'Six Exclusive Capabilities in Usher Pro',
+            title: 'Usher Pro Capabilities',
             badge: 'com.usherplayer.pro',
           ),
           const SizedBox(height: 8),
@@ -61,59 +61,52 @@ class ProVisionScreen extends StatelessWidget {
           const SizedBox(height: 12),
           const _CapabilityCard(
             icon: Icons.dns_rounded,
-            title: '1. Personal Media Servers',
+            title: 'Self-Hosted Media Servers',
             description:
-                'Stream directly on-device from self-hosted Jellyfin, Emby, Plex, Immich, Navidrome / Subsonic, or local NAS / WebDAV libraries via NativeStreamPlayer.',
+                'Connect and stream directly via NativeStreamPlayer from self-hosted Jellyfin, Emby, Plex, Immich, and local NAS / WebDAV shares.',
           ),
           const SizedBox(height: 10),
           const _CapabilityCard(
             icon: Icons.view_module_rounded,
-            title: '2. Unified 2:3 Cinema Poster Shelf',
+            title: 'Unified 2:3 Cinema Poster Shelf',
             description:
-                'Browse Continue Watching, Movies, and TV Series in a dedicated 2:3 vertical theater poster grid with season/episode pickers, kept separate from the fast 16:9 daily web Feed.',
-          ),
-          const SizedBox(height: 10),
-          const _CapabilityCard(
-            icon: Icons.queue_music_rounded,
-            title: '3. Cross-Source Named Playlists & Auto-Advance',
-            description:
-                'Create, rename, and delete multiple local playlists (stored separately from Watch History) mixing your private server movies, series, or music tracks with YouTube, PeerTube, Odysee, and Internet Archive streams—complete with an "Up Next" queue bar and automatic next-item advance.',
-          ),
-          const SizedBox(height: 10),
-          const _CapabilityCard(
-            icon: Icons.radio_rounded,
-            title: '4. Radio / Screen-Blackout Mode (📻) & Data Saver',
-            description:
-                'Listen in a dark room, in your pocket, or on mobile data without burning OLED pixels or battery:',
-            bullets: [
-              'Pure #000000 OLED Blackout Curtain: Covers the screen in pitch-black with immersive fullscreen and touch-lock so OLED pixels turn off completely while audio keeps playing across playlists.',
-              'Effortless Wake & Smart PiP Handoff: Double-tap anywhere on the black screen (or press Android Back) to return to normal video view; minimizing to apps like WhatsApp automatically lifts the curtain into a floating 16:9 Picture-in-Picture mini-window.',
-              'Data Saver & Lock-Screen Audio: Switches self-hosted servers (Jellyfin, Navidrome, Immich, NAS) and open streams (PeerTube, Internet Archive) to audio-only / lowest-bitrate tracks with true hardware lock-screen audio, while keeping YouTube embeds policy-safe at low resolution in the foreground.',
-            ],
+                'Browse Continue Watching, Movies, and Series in a dedicated 2:3 vertical theater poster shelf—kept cleanly separate from the fast 16:9 daily Feed.',
           ),
           const SizedBox(height: 10),
           const _CapabilityCard(
             icon: Icons.push_pin_rounded,
-            title: '5. Pin Web Classics to Your Cinema',
+            title: 'Pin Web Classics to Cinema',
             description:
-                'Pin full-length public-domain movies, series, or VODs from Internet Archive (archive.org), YouTube, PeerTube, Odysee, and Twitch onto your 2:3 Cinema poster shelf alongside private server titles—using zero local disk space.',
+                'Pin full-length public-domain movies and series from Internet Archive, YouTube, PeerTube, and Odysee directly onto your 2:3 Cinema shelf with zero local disk space and crisp source badges.',
             sourceBadges: [
               _SourceBadge(label: 'ARCHIVE', color: Color(0xFF2E7D32)),
               _SourceBadge(label: 'YT', color: Color(0xFFB71C1C)),
               _SourceBadge(label: 'PEERTUBE', color: Color(0xFFE65100)),
               _SourceBadge(label: 'ODYSEE', color: Color(0xFFC2185B)),
-              _SourceBadge(label: 'TWITCH', color: Color(0xFF6441A5)),
               _SourceBadge(label: 'JELLYFIN', color: Color(0xFF5E35B1)),
-              _SourceBadge(label: 'NAVIDROME', color: Color(0xFF1565C0)),
               _SourceBadge(label: 'NAS', color: Color(0xFF00695C)),
             ],
           ),
           const SizedBox(height: 10),
           const _CapabilityCard(
             icon: Icons.search_rounded,
-            title: '6. Cross-Library Theater Search',
+            title: 'Cross-Library Theater Search',
             description:
-                'Search your home media servers and public web archives simultaneously in a single unified query.',
+                'Search across your private home media servers and pinned public archives simultaneously in one unified theater search bar.',
+          ),
+          const SizedBox(height: 10),
+          const _CapabilityCard(
+            icon: Icons.playlist_play_rounded,
+            title: 'Cross-Source Named Playlists',
+            description:
+                'Create, rename, and delete multiple named playlists (separate from Watch History) mixing private server movies, series, or tracks with YouTube, PeerTube, Odysee, and Internet Archive streams with continuous Up Next auto-advance.',
+          ),
+          const SizedBox(height: 10),
+          const _CapabilityCard(
+            icon: Icons.radio_rounded,
+            title: 'Radio / Screen-Blackout Mode',
+            description:
+                'Pure #000000 OLED blackout curtain with touch-lock (double-tap or press Back to wake; auto-lifts into floating PiP when switching apps), audio-only/low-bitrate lock-screen playback on self-hosted servers and open streams, and low-resolution foreground playback on YouTube.',
           ),
           const SizedBox(height: 20),
           _buildGitHubCard(context),
@@ -165,7 +158,7 @@ class ProVisionScreen extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'USHER PREMIER — THE PRO VISION',
+                      'USHER PREMIER VISION',
                       style: TextStyle(
                         color: Colors.amber,
                         fontSize: 11.5,
@@ -175,7 +168,7 @@ class ProVisionScreen extends StatelessWidget {
                     ),
                     SizedBox(height: 2),
                     Text(
-                      'com.usherplayer.pro',
+                      'Open-Core Architecture',
                       style: TextStyle(
                         color: Colors.white,
                         fontSize: 16.5,
@@ -189,7 +182,7 @@ class ProVisionScreen extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           const Text(
-            'One calm, private theater room unifying your personal media servers with public-domain cinema—zero ads, zero tracking, zero cloud accounts.',
+            'One calm, private theater experience unifying open web video with your personal media servers—built with zero ads, zero tracking, and zero cloud accounts.',
             style: TextStyle(
               color: Colors.white,
               fontSize: 13.5,
@@ -235,7 +228,7 @@ class ProVisionScreen extends StatelessWidget {
               SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'FAIR, SYMBOLIC PRICING — \$1 ONE-TIME UPGRADE',
+                  'USHER FREE (APACHE 2.0) VS. USHER PRO (\$1 ONE-TIME)',
                   style: TextStyle(
                     color: Colors.amber,
                     fontSize: 12,
@@ -248,7 +241,7 @@ class ProVisionScreen extends StatelessWidget {
           ),
           SizedBox(height: 10),
           Text(
-            'Usher Free stays 100% free and open-source (Apache 2.0) forever—with isolated privacy playback, local watch history, bookmarks, and multi-platform discovery.',
+            'Usher Free stays 100% free and open-source under the Apache 2.0 license forever—with isolated privacy playback, local watch history, bookmarks, and multi-platform discovery.',
             style: TextStyle(
               color: Colors.white,
               fontSize: 13,
@@ -257,7 +250,7 @@ class ProVisionScreen extends StatelessWidget {
           ),
           SizedBox(height: 8),
           Text(
-            'Usher Pro (com.usherplayer.pro) is offered as a separate companion edition at a symbolic \$1 one-time price (~\$0.99 base store tier)—no subscriptions, no ads, and no cloud accounts.',
+            'Usher Pro (com.usherplayer.pro) is a separate companion edition offered at a symbolic \$1 one-time upgrade—no subscriptions, no ads, and no tracking.',
             style: TextStyle(
               color: Colors.white70,
               fontSize: 13,
@@ -465,14 +458,12 @@ class _CapabilityCard extends StatelessWidget {
   final IconData icon;
   final String title;
   final String description;
-  final List<String> bullets;
   final List<_SourceBadge> sourceBadges;
 
   const _CapabilityCard({
     required this.icon,
     required this.title,
     required this.description,
-    this.bullets = const [],
     this.sourceBadges = const [],
   });
 
@@ -518,37 +509,6 @@ class _CapabilityCard extends StatelessWidget {
                     height: 1.4,
                   ),
                 ),
-                if (bullets.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  for (final bullet in bullets)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 5),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            '• ',
-                            style: TextStyle(
-                              color: Colors.amber,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
-                              height: 1.4,
-                            ),
-                          ),
-                          Expanded(
-                            child: Text(
-                              bullet,
-                              style: const TextStyle(
-                                color: Colors.white60,
-                                fontSize: 12.5,
-                                height: 1.4,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                ],
                 if (sourceBadges.isNotEmpty) ...[
                   const SizedBox(height: 10),
                   Wrap(
