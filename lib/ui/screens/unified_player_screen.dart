@@ -1924,17 +1924,17 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                 ),
                 const SizedBox(height: 8),
                 const Text(
-                  'Twitch Playback Disabled',
+                  'Twitch is turned off in Library > Preferences',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     color: Colors.white,
-                    fontSize: 14.5,
+                    fontSize: 14,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
                 const SizedBox(height: 4),
                 const Text(
-                  'Twitch (Links) is turned off in Library > Preferences. Enable it to play this Twitch link inside Usher.',
+                  'Tap below to enable Twitch (Links) and play this link inside Usher.',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     color: Colors.white70,

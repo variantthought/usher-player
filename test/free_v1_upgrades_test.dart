@@ -523,9 +523,9 @@ void main() {
       );
     });
 
-    test('LocalLibrary.defaultEnabledProviders includes twitch enabled by default',
+    test('LocalLibrary.defaultEnabledProviders defaults twitch to false (opt-in)',
         () {
-      expect(LocalLibrary.defaultEnabledProviders['twitch'], isTrue);
+      expect(LocalLibrary.defaultEnabledProviders['twitch'], isFalse);
       expect(LocalLibrary.defaultEnabledProviders['youtube'], isTrue);
       expect(LocalLibrary.defaultEnabledProviders['peertube'], isTrue);
       expect(LocalLibrary.defaultEnabledProviders['odysee'], isTrue);

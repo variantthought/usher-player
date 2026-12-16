@@ -150,7 +150,7 @@ class LocalLibrary {
     'odysee': true,
     'dailymotion': false,
     'archive': true,
-    'twitch': true,
+    'twitch': false,
   };
 
   List<VideoItem> _bookmarks = [];
