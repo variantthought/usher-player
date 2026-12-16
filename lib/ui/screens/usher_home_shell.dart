@@ -9,7 +9,6 @@ import 'library_screen.dart';
 import 'server_login_screen.dart';
 import 'subscriptions_feed_screen.dart';
 import 'unified_player_screen.dart';
-import 'vision_pro_screen.dart';
 
 class UsherHomeShell extends StatefulWidget {
   final String? initialSharedUrl;
@@ -136,7 +135,6 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
       ServerLoginScreen(
         peerTubeProvider: _peerTubeProvider,
       ),
-      const VisionProScreen(),
     ];
 
     return Scaffold(
@@ -175,11 +173,6 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
                   icon: Icon(Icons.dns_outlined, color: Colors.white60),
                   selectedIcon: Icon(Icons.dns, color: Colors.amber),
                   label: 'Servers',
-                ),
-                NavigationDestination(
-                  icon: Icon(Icons.auto_awesome_outlined, color: Colors.white60),
-                  selectedIcon: Icon(Icons.auto_awesome, color: Colors.amber),
-                  label: 'Usher Pro',
                 ),
               ],
             ),
