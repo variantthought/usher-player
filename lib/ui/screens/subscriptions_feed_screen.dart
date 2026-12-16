@@ -81,8 +81,18 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     }
   }
 
+  bool get _canShowTwitchInFeed =>
+      widget.library.enabledProviders['twitch'] == true &&
+      widget.library.favoriteChannels.any(
+        (c) => c.platform == VideoPlatform.twitch,
+      );
+
   Future<void> _loadFeed({String? explicitQuery}) async {
     if (!mounted) return;
+    final showTwitch = _canShowTwitchInFeed;
+    if (_selectedPlatform == 'twitch' && !showTwitch) {
+      _selectedPlatform = 'all';
+    }
     setState(() {
       _isLoading = true;
       _errorMessage = null;
@@ -119,6 +129,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       final combined = <VideoItem>[];
       final seenUrls = <String>{};
       for (final item in [...extraItems, ...results]) {
+        if (item.source == VideoPlatform.twitch && !showTwitch) continue;
         if (widget.library.isBlockedVideo(item)) continue;
         if (!widget.library.includeShorts &&
             LocalRecommendationService.isShortVideo(item)) {
@@ -382,6 +393,26 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final twitchEnabled = widget.library.enabledProviders['twitch'] == true;
+    final hasFavoriteTwitch = widget.library.favoriteChannels.any(
+      (c) => c.platform == VideoPlatform.twitch,
+    );
+    final showTwitchChip = twitchEnabled && hasFavoriteTwitch;
+    if (_selectedPlatform == 'twitch' && !showTwitchChip) {
+      _selectedPlatform = 'all';
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _loadFeed();
+      });
+    } else if (!showTwitchChip &&
+        _items.any((v) => v.source == VideoPlatform.twitch)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        setState(() {
+          _items.removeWhere((v) => v.source == VideoPlatform.twitch);
+        });
+      });
+    }
+
     return Scaffold(
       backgroundColor: const Color(0xFF121212),
       appBar: AppBar(
@@ -476,6 +507,10 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
             child: Row(
               children: [
                 _buildFilterChip('All', 'all'),
+                if (showTwitchChip) ...[
+                  const SizedBox(width: 8),
+                  _buildFilterChip('Twitch', 'twitch'),
+                ],
                 const SizedBox(width: 8),
                 _buildFilterChip('YouTube', 'youtube'),
                 const SizedBox(width: 8),

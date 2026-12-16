@@ -14,6 +14,9 @@ class LocalRecommendationService {
       'Mozilla/5.0 (Linux; Android 13; SM-N986B) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 
+  static const String _twitchGqlEndpoint = 'https://gql.twitch.tv/gql';
+  static const String _twitchGqlClientId = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
+
   static const String _defaultFallbackQuery = 'open source documentary';
 
   static const List<String> _invidiousInstances = [
@@ -793,9 +796,10 @@ class LocalRecommendationService {
       topicFutures.add(_searchInternetArchive(effectiveQuery));
     }
 
-    final favoriteFuture = hasExplicitQuery
-        ? Future.value(const <VideoItem>[])
-        : _fetchFavoriteChannelUploads(normalizedFilter);
+    final favoriteFuture =
+        (!hasExplicitQuery || normalizedFilter == 'twitch')
+            ? _fetchFavoriteChannelUploads(normalizedFilter)
+            : Future.value(const <VideoItem>[]);
 
     final results = await Future.wait<dynamic>([
       favoriteFuture,
@@ -826,9 +830,26 @@ class LocalRecommendationService {
       }
     }
 
-    final filtered = quotedPhrases.isNotEmpty
+    var filtered = quotedPhrases.isNotEmpty
         ? filterByQuotedPhrases(merged, quotedPhrases)
         : merged;
+
+    if (hasExplicitQuery &&
+        normalizedFilter == 'twitch' &&
+        quotedPhrases.isEmpty) {
+      final queryTerms = _tokenizeRaw(upstreamQuery);
+      if (queryTerms.isNotEmpty) {
+        filtered = filtered.where((item) {
+          final haystack = [
+            item.title,
+            item.channelName,
+            item.channelId ?? '',
+            item.tags.join(' '),
+          ].join(' ').toLowerCase();
+          return queryTerms.every((term) => haystack.contains(term));
+        }).toList();
+      }
+    }
 
     // Sort newest-first before applying the strict global max-2-per-channel cap
     // so each channel retains its 2 freshest uploads across the entire Feed.
@@ -851,6 +872,10 @@ class LocalRecommendationService {
     );
   }
 
+  bool get _shouldFetchFavoriteTwitch =>
+      library.enabledProviders['twitch'] == true &&
+      library.favoriteChannels.any((c) => c.platform == VideoPlatform.twitch);
+
   bool _channelMatchesFilter(
     FavoriteChannel channel,
     String normalizedFilter,
@@ -859,7 +884,13 @@ class LocalRecommendationService {
       return channel.instanceHost != 'archive.org' &&
           (channel.platform == VideoPlatform.youtube ||
               channel.platform == VideoPlatform.peertube ||
-              channel.platform == VideoPlatform.odysee);
+              channel.platform == VideoPlatform.odysee ||
+              (channel.platform == VideoPlatform.twitch &&
+                  _shouldFetchFavoriteTwitch));
+    }
+    if (normalizedFilter == 'twitch') {
+      return channel.platform == VideoPlatform.twitch &&
+          _shouldFetchFavoriteTwitch;
     }
     if (normalizedFilter == 'youtube') {
       return channel.platform == VideoPlatform.youtube;
@@ -879,10 +910,17 @@ class LocalRecommendationService {
   Future<List<VideoItem>> _fetchFavoriteChannelUploads(
     String normalizedFilter,
   ) async {
-    final favorites = library.favoriteChannels
-        .where((c) => _channelMatchesFilter(c, normalizedFilter))
-        .take(12)
-        .toList();
+    final seenTwitchSlugs = <String>{};
+    final favorites = <FavoriteChannel>[];
+    for (final channel in library.favoriteChannels) {
+      if (!_channelMatchesFilter(channel, normalizedFilter)) continue;
+      if (channel.platform == VideoPlatform.twitch) {
+        final slug = channel.channelId.trim().toLowerCase();
+        if (slug.isEmpty || !seenTwitchSlugs.add(slug)) continue;
+      }
+      favorites.add(channel);
+      if (favorites.length >= 12) break;
+    }
     if (favorites.isEmpty) return const [];
 
     final perChannelLists = await Future.wait(
@@ -918,9 +956,191 @@ class LocalRecommendationService {
       case VideoPlatform.odysee:
         return _fetchOdyseeChannelUploads(channel);
       case VideoPlatform.twitch:
+        return _shouldFetchFavoriteTwitch
+            ? _fetchTwitchFavoriteChannelItems(channel)
+            : Future.value(const []);
       case VideoPlatform.directStream:
       case VideoPlatform.unknown:
         return Future.value(const []);
+    }
+  }
+
+  Future<List<VideoItem>> _fetchTwitchFavoriteChannelItems(
+    FavoriteChannel channel,
+  ) async {
+    if (!_shouldFetchFavoriteTwitch) return const [];
+    final slug = channel.channelId.trim().toLowerCase();
+    if (slug.isEmpty || !RegExp(r'^[a-z0-9_]+$').hasMatch(slug)) {
+      return const [];
+    }
+
+    const gqlQuery = r'''
+      query UsherFavoriteTwitchChannel($login: String!) {
+        user(login: $login) {
+          login
+          displayName
+          profileImageURL(width: 300)
+          stream {
+            id
+            title
+            createdAt
+            previewImageURL(width: 640, height: 360)
+            game {
+              name
+            }
+          }
+          videos(first: 4, sort: TIME) {
+            edges {
+              node {
+                id
+                title
+                publishedAt
+                createdAt
+                lengthSeconds
+                previewThumbnailURL(width: 640, height: 360)
+                game {
+                  name
+                }
+              }
+            }
+          }
+        }
+      }
+    ''';
+
+    try {
+      final res = await http
+          .post(
+            Uri.parse(_twitchGqlEndpoint),
+            headers: const {
+              'Client-ID': _twitchGqlClientId,
+              'Content-Type': 'application/json',
+              'Accept': 'application/json',
+              'User-Agent': _browserUserAgent,
+            },
+            body: jsonEncode({
+              'query': gqlQuery,
+              'variables': {'login': slug},
+            }),
+          )
+          .timeout(const Duration(seconds: 7));
+
+      if (res.statusCode != 200) return const [];
+      final decoded = jsonDecode(res.body);
+      if (decoded is! Map<String, dynamic>) return const [];
+      final data = decoded['data'];
+      if (data is! Map<String, dynamic>) return const [];
+      final user = data['user'];
+      if (user is! Map<String, dynamic>) return const [];
+
+      final login = (user['login']?.toString().trim().toLowerCase() ?? slug);
+      final rawDisplayName = user['displayName']?.toString().trim();
+      final displayName = (rawDisplayName != null && rawDisplayName.isNotEmpty)
+          ? rawDisplayName
+          : (channel.name.trim().isNotEmpty ? channel.name.trim() : login);
+      final profileThumb = user['profileImageURL']?.toString().trim() ?? '';
+
+      final items = <VideoItem>[];
+
+      final stream = user['stream'];
+      if (stream is Map<String, dynamic>) {
+        final rawTitle = stream['title']?.toString().trim() ?? '';
+        final title = rawTitle.isNotEmpty
+            ? 'LIVE: $rawTitle'
+            : '$displayName — Live on Twitch';
+        final rawThumb = (stream['previewImageURL']?.toString().trim() ?? '')
+            .replaceAll('%{width}', '640')
+            .replaceAll('%{height}', '360')
+            .replaceAll('{width}', '640')
+            .replaceAll('{height}', '360');
+        final thumbUrl = rawThumb.isNotEmpty ? rawThumb : profileThumb;
+        final createdAt = _parseFlexibleDate(stream['createdAt']?.toString()) ??
+            DateTime.now().toUtc();
+        final gameMap = stream['game'];
+        final gameName = gameMap is Map<String, dynamic>
+            ? (gameMap['name']?.toString().trim() ?? '')
+            : '';
+        final tags = gameName.isNotEmpty ? <String>[gameName] : const <String>[];
+
+        items.add(
+          VideoItem(
+            id: 'twitch_live_$login',
+            title: title,
+            channelName: displayName,
+            channelId: login,
+            thumbnailUrl: thumbUrl,
+            originalUrl: 'https://www.twitch.tv/$login',
+            instanceHost: 'twitch.tv',
+            publishedAt: createdAt,
+            tags: tags,
+            source: VideoPlatform.twitch,
+            isPossibleAi: AiContentDetector.isPossibleAiMetadata(
+              title: rawTitle,
+              tags: tags,
+            ),
+          ),
+        );
+      }
+
+      final videosMap = user['videos'];
+      final edges = videosMap is Map<String, dynamic>
+          ? (videosMap['edges'] as List<dynamic>? ?? const [])
+          : const <dynamic>[];
+
+      for (final edge in edges) {
+        if (edge is! Map<String, dynamic>) continue;
+        final node = edge['node'];
+        if (node is! Map<String, dynamic>) continue;
+
+        final vodId = node['id']?.toString().trim() ?? '';
+        if (vodId.isEmpty) continue;
+
+        final vodTitle = node['title']?.toString().trim();
+        final cleanTitle = (vodTitle != null && vodTitle.isNotEmpty)
+            ? vodTitle
+            : '$displayName — Twitch VOD';
+        final rawThumb =
+            (node['previewThumbnailURL']?.toString().trim() ?? '')
+                .replaceAll('%{width}', '640')
+                .replaceAll('%{height}', '360')
+                .replaceAll('{width}', '640')
+                .replaceAll('{height}', '360');
+        final thumbUrl = rawThumb.isNotEmpty ? rawThumb : profileThumb;
+        final duration = _parseFlexibleDuration(node['lengthSeconds']);
+        final publishedAt = _parseFlexibleDate(
+          node['publishedAt']?.toString() ?? node['createdAt']?.toString(),
+        );
+        final gameMap = node['game'];
+        final gameName = gameMap is Map<String, dynamic>
+            ? (gameMap['name']?.toString().trim() ?? '')
+            : '';
+        final tags = gameName.isNotEmpty ? <String>[gameName] : const <String>[];
+
+        final vodItem = VideoItem(
+          id: 'twitch_vod_$vodId',
+          title: cleanTitle,
+          channelName: displayName,
+          channelId: login,
+          thumbnailUrl: thumbUrl,
+          originalUrl: 'https://www.twitch.tv/videos/$vodId',
+          instanceHost: 'twitch.tv',
+          duration: duration,
+          publishedAt: publishedAt,
+          tags: tags,
+          source: VideoPlatform.twitch,
+          isPossibleAi: AiContentDetector.isPossibleAiMetadata(
+            title: cleanTitle,
+            tags: tags,
+          ),
+        );
+        if (!library.includeShorts && isShortVideo(vodItem)) continue;
+        items.add(vodItem);
+      }
+
+      sortNewestFirst(items);
+      return items.take(favoriteChannelUploadLimit).toList();
+    } catch (_) {
+      return const [];
     }
   }
 

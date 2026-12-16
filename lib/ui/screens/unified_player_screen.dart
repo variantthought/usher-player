@@ -61,6 +61,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       'Mozilla/5.0 (Linux; Android 13; SM-N986B) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 
+  static const String _twitchGqlEndpoint = 'https://gql.twitch.tv/gql';
+  static const String _twitchGqlClientId = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
+
   static const List<String> _invidiousMetaMirrors = [
     'https://inv.nadeko.net',
     'https://yewtu.be',
@@ -378,10 +381,181 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       case VideoPlatform.odysee:
         return _fetchOdyseeMetadata(route);
       case VideoPlatform.twitch:
-        return _buildTwitchLocalMetadata(route);
+        return _fetchTwitchMetadata(route);
       case VideoPlatform.directStream:
       case VideoPlatform.unknown:
         return _emptyMetadata;
+    }
+  }
+
+  Future<_ResolvedVideoMetadata> _fetchTwitchMetadata(
+    ParsedVideoRoute route,
+  ) async {
+    final fallback = _buildTwitchLocalMetadata(route);
+    final id = route.videoId.trim();
+    if (id.isEmpty) return fallback;
+
+    final type = route.twitchType ?? TwitchRouteType.channel;
+    late final String gqlQuery;
+    late final Map<String, dynamic> variables;
+
+    switch (type) {
+      case TwitchRouteType.channel:
+        gqlQuery = r'''
+          query UsherTwitchChannelMeta($login: String!) {
+            user(login: $login) {
+              login
+              displayName
+              profileImageURL(width: 300)
+              stream {
+                title
+                previewImageURL(width: 640, height: 360)
+              }
+            }
+          }
+        ''';
+        variables = {'login': id.toLowerCase()};
+        break;
+      case TwitchRouteType.video:
+        gqlQuery = r'''
+          query UsherTwitchVideoMeta($id: ID!) {
+            video(id: $id) {
+              id
+              title
+              previewThumbnailURL(width: 640, height: 360)
+              owner {
+                login
+                displayName
+                profileImageURL(width: 300)
+              }
+            }
+          }
+        ''';
+        variables = {'id': id};
+        break;
+      case TwitchRouteType.clip:
+        gqlQuery = r'''
+          query UsherTwitchClipMeta($slug: ID!) {
+            clip(slug: $slug) {
+              id
+              title
+              thumbnailURL
+              broadcaster {
+                login
+                displayName
+                profileImageURL(width: 300)
+              }
+            }
+          }
+        ''';
+        variables = {'slug': id};
+        break;
+    }
+
+    try {
+      final res = await http
+          .post(
+            Uri.parse(_twitchGqlEndpoint),
+            headers: const {
+              'Client-ID': _twitchGqlClientId,
+              'Content-Type': 'application/json',
+              'Accept': 'application/json',
+              'User-Agent': _browserUserAgent,
+            },
+            body: jsonEncode({
+              'query': gqlQuery,
+              'variables': variables,
+            }),
+          )
+          .timeout(const Duration(seconds: 6));
+
+      if (res.statusCode != 200) return fallback;
+      final decoded = jsonDecode(res.body);
+      if (decoded is! Map<String, dynamic>) return fallback;
+      final data = decoded['data'];
+      if (data is! Map<String, dynamic>) return fallback;
+
+      String? cleanThumb(String? raw) {
+        final t = (raw ?? '')
+            .trim()
+            .replaceAll('%{width}', '640')
+            .replaceAll('%{height}', '360')
+            .replaceAll('{width}', '640')
+            .replaceAll('{height}', '360');
+        return t.isNotEmpty ? t : null;
+      }
+
+      if (type == TwitchRouteType.channel) {
+        final user = data['user'];
+        if (user is! Map<String, dynamic>) return fallback;
+        final login =
+            (user['login']?.toString().trim().toLowerCase() ?? id.toLowerCase());
+        final displayName = user['displayName']?.toString().trim();
+        final resolvedName =
+            (displayName != null && displayName.isNotEmpty) ? displayName : login;
+        final stream = user['stream'] as Map<String, dynamic>?;
+        final streamTitle = stream?['title']?.toString().trim();
+        final thumb = cleanThumb(stream?['previewImageURL']?.toString()) ??
+            cleanThumb(user['profileImageURL']?.toString());
+        return (
+          title: (streamTitle != null && streamTitle.isNotEmpty)
+              ? streamTitle
+              : '$resolvedName — Twitch Live',
+          channelName: resolvedName,
+          channelId: login,
+          thumbnailUrl: thumb,
+          instanceHost: 'twitch.tv',
+          description: null,
+          tags: const <String>[],
+          isPeerTubeAiFlagged: false,
+        );
+      }
+
+      if (type == TwitchRouteType.video) {
+        final video = data['video'];
+        if (video is! Map<String, dynamic>) return fallback;
+        final owner = video['owner'] as Map<String, dynamic>?;
+        final login = owner?['login']?.toString().trim().toLowerCase();
+        final displayName = owner?['displayName']?.toString().trim();
+        final title = video['title']?.toString().trim();
+        final thumb = cleanThumb(video['previewThumbnailURL']?.toString()) ??
+            cleanThumb(owner?['profileImageURL']?.toString());
+        return (
+          title: (title != null && title.isNotEmpty) ? title : fallback.title,
+          channelName: (displayName != null && displayName.isNotEmpty)
+              ? displayName
+              : (login != null && login.isNotEmpty ? login : fallback.channelName),
+          channelId: (login != null && login.isNotEmpty) ? login : null,
+          thumbnailUrl: thumb,
+          instanceHost: 'twitch.tv',
+          description: null,
+          tags: const <String>[],
+          isPeerTubeAiFlagged: false,
+        );
+      }
+
+      final clip = data['clip'];
+      if (clip is! Map<String, dynamic>) return fallback;
+      final broadcaster = clip['broadcaster'] as Map<String, dynamic>?;
+      final login = broadcaster?['login']?.toString().trim().toLowerCase();
+      final displayName = broadcaster?['displayName']?.toString().trim();
+      final title = clip['title']?.toString().trim();
+      final thumb = cleanThumb(clip['thumbnailURL']?.toString()) ??
+          cleanThumb(broadcaster?['profileImageURL']?.toString());
+      return (
+        title: (title != null && title.isNotEmpty) ? title : fallback.title,
+        channelName: (displayName != null && displayName.isNotEmpty)
+            ? displayName
+            : (login != null && login.isNotEmpty ? login : fallback.channelName),
+        channelId: (login != null && login.isNotEmpty) ? login : null,
+        thumbnailUrl: thumb,
+        instanceHost: 'twitch.tv',
+        description: null,
+        tags: const <String>[],
+        isPeerTubeAiFlagged: false,
+      );
+    } catch (_) {
+      return fallback;
     }
   }
 
@@ -1066,6 +1240,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         (route.platform == VideoPlatform.youtube ||
             route.platform == VideoPlatform.peertube ||
             route.platform == VideoPlatform.odysee ||
+            route.platform == VideoPlatform.twitch ||
             _isArchiveOrgDetailsUrl(route.originalUrl));
 
     if (shouldFetchFullWatchMeta) {
@@ -1241,15 +1416,25 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       String? instanceHost =
           (_resolvedInstanceHost ?? route.instanceHost)?.trim();
 
-      if (channelId == null || channelId.isEmpty) {
+      final needsTwitchDisplayRefresh = route.platform == VideoPlatform.twitch &&
+          (channelId == null ||
+              channelId.isEmpty ||
+              channelName == null ||
+              channelName.isEmpty ||
+              channelName.toLowerCase() == channelId.toLowerCase() ||
+              channelName.toLowerCase() == 'twitch');
+
+      if (channelId == null || channelId.isEmpty || needsTwitchDisplayRefresh) {
         final fetched = await _fetchVideoMetadata(route);
         if (fetched.channelId != null && fetched.channelId!.isNotEmpty) {
           channelId = fetched.channelId!.trim();
           _resolvedChannelId = channelId;
         }
-        if ((channelName == null || channelName.isEmpty) &&
-            fetched.channelName != null &&
-            fetched.channelName!.isNotEmpty) {
+        if (fetched.channelName != null &&
+            fetched.channelName!.isNotEmpty &&
+            (channelName == null ||
+                channelName.isEmpty ||
+                needsTwitchDisplayRefresh)) {
           channelName = fetched.channelName!.trim();
           _resolvedChannelName = channelName;
         }
@@ -1629,6 +1814,22 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           _resolvedChannelId ??= twitchMeta.channelId;
           _resolvedInstanceHost ??= 'twitch.tv';
         });
+        unawaited(
+          _hydrateWatchMetadataAndRecordHistory(
+            route,
+            nonce: nonce,
+            title: null,
+            channelName: null,
+            channelId: _resolvedChannelId,
+            thumbnailUrl: _resolvedThumbnailUrl,
+            instanceHost: 'twitch.tv',
+            description: _resolvedDescription,
+            tags: _resolvedTags,
+            recordHistory: false,
+          ).then((_) {
+            if (mounted && nonce == _loadNonce) setState(() {});
+          }).catchError((_) {}),
+        );
         return;
       }
 
@@ -1698,14 +1899,13 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         _hydrateWatchMetadataAndRecordHistory(
           route,
           nonce: nonce,
-          title: _resolvedTitle ?? twitchMeta.title,
-          channelName: _resolvedChannelName ?? twitchMeta.channelName,
+          title: _resolvedTitle,
+          channelName: _resolvedChannelName,
           channelId: _resolvedChannelId ?? twitchMeta.channelId,
           thumbnailUrl: _resolvedThumbnailUrl,
           instanceHost: 'twitch.tv',
           description: _resolvedDescription,
           tags: _resolvedTags,
-          fetchRemoteIfIncomplete: false,
         ).then((_) {
           if (mounted && nonce == _loadNonce) setState(() {});
         }).catchError((_) {}),
