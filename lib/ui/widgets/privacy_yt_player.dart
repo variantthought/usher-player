@@ -33,7 +33,6 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   bool _isRestricted = false;
   bool _isBuffering = false;
   bool _hasStartedPlaying = false;
-  String _restrictionTitle = PlaybackRestrictionOverlay.defaultTitle;
   String _restrictionMessage =
       'This YouTube video cannot play inside Usher because the creator, copyright holder, or region restricted third-party playback.';
 
@@ -99,7 +98,6 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     setState(() {
       _isChecking = false;
       _isRestricted = true;
-      _restrictionTitle = PlaybackRestrictionOverlay.defaultTitle;
       _restrictionMessage = message;
     });
   }
@@ -324,7 +322,7 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
           if (_isRestricted && !_isBuffering)
             PlaybackRestrictionOverlay(
               externalUrl: watchUrl,
-              title: _restrictionTitle,
+              title: PlaybackRestrictionOverlay.defaultTitle,
               message: _restrictionMessage,
               onRetry: () => _verifyAndLoad(widget.videoId),
             ),

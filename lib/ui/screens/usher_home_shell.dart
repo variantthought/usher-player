@@ -76,17 +76,6 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
     }
   }
 
-  void _handlePlayUrl(String url) {
-    final trimmed = url.trim();
-    if (trimmed.isEmpty) return;
-    setState(() {
-      _activePlayerUrl = trimmed;
-      _activePlayerItem = null;
-      _playRequestNonce++;
-      _currentIndex = 0;
-    });
-  }
-
   Future<void> _handlePlayVideo(VideoItem item) async {
     await _library.recordWatch(item);
     // Always route YouTube and Odysee via originalUrl so they use
@@ -125,7 +114,6 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
       SubscriptionsFeedScreen(
         library: _library,
         vault: _vault,
-        onPlayUrl: _handlePlayUrl,
         onPlayVideo: _handlePlayVideo,
       ),
       LibraryScreen(

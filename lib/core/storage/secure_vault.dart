@@ -1,9 +1,3 @@
-// ============================================================================
-// TITLE: Usher Phase 2 Step 5A — Encrypted OAuth Token Vault
-// FILE: lib/core/storage/secure_vault.dart
-// NOTE: Save this note in NotebookLM as: lib/core/storage/secure_vault.dart
-//       Requires dependency: flutter_secure_storage: ^9.2.2 in pubspec.yaml
-// ============================================================================
 import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
@@ -124,14 +118,6 @@ class SecureVault {
     }
   }
 
-  Future<void> clearAll() async {
-    final keys = await _readAccountKeys();
-    for (final key in keys) {
-      await _storage.delete(key: key);
-    }
-    await _storage.delete(key: _indexKey);
-  }
-
   Future<List<String>> _readAccountKeys() async {
     final raw = await _storage.read(key: _indexKey);
     if (raw == null || raw.isEmpty) return <String>[];
@@ -144,14 +130,5 @@ class SecureVault {
     }
   }
 }
-
-// ============================================================================
-// ENDING COMMENT — SAVE INSTRUCTIONS & NEXT STEP
-// SAVE NOTE AS: lib/core/storage/secure_vault.dart
-// DEPENDENCY:   flutter_secure_storage: ^9.2.2 in pubspec.yaml
-// VERIFY:       flutter pub get && flutter analyze lib/core/storage/secure_vault.dart
-// NEXT FILE:    Phase 2 Step 5B — lib/core/storage/local_library.dart
-//               Reply "yes" or "next" when ready for me to display File 2.
-// ============================================================================
 
 

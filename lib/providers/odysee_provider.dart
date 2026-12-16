@@ -3,7 +3,6 @@ import 'package:http/http.dart' as http;
 import '../core/models/video_item.dart';
 
 class OdyseeProvider {
-  static const String platformId = 'odysee';
   static const String _claimSearchUrl =
       'https://api.na-backend.odysee.com/api/v1/proxy?m=claim_search';
   static const String _resolveUrl =

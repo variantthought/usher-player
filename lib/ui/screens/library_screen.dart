@@ -1,11 +1,3 @@
-// ============================================================================
-// TITLE: Usher Phase 3 Step 9 — Local Library, Bookmarks & JSON Backup Screen
-// FILE: lib/ui/screens/library_screen.dart
-// NOTE: Save this note in NotebookLM as: lib/ui/screens/library_screen.dart
-//       Imports:
-//         - lib/core/models/video_item.dart (Step 4B)
-//         - lib/core/storage/local_library.dart (Step 5B)
-// ============================================================================
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/models/video_item.dart';

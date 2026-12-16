@@ -850,7 +850,6 @@ class LocalRecommendationService {
           final possibleAi = AiContentDetector.isPossibleAiMetadata(
             title: title,
             description: description,
-            channelName: author,
           );
 
           results.add(
@@ -915,7 +914,6 @@ class LocalRecommendationService {
             title: title,
             description: description,
             tags: tags,
-            channelName: author,
           );
           results.add(
             VideoItem(
@@ -1013,7 +1011,6 @@ class LocalRecommendationService {
             title: item.title,
             description: mergedDescription,
             tags: mergedTags,
-            channelName: item.channelName,
           );
 
       return item.copyWith(
@@ -1384,7 +1381,6 @@ class LocalRecommendationService {
           title: title,
           description: description,
           tags: tags,
-          channelName: creator,
         );
 
         results.add(
@@ -1555,7 +1551,6 @@ class LocalRecommendationService {
         final possibleAi = AiContentDetector.isPossibleAiMetadata(
           title: title,
           description: description,
-          channelName: uploader,
         );
 
         results.add(
@@ -1620,7 +1615,6 @@ class LocalRecommendationService {
           title: title,
           description: description,
           tags: tags,
-          channelName: author,
         );
 
         results.add(
@@ -1784,7 +1778,6 @@ class LocalRecommendationService {
       title: title,
       description: description,
       tags: tags,
-      channelName: channel,
       peerTubeAiFlag: AiContentDetector.hasPeerTubeAiUsage(raw),
     );
 
@@ -1886,7 +1879,6 @@ class LocalRecommendationService {
           title: title,
           description: description,
           tags: tags,
-          channelName: creator,
         );
 
         results.add(

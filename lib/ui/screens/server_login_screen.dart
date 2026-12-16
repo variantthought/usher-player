@@ -1,11 +1,3 @@
-// ============================================================================
-// TITLE: Usher Phase 2 Step 7 — PeerTube Multi-Server Login & Accounts Screen
-// FILE: lib/ui/screens/server_login_screen.dart
-// NOTE: Save this note in NotebookLM as: lib/ui/screens/server_login_screen.dart
-//       Imports:
-//         - lib/core/storage/secure_vault.dart (Step 5A)
-//         - lib/providers/peertube_provider.dart (Step 6)
-// ============================================================================
 import 'package:flutter/material.dart';
 import '../../core/storage/secure_vault.dart';
 import '../../providers/peertube_provider.dart';

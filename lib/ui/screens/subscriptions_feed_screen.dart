@@ -10,15 +10,13 @@ import '../../router/player_router.dart';
 class SubscriptionsFeedScreen extends StatefulWidget {
   final LocalLibrary library;
   final SecureVault vault;
-  final ValueChanged<String> onPlayUrl;
-  final ValueChanged<VideoItem>? onPlayVideo;
+  final ValueChanged<VideoItem> onPlayVideo;
 
   const SubscriptionsFeedScreen({
     super.key,
     required this.library,
     required this.vault,
-    required this.onPlayUrl,
-    this.onPlayVideo,
+    required this.onPlayVideo,
   });
 
   @override
@@ -263,11 +261,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   }
 
   void _handleCardTap(VideoItem item) {
-    if (widget.onPlayVideo != null) {
-      widget.onPlayVideo!(item);
-    } else {
-      widget.onPlayUrl(item.originalUrl);
-    }
+    widget.onPlayVideo(item);
   }
 
   @override

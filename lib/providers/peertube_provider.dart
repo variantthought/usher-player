@@ -1,12 +1,3 @@
-// ============================================================================
-// TITLE: Usher Phase 2 Step 6 — PeerTube OAuth 2.0 & API Provider
-// FILE: lib/providers/peertube_provider.dart
-// NOTE: Save this note in NotebookLM as: lib/providers/peertube_provider.dart
-//       Requires dependency: http: ^1.2.1 in pubspec.yaml (already added in Phase 1)
-//       Imports:
-//         - lib/core/models/video_item.dart (Step 4B)
-//         - lib/core/storage/secure_vault.dart (Step 5A)
-// ============================================================================
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../core/models/video_item.dart';
@@ -219,69 +210,6 @@ class PeerTubeProvider {
         .toList();
   }
 
-  /// Searches public videos on any PeerTube instance without requiring an account.
-  Future<List<VideoItem>> searchVideos({
-    required String instanceHost,
-    required String query,
-    int count = 20,
-    int start = 0,
-  }) async {
-    final host = _normalizeHost(instanceHost);
-    final uri = Uri.https(
-      host,
-      '/api/v1/search/videos',
-      {
-        'search': query.trim(),
-        'count': count.toString(),
-        'start': start.toString(),
-        'sort': '-match',
-      },
-    );
-
-    final res = await _client.get(
-      uri,
-      headers: {'Accept': 'application/json'},
-    );
-
-    if (res.statusCode != 200) {
-      throw PeerTubeAuthException(
-        'Search failed on $host (HTTP ${res.statusCode}).',
-      );
-    }
-
-    final body = jsonDecode(res.body) as Map<String, dynamic>;
-    final data = body['data'] as List<dynamic>? ?? const [];
-
-    return data
-        .map((item) => VideoItem.fromPeerTubeJson(
-              item as Map<String, dynamic>,
-              instanceHost: host,
-            ))
-        .toList();
-  }
-
-  /// Resolves a single PeerTube video's full details and direct HLS/MP4 streamUrl.
-  Future<VideoItem> getVideoDetails({
-    required String instanceHost,
-    required String videoId,
-  }) async {
-    final host = _normalizeHost(instanceHost);
-    final uri = Uri.https(host, '/api/v1/videos/$videoId');
-    final res = await _client.get(
-      uri,
-      headers: {'Accept': 'application/json'},
-    );
-
-    if (res.statusCode != 200) {
-      throw PeerTubeAuthException(
-        'Failed to load video $videoId from $host (HTTP ${res.statusCode}).',
-      );
-    }
-
-    final json = jsonDecode(res.body) as Map<String, dynamic>;
-    return VideoItem.fromPeerTubeJson(json, instanceHost: host);
-  }
-
   /// Logs out of a specific PeerTube instance and deletes its stored tokens.
   Future<void> logout(String instanceHost) async {
     final host = _normalizeHost(instanceHost);
@@ -294,17 +222,5 @@ class PeerTubeProvider {
     return all.where((r) => r.platform == platformId).toList();
   }
 }
-
-// ============================================================================
-// ENDING COMMENT — SAVE INSTRUCTIONS & NEXT STEP
-// SAVE NOTE AS: lib/providers/peertube_provider.dart
-// DEPENDENCIES: http: ^1.2.1 (already in pubspec.yaml from Phase 1)
-//               Imports lib/core/models/video_item.dart (Step 4B)
-//               Imports lib/core/storage/secure_vault.dart (Step 5A)
-// VERIFY:       flutter analyze lib/providers/peertube_provider.dart
-// NEXT FILE:    Phase 2 Step 7 — lib/ui/screens/server_login_screen.dart
-//               (PeerTube Multi-Server Login & Connected Accounts UI)
-//               Reply "next" or "yes" when ready for me to display Step 7.
-// ============================================================================
 
 

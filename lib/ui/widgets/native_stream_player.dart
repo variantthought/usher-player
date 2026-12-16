@@ -7,14 +7,12 @@ import 'playback_restriction_overlay.dart';
 class NativeStreamPlayer extends StatefulWidget {
   final String streamUrl;
   final String? originalUrl;
-  final String? referer;
   final VoidCallback? onFallbackRequested;
 
   const NativeStreamPlayer({
     super.key,
     required this.streamUrl,
     this.originalUrl,
-    this.referer,
     this.onFallbackRequested,
   });
 
@@ -86,10 +84,8 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
       return;
     }
 
-    final headers = <String, String>{
+    const headers = <String, String>{
       'User-Agent': _browserUserAgent,
-      if (widget.referer != null && widget.referer!.trim().isNotEmpty)
-        'Referer': widget.referer!.trim(),
     };
 
     VideoPlayerController? videoCtrl;

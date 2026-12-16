@@ -179,7 +179,6 @@ class VideoItem {
       title: title,
       description: description,
       tags: parsedTags,
-      channelName: channelName,
       peerTubeAiFlag: AiContentDetector.hasPeerTubeAiUsage(json),
     );
 
@@ -288,7 +287,6 @@ class VideoItem {
       title: title,
       description: description,
       tags: parsedTags,
-      channelName: channelName,
     );
 
     return VideoItem(

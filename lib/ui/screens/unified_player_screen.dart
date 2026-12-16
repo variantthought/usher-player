@@ -243,15 +243,6 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     );
   }
 
-  bool _isDailymotionUrl(String url) {
-    final uri = Uri.tryParse(url);
-    if (uri == null) return false;
-    final host = uri.host.toLowerCase();
-    return host == 'dailymotion.com' ||
-        host.endsWith('.dailymotion.com') ||
-        host == 'dai.ly';
-  }
-
   bool _isArchiveOrgDetailsUrl(String url) {
     final uri = Uri.tryParse(url);
     if (uri == null) return false;
@@ -1034,7 +1025,6 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       title: _resolvedTitle,
       description: _resolvedDescription,
       tags: _resolvedTags,
-      channelName: _resolvedChannelName,
       peerTubeAiFlag: finalPeerTubeAi,
     );
     _applyAiDetectionResult(detected: detectedAi, nonce: nonce);
@@ -1252,14 +1242,6 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     });
 
     if (route.platform == VideoPlatform.youtube) {
-      if (route.videoId.isEmpty) {
-        setState(() {
-          _restrictionUrl = route.originalUrl;
-          _restrictionMessage =
-              'Invalid YouTube video link. Tap Open in Browser to view externally.';
-        });
-        return;
-      }
       unawaited(
         _hydrateWatchMetadataAndRecordHistory(
           route,
@@ -1278,16 +1260,6 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     }
 
     if (route.platform == VideoPlatform.odysee) {
-      final claimName = route.claimName?.trim() ?? '';
-      final claimId = route.claimId?.trim() ?? '';
-      if (claimName.isEmpty || claimId.isEmpty) {
-        setState(() {
-          _restrictionUrl = route.originalUrl;
-          _restrictionMessage =
-              'Invalid Odysee video link. Tap Open in Browser to view externally.';
-        });
-        return;
-      }
       unawaited(
         _hydrateWatchMetadataAndRecordHistory(
           route,
@@ -1333,16 +1305,13 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       return;
     }
 
-    final isDailymotion = _isDailymotionUrl(route.originalUrl);
     setState(() {
       _isResolving = false;
       _isUnsupportedLink = true;
       _restrictionUrl = route.originalUrl;
-      _restrictionTitle =
-          isDailymotion ? 'Dailymotion Not Supported' : 'Unsupported Link';
-      _restrictionMessage = isDailymotion
-          ? 'Dailymotion is not supported for in-app playback in Usher. Tap Open in Browser to watch externally.'
-          : 'This link format is not supported for in-app playback. Tap Open in Browser to watch externally.';
+      _restrictionTitle = 'Unsupported Link';
+      _restrictionMessage =
+          'This link format is not supported for in-app playback. Tap Open in Browser to watch externally.';
     });
   }
 

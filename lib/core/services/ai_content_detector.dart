@@ -186,7 +186,6 @@ class AiContentDetector {
     String? title,
     String? description,
     List<String> tags = const [],
-    String? channelName,
   }) {
     for (final rawTag in tags) {
       final normalizedTag = rawTag
@@ -218,7 +217,6 @@ class AiContentDetector {
     String? title,
     String? description,
     List<String> tags = const [],
-    String? channelName,
     bool peerTubeAiFlag = false,
   }) {
     if (peerTubeAiFlag) return true;
@@ -226,7 +224,6 @@ class AiContentDetector {
       title: title,
       description: description,
       tags: tags,
-      channelName: channelName,
     );
   }
 
@@ -236,7 +233,6 @@ class AiContentDetector {
       title: item.title,
       description: item.description,
       tags: item.tags,
-      channelName: item.channelName,
     );
   }
 }
