@@ -2,14 +2,18 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/models/video_item.dart';
 import '../../core/storage/local_library.dart';
+import '../../providers/peertube_provider.dart';
+import 'server_login_screen.dart';
 
 class LibraryScreen extends StatefulWidget {
   final LocalLibrary library;
+  final PeerTubeProvider peerTubeProvider;
   final ValueChanged<VideoItem> onPlayVideo;
 
   const LibraryScreen({
     super.key,
     required this.library,
+    required this.peerTubeProvider,
     required this.onPlayVideo,
   });
 
@@ -220,6 +224,16 @@ class _LibraryScreenState extends State<LibraryScreen>
     );
   }
 
+  void _openPeerTubeServers() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ServerLoginScreen(
+          peerTubeProvider: widget.peerTubeProvider,
+        ),
+      ),
+    );
+  }
+
   @override
   void dispose() {
     _tabController.dispose();
@@ -236,6 +250,11 @@ class _LibraryScreenState extends State<LibraryScreen>
         foregroundColor: Colors.white,
         elevation: 0,
         actions: [
+          IconButton(
+            icon: const Icon(Icons.dns_outlined),
+            tooltip: 'PeerTube Servers',
+            onPressed: _openPeerTubeServers,
+          ),
           IconButton(
             icon: const Icon(Icons.upload_file),
             tooltip: 'Export JSON Backup',

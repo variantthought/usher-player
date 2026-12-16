@@ -6,7 +6,7 @@ import '../../core/storage/secure_vault.dart';
 import '../../providers/peertube_provider.dart';
 import '../../router/player_router.dart';
 import 'library_screen.dart';
-import 'server_login_screen.dart';
+import 'pro_vision_screen.dart';
 import 'subscriptions_feed_screen.dart';
 import 'unified_player_screen.dart';
 
@@ -116,28 +116,30 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
         vault: _vault,
         onPlayVideo: _handlePlayVideo,
       ),
+      const ProVisionScreen(),
       LibraryScreen(
         library: _library,
+        peerTubeProvider: _peerTubeProvider,
         onPlayVideo: _handlePlayVideo,
       ),
-      ServerLoginScreen(
-        peerTubeProvider: _peerTubeProvider,
-      ),
     ];
+
+    final safeIndex = _currentIndex.clamp(0, pages.length - 1);
 
     return Scaffold(
       backgroundColor: Colors.black,
       body: IndexedStack(
-        index: _currentIndex,
+        index: safeIndex,
         children: pages,
       ),
       bottomNavigationBar: isPlayerLandscape
           ? null
           : NavigationBar(
-              selectedIndex: _currentIndex,
+              selectedIndex: safeIndex,
               backgroundColor: Colors.black,
               indicatorColor: Colors.amber.withValues(alpha: 0.22),
               onDestinationSelected: (index) {
+                if (index < 0 || index >= pages.length) return;
                 setState(() => _currentIndex = index);
               },
               destinations: const [
@@ -153,14 +155,14 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
                   label: 'Feed',
                 ),
                 NavigationDestination(
+                  icon: Icon(Icons.theaters_outlined, color: Colors.amber),
+                  selectedIcon: Icon(Icons.theaters, color: Colors.amber),
+                  label: 'Premier',
+                ),
+                NavigationDestination(
                   icon: Icon(Icons.video_library_outlined, color: Colors.white60),
                   selectedIcon: Icon(Icons.video_library, color: Colors.amber),
                   label: 'Library',
-                ),
-                NavigationDestination(
-                  icon: Icon(Icons.dns_outlined, color: Colors.white60),
-                  selectedIcon: Icon(Icons.dns, color: Colors.amber),
-                  label: 'Servers',
                 ),
               ],
             ),
