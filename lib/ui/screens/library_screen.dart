@@ -153,6 +153,23 @@ class _LibraryScreenState extends State<LibraryScreen>
     );
   }
 
+  Future<void> _setIncludeShorts(bool include) async {
+    await widget.library.setIncludeShorts(include);
+    if (!mounted) return;
+    setState(() {});
+    widget.onPreferencesChanged?.call();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          include
+              ? 'Shorts (≤ 60s) will appear in Feed.'
+              : 'Shorts (≤ 60s) hidden from Feed.',
+        ),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
   Future<void> _setProviderEnabled(String key, bool enabled) async {
     await widget.library.setProviderEnabled(key, enabled);
     if (!mounted) return;
@@ -393,6 +410,28 @@ class _LibraryScreenState extends State<LibraryScreen>
                     ),
                   ),
                 ],
+              ),
+              const SizedBox(height: 12),
+              const Divider(color: Colors.white12, height: 1),
+              const SizedBox(height: 6),
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                activeThumbColor: Colors.amber,
+                title: const Text(
+                  'Include Shorts (≤ 60s)',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                subtitle: const Text(
+                  'Turn off to hide short-form videos from Discover & Feed. Direct /shorts/ links still play.',
+                  style: TextStyle(color: Colors.white54, fontSize: 11.5),
+                ),
+                value: widget.library.includeShorts,
+                onChanged: _setIncludeShorts,
               ),
             ],
           ),

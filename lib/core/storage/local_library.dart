@@ -163,6 +163,7 @@ class LocalLibrary {
     defaultEnabledProviders,
   );
   String _defaultStartTab = startTabFeed;
+  bool _includeShorts = true;
   bool _loaded = false;
 
   List<VideoItem> get bookmarks => List.unmodifiable(_bookmarks);
@@ -176,6 +177,14 @@ class LocalLibrary {
   Map<String, bool> get enabledProviders =>
       Map<String, bool>.unmodifiable(_enabledProviders);
   String get defaultStartTab => _defaultStartTab;
+  bool get includeShorts => _includeShorts;
+
+  Future<void> setIncludeShorts(bool include) async {
+    await init();
+    if (_includeShorts == include) return;
+    _includeShorts = include;
+    await _persist();
+  }
 
   bool isProviderEnabled(String providerKey) {
     final key = providerKey.trim().toLowerCase();
@@ -215,6 +224,7 @@ class LocalLibrary {
       _blockedChannels = [];
       _enabledProviders = Map<String, bool>.from(defaultEnabledProviders);
       _defaultStartTab = startTabFeed;
+      _includeShorts = true;
     } finally {
       _loaded = true;
     }
@@ -289,6 +299,7 @@ class LocalLibrary {
     }
 
     _defaultStartTab = _normalizeStartTab(decoded['defaultStartTab']?.toString());
+    _includeShorts = decoded['includeShorts'] as bool? ?? true;
   }
 
   Future<void> _persist() async {
@@ -629,6 +640,7 @@ class LocalLibrary {
       'schemaVersion': 3,
       'exportedAt': DateTime.now().toUtc().toIso8601String(),
       'defaultStartTab': _defaultStartTab,
+      'includeShorts': _includeShorts,
       'enabledProviders': _enabledProviders,
       'bookmarks': _bookmarks.map((v) => v.toJson()).toList(),
       'history': _history.map((v) => v.toJson()).toList(),
@@ -672,6 +684,13 @@ class LocalLibrary {
 
     if (incomingStartTab != null && incomingStartTab.trim().isNotEmpty) {
       _defaultStartTab = _normalizeStartTab(incomingStartTab);
+    }
+
+    final incomingIncludeShorts = decoded['includeShorts'];
+    if (incomingIncludeShorts is bool) {
+      _includeShorts = incomingIncludeShorts;
+    } else if (!merge) {
+      _includeShorts = true;
     }
 
     final rawIncomingProviders = decoded['enabledProviders'];

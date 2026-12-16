@@ -98,6 +98,10 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       final seenUrls = <String>{};
       for (final item in [...extraItems, ...results]) {
         if (widget.library.isBlockedVideo(item)) continue;
+        if (!widget.library.includeShorts &&
+            LocalRecommendationService.isShortVideo(item)) {
+          continue;
+        }
         if (_dismissedUrls.contains(item.originalUrl)) continue;
         if (seenUrls.add(item.originalUrl)) {
           combined.add(item);

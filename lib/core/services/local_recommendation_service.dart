@@ -179,6 +179,13 @@ class LocalRecommendationService {
     }).toList();
   }
 
+  /// Returns true if a video is considered short-form (<= 60s or /shorts/ URL).
+  static bool isShortVideo(VideoItem item) {
+    if (item.originalUrl.toLowerCase().contains('/shorts/')) return true;
+    final dur = item.duration;
+    return dur != null && dur.inSeconds > 0 && dur.inSeconds <= 60;
+  }
+
   /// Sorts Feed items newest-first (publishedAt descending), with undated items last.
   static void sortNewestFirst(List<VideoItem> items) {
     items.sort((a, b) {
@@ -803,6 +810,7 @@ class LocalRecommendationService {
 
     for (final item in favoriteItems) {
       if (library.isBlockedVideo(item)) continue;
+      if (!library.includeShorts && isShortVideo(item)) continue;
       if (seenUrls.add(item.originalUrl)) {
         merged.add(item);
       }
@@ -811,6 +819,7 @@ class LocalRecommendationService {
     for (final group in groups) {
       for (final item in group) {
         if (library.isBlockedVideo(item)) continue;
+        if (!library.includeShorts && isShortVideo(item)) continue;
         if (seenUrls.add(item.originalUrl)) {
           merged.add(item);
         }
@@ -883,7 +892,10 @@ class LocalRecommendationService {
     final allUploads = <VideoItem>[];
     final seenUrls = <String>{};
     for (final list in perChannelLists) {
-      for (final item in list.take(favoriteChannelUploadLimit)) {
+      final eligible = library.includeShorts
+          ? list
+          : list.where((item) => !isShortVideo(item));
+      for (final item in eligible.take(favoriteChannelUploadLimit)) {
         if (seenUrls.add(item.originalUrl)) {
           allUploads.add(item);
         }
@@ -1155,6 +1167,19 @@ class LocalRecommendationService {
             description: description,
           );
 
+          final rawLinkHref = RegExp(
+            r'<link[^>]*href="([^"]+)"',
+            caseSensitive: false,
+          ).firstMatch(block)?.group(1)?.trim();
+          final isRssShort =
+              rawLinkHref != null && rawLinkHref.toLowerCase().contains('/shorts/');
+          if (!library.includeShorts && isRssShort) {
+            continue;
+          }
+          final originalUrl = isRssShort
+              ? 'https://www.youtube.com/shorts/$videoId'
+              : 'https://www.youtube.com/watch?v=$videoId';
+
           results.add(
             VideoItem(
               id: 'yt_$videoId',
@@ -1162,7 +1187,7 @@ class LocalRecommendationService {
               channelName: author,
               channelId: channelId,
               thumbnailUrl: thumbUrl,
-              originalUrl: 'https://www.youtube.com/watch?v=$videoId',
+              originalUrl: originalUrl,
               duration: duration,
               publishedAt: publishedAt,
               description: description,

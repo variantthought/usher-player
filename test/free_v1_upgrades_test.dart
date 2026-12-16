@@ -532,5 +532,44 @@ void main() {
       expect(LocalLibrary.defaultEnabledProviders['archive'], isTrue);
       expect(LocalLibrary.defaultEnabledProviders.containsKey('dailymotion'), isTrue);
     });
+
+    test('LocalRecommendationService.isShortVideo identifies <= 60s and /shorts/ URLs',
+        () {
+      const shortByDuration = VideoItem(
+        id: 's1',
+        title: 'Quick Clip',
+        channelName: 'Ch',
+        source: VideoPlatform.youtube,
+        originalUrl: 'https://www.youtube.com/watch?v=abc12345678',
+        duration: Duration(seconds: 60),
+      );
+      const shortByUrl = VideoItem(
+        id: 's2',
+        title: 'Vertical Clip',
+        channelName: 'Ch',
+        source: VideoPlatform.youtube,
+        originalUrl: 'https://www.youtube.com/shorts/abc12345678',
+      );
+      const regularVideo = VideoItem(
+        id: 'r1',
+        title: 'Full Episode',
+        channelName: 'Ch',
+        source: VideoPlatform.youtube,
+        originalUrl: 'https://www.youtube.com/watch?v=xyz12345678',
+        duration: Duration(seconds: 61),
+      );
+      const unknownDuration = VideoItem(
+        id: 'r2',
+        title: 'Undated Video',
+        channelName: 'Ch',
+        source: VideoPlatform.peertube,
+        originalUrl: 'https://peertube.tv/w/abc',
+      );
+
+      expect(LocalRecommendationService.isShortVideo(shortByDuration), isTrue);
+      expect(LocalRecommendationService.isShortVideo(shortByUrl), isTrue);
+      expect(LocalRecommendationService.isShortVideo(regularVideo), isFalse);
+      expect(LocalRecommendationService.isShortVideo(unknownDuration), isFalse);
+    });
   });
 }
