@@ -144,12 +144,24 @@ class LocalLibrary {
   static const String startTabFeed = 'feed';
   static const String startTabPlayer = 'player';
 
+  static const Map<String, bool> defaultEnabledProviders = {
+    'youtube': true,
+    'peertube': true,
+    'odysee': true,
+    'dailymotion': false,
+    'archive': true,
+    'twitch': true,
+  };
+
   List<VideoItem> _bookmarks = [];
   List<VideoItem> _history = [];
   List<FavoriteChannel> _favoriteChannels = [];
   List<String> _boostedTopics = [];
   List<String> _dislikedTopics = [];
   List<BlockedChannel> _blockedChannels = [];
+  Map<String, bool> _enabledProviders = Map<String, bool>.from(
+    defaultEnabledProviders,
+  );
   String _defaultStartTab = startTabFeed;
   bool _loaded = false;
 
@@ -161,7 +173,23 @@ class LocalLibrary {
   List<String> get dislikedTopics => List.unmodifiable(_dislikedTopics);
   List<BlockedChannel> get blockedChannels =>
       List.unmodifiable(_blockedChannels);
+  Map<String, bool> get enabledProviders =>
+      Map<String, bool>.unmodifiable(_enabledProviders);
   String get defaultStartTab => _defaultStartTab;
+
+  bool isProviderEnabled(String providerKey) {
+    final key = providerKey.trim().toLowerCase();
+    return _enabledProviders[key] ?? defaultEnabledProviders[key] ?? true;
+  }
+
+  Future<void> setProviderEnabled(String providerKey, bool enabled) async {
+    await init();
+    final key = providerKey.trim().toLowerCase();
+    if (key.isEmpty) return;
+    if (_enabledProviders[key] == enabled) return;
+    _enabledProviders[key] = enabled;
+    await _persist();
+  }
 
   Future<File> _resolveLibraryFile() async {
     final dir = await getApplicationDocumentsDirectory();
@@ -185,6 +213,7 @@ class LocalLibrary {
       _boostedTopics = [];
       _dislikedTopics = [];
       _blockedChannels = [];
+      _enabledProviders = Map<String, bool>.from(defaultEnabledProviders);
       _defaultStartTab = startTabFeed;
     } finally {
       _loaded = true;
@@ -247,6 +276,17 @@ class LocalLibrary {
             c.name.isNotEmpty ||
             (c.channelId != null && c.channelId!.isNotEmpty))
         .toList();
+
+    _enabledProviders = Map<String, bool>.from(defaultEnabledProviders);
+    final rawProviders = decoded['enabledProviders'];
+    if (rawProviders is Map) {
+      for (final entry in rawProviders.entries) {
+        final key = entry.key.toString().trim().toLowerCase();
+        if (key.isNotEmpty && entry.value is bool) {
+          _enabledProviders[key] = entry.value as bool;
+        }
+      }
+    }
 
     _defaultStartTab = _normalizeStartTab(decoded['defaultStartTab']?.toString());
   }
@@ -589,6 +629,7 @@ class LocalLibrary {
       'schemaVersion': 3,
       'exportedAt': DateTime.now().toUtc().toIso8601String(),
       'defaultStartTab': _defaultStartTab,
+      'enabledProviders': _enabledProviders,
       'bookmarks': _bookmarks.map((v) => v.toJson()).toList(),
       'history': _history.map((v) => v.toJson()).toList(),
       'favoriteChannels': _favoriteChannels.map((c) => c.toJson()).toList(),
@@ -631,6 +672,19 @@ class LocalLibrary {
 
     if (incomingStartTab != null && incomingStartTab.trim().isNotEmpty) {
       _defaultStartTab = _normalizeStartTab(incomingStartTab);
+    }
+
+    final rawIncomingProviders = decoded['enabledProviders'];
+    if (rawIncomingProviders is Map) {
+      if (!merge) {
+        _enabledProviders = Map<String, bool>.from(defaultEnabledProviders);
+      }
+      for (final entry in rawIncomingProviders.entries) {
+        final key = entry.key.toString().trim().toLowerCase();
+        if (key.isNotEmpty && entry.value is bool) {
+          _enabledProviders[key] = entry.value as bool;
+        }
+      }
     }
 
     if (!merge) {

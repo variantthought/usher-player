@@ -15,8 +15,15 @@ enum VideoPlatform {
   youtube,
   peertube,
   odysee,
+  twitch,
   directStream,
   unknown,
+}
+
+enum TwitchRouteType {
+  channel,
+  video,
+  clip,
 }
 
 class ParsedVideoRoute {
@@ -26,6 +33,7 @@ class ParsedVideoRoute {
   final String? instanceHost;
   final String? claimName;
   final String? claimId;
+  final TwitchRouteType? twitchType;
 
   const ParsedVideoRoute({
     required this.platform,
@@ -34,6 +42,7 @@ class ParsedVideoRoute {
     this.instanceHost,
     this.claimName,
     this.claimId,
+    this.twitchType,
   });
 }
 
@@ -166,6 +175,136 @@ class PlayerRouter {
     return _splitClaimSegment(segments.first);
   }
 
+  static const Set<String> _reservedTwitchPaths = {
+    'directory',
+    'downloads',
+    'jobs',
+    'p',
+    'products',
+    'search',
+    'settings',
+    'subscriptions',
+    'turbo',
+    'wallet',
+    'inventory',
+    'drops',
+    'login',
+    'signup',
+    'videos',
+    'clip',
+    'clips',
+    'embed',
+    'popout',
+    'moderator',
+    'u',
+  };
+
+  static ({TwitchRouteType type, String id, String canonicalUrl})?
+      extractTwitchRoute(String rawInput) {
+    final cleanUrl = extractCleanUrl(rawInput);
+    final uri = Uri.tryParse(cleanUrl);
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) return null;
+
+    final host = uri.host.toLowerCase();
+    final segments = uri.pathSegments
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+
+    // 1. clips.twitch.tv/<clipSlug> or clips.twitch.tv/embed?clip=<clipSlug>
+    if (host == 'clips.twitch.tv') {
+      String? slug;
+      if (segments.isNotEmpty && segments.first.toLowerCase() == 'embed') {
+        slug = uri.queryParameters['clip']?.trim();
+      } else if (segments.isNotEmpty) {
+        slug = segments.first.split('?').first.split('#').first.trim();
+      }
+      if (slug != null &&
+          slug.isNotEmpty &&
+          RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(slug)) {
+        return (
+          type: TwitchRouteType.clip,
+          id: slug,
+          canonicalUrl: 'https://clips.twitch.tv/$slug',
+        );
+      }
+      return null;
+    }
+
+    // 2. player.twitch.tv/?channel=<ch> or ?video=<id>
+    if (host == 'player.twitch.tv') {
+      final ch = uri.queryParameters['channel']?.trim().toLowerCase() ?? '';
+      if (ch.isNotEmpty && RegExp(r'^[a-z0-9_]+$').hasMatch(ch)) {
+        return (
+          type: TwitchRouteType.channel,
+          id: ch,
+          canonicalUrl: 'https://www.twitch.tv/$ch',
+        );
+      }
+      final vid = (uri.queryParameters['video'] ?? '')
+          .replaceFirst(RegExp(r'^v', caseSensitive: false), '')
+          .trim();
+      if (vid.isNotEmpty && RegExp(r'^\d+$').hasMatch(vid)) {
+        return (
+          type: TwitchRouteType.video,
+          id: vid,
+          canonicalUrl: 'https://www.twitch.tv/videos/$vid',
+        );
+      }
+      return null;
+    }
+
+    // 3. twitch.tv / www.twitch.tv / m.twitch.tv
+    if (host == 'twitch.tv' ||
+        host == 'www.twitch.tv' ||
+        host == 'm.twitch.tv') {
+      if (segments.isEmpty) return null;
+
+      // /videos/<videoId>
+      if (segments.length >= 2 && segments[0].toLowerCase() == 'videos') {
+        final rawId = segments[1].split('?').first.split('#').first.trim();
+        final videoId =
+            rawId.replaceFirst(RegExp(r'^v', caseSensitive: false), '').trim();
+        if (videoId.isNotEmpty && RegExp(r'^\d+$').hasMatch(videoId)) {
+          return (
+            type: TwitchRouteType.video,
+            id: videoId,
+            canonicalUrl: 'https://www.twitch.tv/videos/$videoId',
+          );
+        }
+        return null;
+      }
+
+      // /<channel>/clip/<clipSlug>
+      if (segments.length >= 3 && segments[1].toLowerCase() == 'clip') {
+        final slug = segments[2].split('?').first.split('#').first.trim();
+        if (slug.isNotEmpty && RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(slug)) {
+          return (
+            type: TwitchRouteType.clip,
+            id: slug,
+            canonicalUrl: 'https://clips.twitch.tv/$slug',
+          );
+        }
+        return null;
+      }
+
+      // /<channel>
+      final channel =
+          segments[0].split('?').first.split('#').first.trim().toLowerCase();
+      if (channel.isNotEmpty &&
+          !_reservedTwitchPaths.contains(channel) &&
+          RegExp(r'^[a-z0-9_]{2,32}$').hasMatch(channel)) {
+        return (
+          type: TwitchRouteType.channel,
+          id: channel,
+          canonicalUrl: 'https://www.twitch.tv/$channel',
+        );
+      }
+    }
+
+    return null;
+  }
+
   static String? extractYouTubeId(String rawInput) {
     final cleanUrl = extractCleanUrl(rawInput);
     final uri = Uri.tryParse(cleanUrl);
@@ -238,7 +377,19 @@ class PlayerRouter {
 
     final host = uri.host.toLowerCase();
 
-    // 2. YouTube (watch?v=, youtu.be/, /shorts/, /live/, /embed/)
+    // 2. Twitch (twitch.tv/<channel>, m.twitch.tv/<channel>, /videos/<id>, clips.twitch.tv/<slug>)
+    final twitchRoute = extractTwitchRoute(cleanUrl);
+    if (twitchRoute != null) {
+      return ParsedVideoRoute(
+        platform: VideoPlatform.twitch,
+        originalUrl: twitchRoute.canonicalUrl,
+        videoId: twitchRoute.id,
+        instanceHost: 'twitch.tv',
+        twitchType: twitchRoute.type,
+      );
+    }
+
+    // 3. YouTube (watch?v=, youtu.be/, /shorts/, /live/, /embed/)
     if (host == 'youtu.be' ||
         host.endsWith('.youtu.be') ||
         host.contains('youtube.com') ||

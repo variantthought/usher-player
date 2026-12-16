@@ -13,6 +13,7 @@ import '../../router/player_router.dart';
 import '../widgets/native_stream_player.dart';
 import '../widgets/playback_restriction_overlay.dart';
 import '../widgets/privacy_odysee_player.dart';
+import '../widgets/privacy_twitch_player.dart';
 import '../widgets/privacy_yt_player.dart';
 
 typedef _ResolvedVideoMetadata = ({
@@ -99,8 +100,16 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   bool _isPipSupported = false;
   Timer? _orientationUnlockTimer;
 
+  bool get _isTwitchDisabledForActiveRoute =>
+      _activeRoute?.platform == VideoPlatform.twitch &&
+      widget.library != null &&
+      !widget.library!.isProviderEnabled('twitch');
+
   bool get _hasActivePlayback =>
-      _activeRoute != null && !_isResolving && _restrictionUrl == null;
+      _activeRoute != null &&
+      !_isResolving &&
+      _restrictionUrl == null &&
+      !_isTwitchDisabledForActiveRoute;
 
   @override
   void initState() {
@@ -217,6 +226,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         return 'PEERTUBE';
       case VideoPlatform.odysee:
         return 'ODYSEE';
+      case VideoPlatform.twitch:
+        return 'TWITCH';
       case VideoPlatform.directStream:
         return 'DIRECT';
       case VideoPlatform.unknown:
@@ -354,9 +365,51 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         return _fetchPeerTubeMetadata(route);
       case VideoPlatform.odysee:
         return _fetchOdyseeMetadata(route);
+      case VideoPlatform.twitch:
+        return _buildTwitchLocalMetadata(route);
       case VideoPlatform.directStream:
       case VideoPlatform.unknown:
         return _emptyMetadata;
+    }
+  }
+
+  _ResolvedVideoMetadata _buildTwitchLocalMetadata(ParsedVideoRoute route) {
+    final id = route.videoId.trim();
+    if (id.isEmpty) return _emptyMetadata;
+    switch (route.twitchType ?? TwitchRouteType.channel) {
+      case TwitchRouteType.channel:
+        return (
+          title: '$id — Twitch Live',
+          channelName: id,
+          channelId: id,
+          thumbnailUrl: null,
+          instanceHost: 'twitch.tv',
+          description: null,
+          tags: const <String>[],
+          isPeerTubeAiFlagged: false,
+        );
+      case TwitchRouteType.video:
+        return (
+          title: 'Twitch Video $id',
+          channelName: 'Twitch',
+          channelId: null,
+          thumbnailUrl: null,
+          instanceHost: 'twitch.tv',
+          description: null,
+          tags: const <String>[],
+          isPeerTubeAiFlagged: false,
+        );
+      case TwitchRouteType.clip:
+        return (
+          title: 'Twitch Clip • $id',
+          channelName: 'Twitch',
+          channelId: null,
+          thumbnailUrl: null,
+          instanceHost: 'twitch.tv',
+          description: null,
+          tags: const <String>[],
+          isPeerTubeAiFlagged: false,
+        );
     }
   }
 
@@ -1325,6 +1378,39 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       return;
     }
 
+    if (route.platform == VideoPlatform.twitch) {
+      if (route.videoId.isEmpty) {
+        setState(() {
+          _restrictionUrl = route.originalUrl;
+          _restrictionMessage =
+              'Invalid Twitch link format. Tap Open in Browser to view externally.';
+        });
+        return;
+      }
+      if (widget.library != null &&
+          !widget.library!.isProviderEnabled('twitch')) {
+        return;
+      }
+      final twitchMeta = _buildTwitchLocalMetadata(route);
+      unawaited(
+        _hydrateWatchMetadataAndRecordHistory(
+          route,
+          nonce: nonce,
+          title: _resolvedTitle ?? twitchMeta.title,
+          channelName: _resolvedChannelName ?? twitchMeta.channelName,
+          channelId: _resolvedChannelId ?? twitchMeta.channelId,
+          thumbnailUrl: _resolvedThumbnailUrl,
+          instanceHost: 'twitch.tv',
+          description: _resolvedDescription,
+          tags: _resolvedTags,
+          fetchRemoteIfIncomplete: false,
+        ).then((_) {
+          if (mounted && nonce == _loadNonce) setState(() {});
+        }).catchError((_) {}),
+      );
+      return;
+    }
+
     if (route.platform == VideoPlatform.directStream) {
       setState(() => _resolvedStreamUrl = route.originalUrl);
       await _hydrateWatchMetadataAndRecordHistory(
@@ -1790,7 +1876,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         alignment: Alignment.center,
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
         child: const Text(
-          'Paste any YouTube, PeerTube, Odysee, Internet Archive, or direct stream URL below.',
+          'Paste any YouTube, PeerTube, Odysee, Twitch, Internet Archive, or direct stream URL below.',
           textAlign: TextAlign.justify,
           style: TextStyle(
             color: Colors.white70,
@@ -1815,6 +1901,83 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         key: ValueKey('odysee_${route.claimName}_${route.claimId}_$_loadNonce'),
         claimName: route.claimName!,
         claimId: route.claimId!,
+        originalUrl: route.originalUrl,
+      );
+    }
+
+    if (route.platform == VideoPlatform.twitch && route.videoId.isNotEmpty) {
+      if (_isTwitchDisabledForActiveRoute) {
+        return Container(
+          width: double.infinity,
+          height: double.infinity,
+          color: const Color(0xFF101010),
+          alignment: Alignment.center,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.tv_off_rounded,
+                  color: Colors.amber,
+                  size: 30,
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Twitch Playback Disabled',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'Twitch (Links) is turned off in Library > Preferences. Enable it to play this Twitch link inside Usher.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: Colors.white70,
+                    fontSize: 12,
+                    height: 1.35,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                ElevatedButton.icon(
+                  onPressed: () async {
+                    await widget.library?.setProviderEnabled('twitch', true);
+                    if (!mounted) return;
+                    await _loadUrl(route.originalUrl);
+                  },
+                  icon: const Icon(Icons.power_settings_new_rounded, size: 17),
+                  label: const Text(
+                    'Turn Twitch On',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.amber,
+                    foregroundColor: Colors.black,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+
+      return PrivacyTwitchPlayer(
+        key: ValueKey(
+          'twitch_${(route.twitchType ?? TwitchRouteType.channel).name}_${route.videoId}_$_loadNonce',
+        ),
+        routeType: route.twitchType ?? TwitchRouteType.channel,
+        mediaId: route.videoId,
         originalUrl: route.originalUrl,
       );
     }

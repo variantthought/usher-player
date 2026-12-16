@@ -905,6 +905,7 @@ class LocalRecommendationService {
         return _fetchPeerTubeChannelUploads(channel);
       case VideoPlatform.odysee:
         return _fetchOdyseeChannelUploads(channel);
+      case VideoPlatform.twitch:
       case VideoPlatform.directStream:
       case VideoPlatform.unknown:
         return Future.value(const []);

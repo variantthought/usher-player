@@ -190,6 +190,12 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
           bg: const Color(0xFFC2185B),
           fg: Colors.white,
         );
+      case VideoPlatform.twitch:
+        return (
+          label: 'TWITCH',
+          bg: const Color(0xFF6441A5),
+          fg: Colors.white,
+        );
       case VideoPlatform.directStream:
         return (
           label: 'STREAM',

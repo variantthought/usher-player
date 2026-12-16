@@ -491,5 +491,46 @@ void main() {
         'https://odysee.com/\$/embed/linux-kernel-talk/0123456789abcdef0123456789abcdef01234567',
       );
     });
+
+    test('Twitch channel, mobile, video, and clip URLs parse cleanly', () {
+      final chRoute = PlayerRouter.parseUrl('https://www.twitch.tv/NASA');
+      expect(chRoute.platform, VideoPlatform.twitch);
+      expect(chRoute.twitchType, TwitchRouteType.channel);
+      expect(chRoute.videoId, 'nasa');
+      expect(chRoute.originalUrl, 'https://www.twitch.tv/nasa');
+
+      final mobileRoute = PlayerRouter.parseUrl('https://m.twitch.tv/shroud');
+      expect(mobileRoute.platform, VideoPlatform.twitch);
+      expect(mobileRoute.twitchType, TwitchRouteType.channel);
+      expect(mobileRoute.videoId, 'shroud');
+
+      final vodRoute =
+          PlayerRouter.parseUrl('https://twitch.tv/videos/1234567890?t=01h02m');
+      expect(vodRoute.platform, VideoPlatform.twitch);
+      expect(vodRoute.twitchType, TwitchRouteType.video);
+      expect(vodRoute.videoId, '1234567890');
+      expect(vodRoute.originalUrl, 'https://www.twitch.tv/videos/1234567890');
+
+      final clipRoute = PlayerRouter.parseUrl(
+        'https://clips.twitch.tv/AwesomeClipSlug123',
+      );
+      expect(clipRoute.platform, VideoPlatform.twitch);
+      expect(clipRoute.twitchType, TwitchRouteType.clip);
+      expect(clipRoute.videoId, 'AwesomeClipSlug123');
+      expect(
+        clipRoute.originalUrl,
+        'https://clips.twitch.tv/AwesomeClipSlug123',
+      );
+    });
+
+    test('LocalLibrary.defaultEnabledProviders includes twitch enabled by default',
+        () {
+      expect(LocalLibrary.defaultEnabledProviders['twitch'], isTrue);
+      expect(LocalLibrary.defaultEnabledProviders['youtube'], isTrue);
+      expect(LocalLibrary.defaultEnabledProviders['peertube'], isTrue);
+      expect(LocalLibrary.defaultEnabledProviders['odysee'], isTrue);
+      expect(LocalLibrary.defaultEnabledProviders['archive'], isTrue);
+      expect(LocalLibrary.defaultEnabledProviders.containsKey('dailymotion'), isTrue);
+    });
   });
 }

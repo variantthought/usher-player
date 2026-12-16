@@ -153,6 +153,42 @@ class _LibraryScreenState extends State<LibraryScreen>
     );
   }
 
+  Future<void> _setProviderEnabled(String key, bool enabled) async {
+    await widget.library.setProviderEnabled(key, enabled);
+    if (!mounted) return;
+    setState(() {});
+    widget.onPreferencesChanged?.call();
+  }
+
+  Widget _buildProviderSwitchTile({
+    required String providerKey,
+    required String title,
+    String? subtitle,
+  }) {
+    final enabled = widget.library.isProviderEnabled(providerKey);
+    return SwitchListTile(
+      dense: true,
+      contentPadding: EdgeInsets.zero,
+      activeThumbColor: Colors.amber,
+      title: Text(
+        title,
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 13.5,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      subtitle: subtitle != null
+          ? Text(
+              subtitle,
+              style: const TextStyle(color: Colors.white54, fontSize: 11.5),
+            )
+          : null,
+      value: enabled,
+      onChanged: (val) => _setProviderEnabled(providerKey, val),
+    );
+  }
+
   Future<void> _removeBoostedTopic(String topic) async {
     await widget.library.removeBoostedTopic(topic);
     if (!mounted) return;
@@ -363,7 +399,62 @@ class _LibraryScreenState extends State<LibraryScreen>
         ),
         const SizedBox(height: 14),
 
-        // 2. Taste & Blocked Channels
+        // 2. Provider On/Off Switches
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: const Color(0xFF1A1A1A),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: Colors.white12),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Providers',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Enable or disable supported video providers.',
+                style: TextStyle(color: Colors.white60, fontSize: 12.5),
+              ),
+              const SizedBox(height: 6),
+              _buildProviderSwitchTile(
+                providerKey: 'youtube',
+                title: 'YouTube',
+              ),
+              _buildProviderSwitchTile(
+                providerKey: 'peertube',
+                title: 'PeerTube',
+              ),
+              _buildProviderSwitchTile(
+                providerKey: 'odysee',
+                title: 'Odysee',
+              ),
+              _buildProviderSwitchTile(
+                providerKey: 'dailymotion',
+                title: 'Dailymotion',
+              ),
+              _buildProviderSwitchTile(
+                providerKey: 'archive',
+                title: 'Archive',
+              ),
+              _buildProviderSwitchTile(
+                providerKey: 'twitch',
+                title: 'Twitch (Links)',
+                subtitle: 'Paste or share twitch.tv and clips.twitch.tv links',
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // 3. Taste & Blocked Channels
         Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
