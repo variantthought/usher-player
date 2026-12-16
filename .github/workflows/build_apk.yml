@@ -21,3 +21,9 @@ jobs:
         with:
           name: usher-v1.0.1
           path: build/app/outputs/flutter-apk/usher-v1.0.1.apk
+      - run: flutter build web --no-web-resources-cdn --csp
+      - run: cd build/web && zip -r ../../usher-webextension-v1.0.1.zip . -x ".last_build_id"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: usher-webextension-v1.0.1
+          path: usher-webextension-v1.0.1.zip
