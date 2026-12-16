@@ -69,21 +69,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     'https://pipedapi.adminforge.de',
   ];
 
-  static final RegExp _schemeUrlPattern = RegExp(
-    r'(?:https?|lbry):\/\/\S+',
-    caseSensitive: false,
-  );
-
-  static final RegExp _bareDomainUrlPattern = RegExp(
-    r'^(?:www\.|m\.)?(?:youtube\.com|youtu\.be|odysee\.com|twitch\.tv|clips\.twitch\.tv|archive\.org)\/\S+$',
-    caseSensitive: false,
-  );
-
   late final TextEditingController _urlController;
   final OdyseeProvider _odyseeProvider = OdyseeProvider();
   GlobalKey<PrivacyYtPlayerState> _ytPlayerKey =
       GlobalKey<PrivacyYtPlayerState>();
-  String _loadedRawInput = '';
+  String _loadedUrl = '';
   late final AnimationController _aiPulseController;
   late final Animation<double> _aiPulseAnimation;
   Timer? _aiPulseStopTimer;
@@ -1314,68 +1304,30 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     }
   }
 
-  bool _looksLikeUrl(String raw) {
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty) return false;
-    if (_schemeUrlPattern.hasMatch(trimmed)) return true;
-    if (_bareDomainUrlPattern.hasMatch(trimmed)) return true;
-    final route = PlayerRouter.parseUrl(trimmed);
-    return route.platform != VideoPlatform.unknown;
-  }
-
-  String _normalizeUrlInput(String raw) {
-    final trimmed = raw.trim();
-    if (!_schemeUrlPattern.hasMatch(trimmed) &&
-        _bareDomainUrlPattern.hasMatch(trimmed)) {
-      return 'https://$trimmed';
-    }
-    return trimmed;
-  }
-
-  bool _isCurrentInputLoaded(String currentText) {
-    if (currentText.isEmpty || _loadedRawInput.isEmpty) return false;
-    if (_activeRoute == null || _restrictionUrl != null || _isResolving) {
-      return false;
-    }
-    if (_isTwitchDisabledForActiveRoute) return false;
-    final normalizedCurrent = _normalizeUrlInput(currentText);
-    final normalizedLoaded = _normalizeUrlInput(_loadedRawInput);
-    if (normalizedCurrent == normalizedLoaded) return true;
-    final currentClean = PlayerRouter.extractCleanUrl(normalizedCurrent);
-    return currentClean.isNotEmpty &&
-        (currentClean == _activeRoute!.originalUrl ||
-            normalizedCurrent == _activeRoute!.originalUrl);
-  }
-
   void _handlePrimaryAction() {
-    final raw = _urlController.text.trim();
-    if (raw.isEmpty) return;
+    final trimmed = _urlController.text.trim();
+    if (trimmed.isEmpty) return;
 
-    if (!_looksLikeUrl(raw)) {
-      widget.onSearchQuery?.call(raw);
-      return;
-    }
-
-    if (_isCurrentInputLoaded(raw)) {
+    final isLoaded = _loadedUrl.isNotEmpty && trimmed == _loadedUrl;
+    if (isLoaded) {
       final route = _activeRoute;
       if (route != null &&
           route.platform == VideoPlatform.youtube &&
+          _restrictionUrl == null &&
+          !_isResolving &&
           _ytPlayerKey.currentState != null) {
         _ytPlayerKey.currentState!.playOrReplay();
         return;
       }
-      _loadUrl(
-        _normalizeUrlInput(raw),
-        seedItem: widget.initialVideoItem,
-      );
+      _loadUrl(trimmed, seedItem: widget.initialVideoItem);
       return;
     }
 
-    _loadUrl(_normalizeUrlInput(raw));
+    _loadUrl(trimmed);
   }
 
   Future<void> _loadUrl(String rawInput, {VideoItem? seedItem}) async {
-    final trimmed = _normalizeUrlInput(rawInput);
+    final trimmed = rawInput.trim();
     if (trimmed.isEmpty) return;
 
     final route = PlayerRouter.parseUrl(trimmed);
@@ -1393,10 +1345,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
 
     _stopAiPillPulse();
 
-    final controllerText = _urlController.text.trim();
     setState(() {
       _ytPlayerKey = GlobalKey<PrivacyYtPlayerState>();
-      _loadedRawInput = controllerText.isNotEmpty ? controllerText : trimmed;
+      _loadedUrl = trimmed;
       _activeRoute = route;
       _resolvedStreamUrl = null;
       _peerTubeEmbedUrl = null;
@@ -1927,7 +1878,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
             _restrictionMessage = null;
             _isUnsupportedLink = false;
             _activeRoute = null;
-            _loadedRawInput = '';
+            _loadedUrl = '';
             _resolvedStreamUrl = null;
             _peerTubeEmbedUrl = null;
             _archiveEmbedUrl = null;
@@ -2161,10 +2112,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     );
 
     final currentText = _urlController.text.trim();
-    final inputIsUrl = _looksLikeUrl(currentText);
-    final inputIsLoaded = inputIsUrl && _isCurrentInputLoaded(currentText);
+    final isLoaded = _loadedUrl.isNotEmpty && currentText == _loadedUrl;
     final parsedCurrent =
-        inputIsUrl ? PlayerRouter.parseUrl(_normalizeUrlInput(currentText)) : null;
+        currentText.isNotEmpty ? PlayerRouter.parseUrl(currentText) : null;
     final checkUrl = parsedCurrent?.originalUrl ?? '';
     final isBookmarked = widget.library != null &&
         checkUrl.isNotEmpty &&
@@ -2247,7 +2197,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                               fontSize: 13.5,
                             ),
                             decoration: InputDecoration(
-                              hintText: 'Paste video URL or search keywords...',
+                              hintText: 'Paste video URL here...',
                               hintStyle: const TextStyle(color: Colors.white38),
                               filled: true,
                               fillColor: const Color(0xFF1E1E1E),
@@ -2293,61 +2243,26 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                           Row(
                             children: [
                               Expanded(
-                                child: inputIsLoaded
-                                    ? ElevatedButton(
-                                        onPressed: _handlePrimaryAction,
-                                        style: ElevatedButton.styleFrom(
-                                          backgroundColor: Colors.amber,
-                                          foregroundColor: Colors.black,
-                                          minimumSize: const Size(0, 46),
-                                          padding: const EdgeInsets.symmetric(
-                                            vertical: 13,
-                                          ),
-                                          shape: RoundedRectangleBorder(
-                                            borderRadius:
-                                                BorderRadius.circular(10),
-                                          ),
-                                        ),
-                                        child: const Text(
-                                          '▶ Play',
-                                          style: TextStyle(
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                        ),
-                                      )
-                                    : ElevatedButton.icon(
-                                        onPressed: currentText.isEmpty
-                                            ? null
-                                            : _handlePrimaryAction,
-                                        icon: Icon(
-                                          inputIsUrl
-                                              ? Icons.bolt_rounded
-                                              : Icons.search_rounded,
-                                          size: 20,
-                                        ),
-                                        label: Text(
-                                          inputIsUrl ? 'Load' : 'Search',
-                                          style: const TextStyle(
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                        ),
-                                        style: ElevatedButton.styleFrom(
-                                          backgroundColor: Colors.amber,
-                                          foregroundColor: Colors.black,
-                                          disabledBackgroundColor: Colors.amber
-                                              .withValues(alpha: 0.35),
-                                          disabledForegroundColor:
-                                              Colors.black54,
-                                          minimumSize: const Size(0, 46),
-                                          padding: const EdgeInsets.symmetric(
-                                            vertical: 13,
-                                          ),
-                                          shape: RoundedRectangleBorder(
-                                            borderRadius:
-                                                BorderRadius.circular(10),
-                                          ),
-                                        ),
-                                      ),
+                                child: ElevatedButton(
+                                  onPressed: _handlePrimaryAction,
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: Colors.amber,
+                                    foregroundColor: Colors.black,
+                                    minimumSize: const Size(0, 46),
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 13,
+                                    ),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    isLoaded ? '▶ Play' : 'Load',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
                               ),
                               if (widget.library != null) ...[
                                 const SizedBox(width: 8),
@@ -2359,7 +2274,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                                     height: 46,
                                     width: 46,
                                     child: OutlinedButton(
-                                      onPressed: (!inputIsUrl ||
+                                      onPressed: (currentText.isEmpty ||
                                               _isTogglingFavorite)
                                           ? null
                                           : _toggleFavoriteChannel,
@@ -2402,7 +2317,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                                 ),
                                 const SizedBox(width: 8),
                                 OutlinedButton.icon(
-                                  onPressed: !inputIsUrl
+                                  onPressed: currentText.isEmpty
                                       ? null
                                       : _toggleBookmark,
                                   icon: Icon(
