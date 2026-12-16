@@ -4,6 +4,7 @@ class WebIframeView extends StatelessWidget {
   final String src;
   final String? title;
   final String allow;
+  final String referrerPolicy;
 
   const WebIframeView({
     super.key,
@@ -11,6 +12,7 @@ class WebIframeView extends StatelessWidget {
     this.title,
     this.allow =
         'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen',
+    this.referrerPolicy = 'strict-origin-when-cross-origin',
   });
 
   @override

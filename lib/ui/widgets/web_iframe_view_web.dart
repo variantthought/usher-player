@@ -6,6 +6,7 @@ class WebIframeView extends StatefulWidget {
   final String src;
   final String? title;
   final String allow;
+  final String referrerPolicy;
 
   const WebIframeView({
     super.key,
@@ -13,6 +14,7 @@ class WebIframeView extends StatefulWidget {
     this.title,
     this.allow =
         'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen',
+    this.referrerPolicy = 'strict-origin-when-cross-origin',
   });
 
   @override
@@ -35,7 +37,8 @@ class _WebIframeViewState extends State<WebIframeView> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.src != widget.src ||
         oldWidget.allow != widget.allow ||
-        oldWidget.title != widget.title) {
+        oldWidget.title != widget.title ||
+        oldWidget.referrerPolicy != widget.referrerPolicy) {
       _registerIframe();
     }
   }
@@ -45,15 +48,17 @@ class _WebIframeViewState extends State<WebIframeView> {
     final src = widget.src;
     final allow = widget.allow;
     final title = widget.title ?? 'Usher Video Player';
+    final referrerPolicy = widget.referrerPolicy;
 
     ui_web.platformViewRegistry.registerViewFactory(_viewType, (int _) {
       final iframe = web.HTMLIFrameElement()
-        ..src = src
         ..title = title
         ..allow = allow
         ..allowFullscreen = true
-        ..setAttribute('referrerpolicy', 'strict-origin-when-cross-origin')
-        ..setAttribute('frameborder', '0');
+        ..referrerPolicy = referrerPolicy
+        ..setAttribute('referrerpolicy', referrerPolicy)
+        ..setAttribute('frameborder', '0')
+        ..src = src;
 
       iframe.style
         ..width = '100%'

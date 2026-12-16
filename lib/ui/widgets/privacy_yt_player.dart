@@ -387,7 +387,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
 
     if (kIsWeb) {
       final embedUrl =
-          'https://www.youtube-nocookie.com/embed/$encodedId?autoplay=1&playsinline=1&rel=0&modestbranding=1';
+          'https://www.youtube-nocookie.com/embed/$encodedId?rel=0&enablejsapi=1&playsinline=1';
       return Container(
         width: double.infinity,
         height: double.infinity,
@@ -400,6 +400,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
                 key: ValueKey('yt_${cleanId}_$_webReloadNonce'),
                 src: embedUrl,
                 title: 'YouTube video player',
+                referrerPolicy: 'strict-origin-when-cross-origin',
               ),
             if (_isRestricted || cleanId.isEmpty)
               PlaybackRestrictionOverlay(
