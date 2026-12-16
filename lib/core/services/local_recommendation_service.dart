@@ -321,14 +321,91 @@ class LocalRecommendationService {
     return false;
   }
 
+  static List<VideoItem> _interleaveBucketsCore(
+    Map<String, List<VideoItem>> buckets, {
+    required int maxConsecutivePerProvider,
+    required Set<String> dislikedSet,
+  }) {
+    if (buckets.isEmpty) return const [];
+    if (buckets.length == 1) {
+      return List<VideoItem>.from(buckets.values.first);
+    }
+
+    // Order buckets by freshness of their newest item so freshest providers lead.
+    final bucketOrder = buckets.keys.toList()
+      ..sort((a, b) {
+        final aTop = buckets[a]!.first.publishedAt;
+        final bTop = buckets[b]!.first.publishedAt;
+        if (aTop != null && bTop != null) return bTop.compareTo(aTop);
+        if (bTop != null) return 1;
+        if (aTop != null) return -1;
+        return a.compareTo(b);
+      });
+
+    final cursors = <String, int>{for (final k in bucketOrder) k: 0};
+    final result = <VideoItem>[];
+    String? lastProvider;
+    int consecutiveRun = 0;
+
+    while (true) {
+      final activeKeys = bucketOrder
+          .where((k) => cursors[k]! < buckets[k]!.length)
+          .toList();
+      if (activeKeys.isEmpty) break;
+
+      final eligible = activeKeys.where((k) {
+        if (k != lastProvider) return true;
+        return consecutiveRun < maxConsecutivePerProvider;
+      }).toList();
+
+      String chosenKey;
+      if (eligible.isNotEmpty) {
+        eligible.sort((a, b) {
+          final aHead = buckets[a]![cursors[a]!];
+          final bHead = buckets[b]![cursors[b]!];
+          final aDisliked = _matchesAnyDislikedTopic(aHead, dislikedSet);
+          final bDisliked = _matchesAnyDislikedTopic(bHead, dislikedSet);
+          if (aDisliked != bDisliked) return aDisliked ? 1 : -1;
+          final aTime = aHead.publishedAt;
+          final bTime = bHead.publishedAt;
+          if (aTime != null && bTime != null) return bTime.compareTo(aTime);
+          if (bTime != null) return 1;
+          if (aTime != null) return -1;
+          return bucketOrder.indexOf(a).compareTo(bucketOrder.indexOf(b));
+        });
+        chosenKey = eligible.first;
+      } else {
+        chosenKey = activeKeys.first;
+      }
+
+      final nextIdx = cursors[chosenKey]!;
+      result.add(buckets[chosenKey]![nextIdx]);
+      cursors[chosenKey] = nextIdx + 1;
+
+      if (chosenKey == lastProvider) {
+        consecutiveRun++;
+      } else {
+        lastProvider = chosenKey;
+        consecutiveRun = 1;
+      }
+    }
+
+    return result;
+  }
+
   /// Sorts each active provider bucket (YouTube, PeerTube, Odysee, etc.)
   /// newest-first (publishedAt descending) independently, downranking disliked
   /// topics, then interleaves buckets so no single provider appears more than
   /// [maxConsecutivePerProvider] times in a row while other providers remain.
+  ///
+  /// When [capOdyseeInMixedFeed] is true (the mixed "All" feed), YouTube and
+  /// PeerTube are prioritized at the top and Odysee is capped to at most 1 card
+  /// per 5 items (never back-to-back or at the very top while primary items exist).
   static List<VideoItem> interleaveProviderBuckets(
     List<VideoItem> items, {
     int maxConsecutivePerProvider = 2,
     Iterable<String> dislikedTopics = const [],
+    bool capOdyseeInMixedFeed = false,
   }) {
     if (items.length <= 1) return List<VideoItem>.from(items);
 
@@ -363,75 +440,45 @@ class LocalRecommendationService {
       });
     }
 
-    if (buckets.length == 1) {
-      return buckets.values.first;
-    }
+    if (capOdyseeInMixedFeed &&
+        buckets.containsKey(VideoPlatform.odysee.name) &&
+        buckets.length > 1) {
+      final odyseeItems = buckets.remove(VideoPlatform.odysee.name)!;
+      final primaryInterleaved = _interleaveBucketsCore(
+        buckets,
+        maxConsecutivePerProvider: maxConsecutivePerProvider,
+        dislikedSet: dislikedSet,
+      );
 
-    // Order buckets by freshness of their newest item so freshest providers lead.
-    final bucketOrder = buckets.keys.toList()
-      ..sort((a, b) {
-        final aTop = buckets[a]!.first.publishedAt;
-        final bTop = buckets[b]!.first.publishedAt;
-        if (aTop != null && bTop != null) return bTop.compareTo(aTop);
-        if (bTop != null) return 1;
-        if (aTop != null) return -1;
-        return a.compareTo(b);
-      });
+      final result = <VideoItem>[];
+      int odyseeCursor = 0;
+      int primarySinceOdysee = 0;
 
-    final cursors = <String, int>{for (final k in bucketOrder) k: 0};
-    final result = <VideoItem>[];
-    String? lastProvider;
-    int consecutiveRun = 0;
-
-    while (true) {
-      final activeKeys = bucketOrder
-          .where((k) => cursors[k]! < buckets[k]!.length)
-          .toList();
-      if (activeKeys.isEmpty) break;
-
-      // Pick the freshest eligible provider whose consecutive run < max.
-      // When rotating off a provider that reached max, prefer another active
-      // bucket in freshness order so all providers surface evenly.
-      final eligible = activeKeys.where((k) {
-        if (k != lastProvider) return true;
-        return consecutiveRun < maxConsecutivePerProvider;
-      }).toList();
-
-      String chosenKey;
-      if (eligible.isNotEmpty) {
-        // Choose the eligible bucket with the newest head item.
-        eligible.sort((a, b) {
-          final aHead = buckets[a]![cursors[a]!];
-          final bHead = buckets[b]![cursors[b]!];
-          final aDisliked = _matchesAnyDislikedTopic(aHead, dislikedSet);
-          final bDisliked = _matchesAnyDislikedTopic(bHead, dislikedSet);
-          if (aDisliked != bDisliked) return aDisliked ? 1 : -1;
-          final aTime = aHead.publishedAt;
-          final bTime = bHead.publishedAt;
-          if (aTime != null && bTime != null) return bTime.compareTo(aTime);
-          if (bTime != null) return 1;
-          if (aTime != null) return -1;
-          return bucketOrder.indexOf(a).compareTo(bucketOrder.indexOf(b));
-        });
-        chosenKey = eligible.first;
-      } else {
-        // Only one provider remains with items left.
-        chosenKey = activeKeys.first;
+      for (final item in primaryInterleaved) {
+        result.add(item);
+        primarySinceOdysee++;
+        if (primarySinceOdysee == 4 && odyseeCursor < odyseeItems.length) {
+          result.add(odyseeItems[odyseeCursor++]);
+          primarySinceOdysee = 0;
+        }
       }
 
-      final nextIdx = cursors[chosenKey]!;
-      result.add(buckets[chosenKey]![nextIdx]);
-      cursors[chosenKey] = nextIdx + 1;
-
-      if (chosenKey == lastProvider) {
-        consecutiveRun++;
-      } else {
-        lastProvider = chosenKey;
-        consecutiveRun = 1;
+      // If fewer than 4 primary items existed, include at most 1 Odysee card
+      // at the end (never at the top, never back-to-back).
+      if (odyseeCursor == 0 &&
+          primaryInterleaved.isNotEmpty &&
+          odyseeItems.isNotEmpty) {
+        result.add(odyseeItems.first);
       }
+
+      return result;
     }
 
-    return result;
+    return _interleaveBucketsCore(
+      buckets,
+      maxConsecutivePerProvider: maxConsecutivePerProvider,
+      dislikedSet: dislikedSet,
+    );
   }
 
   /// Extracts clean subject topic keywords from a single video (used by
@@ -726,7 +773,12 @@ class LocalRecommendationService {
       topicFutures.add(_searchPeerTube(upstreamQuery, hosts));
     }
     if (normalizedFilter == 'all' || normalizedFilter == 'odysee') {
-      topicFutures.add(_odyseeProvider.searchVideos(upstreamQuery, limit: 10));
+      topicFutures.add(
+        _odyseeProvider.searchVideos(
+          upstreamQuery,
+          limit: normalizedFilter == 'odysee' ? 15 : 6,
+        ),
+      );
     }
     // Exclude Internet Archive from default mixed "All" Feed; only query
     // archive.org when the user explicitly selects the "Archive" chip.
@@ -779,11 +831,14 @@ class LocalRecommendationService {
     );
 
     // Sort each provider bucket newest-first independently and interleave so
-    // no single provider ever appears more than 2 times in a row.
+    // no single provider appears more than 2 times in a row. In the mixed "All"
+    // feed, prioritize YouTube and PeerTube at the top and cap Odysee to at
+    // most 1 card per 5 items.
     return interleaveProviderBuckets(
       capped,
       maxConsecutivePerProvider: 2,
       dislikedTopics: library.dislikedTopics,
+      capOdyseeInMixedFeed: normalizedFilter == 'all',
     );
   }
 

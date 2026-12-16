@@ -117,6 +117,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         cappedCombined,
         maxConsecutivePerProvider: 2,
         dislikedTopics: widget.library.dislikedTopics,
+        capOdyseeInMixedFeed: _selectedPlatform == 'all',
       );
 
       if (!mounted) return;

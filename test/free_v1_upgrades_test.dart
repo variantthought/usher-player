@@ -234,6 +234,75 @@ void main() {
       expect(interleaved[2].source, isNot(VideoPlatform.youtube));
     });
 
+    test('interleaveProviderBuckets prioritizes YT/PT and caps Odysee to 1 per 5 in All feed',
+        () {
+      final items = [
+        // Even if Odysee has the newest timestamps, YT/PT lead and Odysee is
+        // capped to at most 1 per 5 items in the mixed "All" feed.
+        VideoItem(
+          id: 'od1',
+          title: 'OD 1',
+          channelName: 'O1',
+          source: VideoPlatform.odysee,
+          originalUrl: 'https://odysee.com/od1:1',
+          publishedAt: DateTime.utc(2026, 12, 16, 12),
+        ),
+        VideoItem(
+          id: 'od2',
+          title: 'OD 2',
+          channelName: 'O2',
+          source: VideoPlatform.odysee,
+          originalUrl: 'https://odysee.com/od2:2',
+          publishedAt: DateTime.utc(2026, 12, 16, 11),
+        ),
+        VideoItem(
+          id: 'od3',
+          title: 'OD 3',
+          channelName: 'O3',
+          source: VideoPlatform.odysee,
+          originalUrl: 'https://odysee.com/od3:3',
+          publishedAt: DateTime.utc(2026, 12, 16, 10),
+        ),
+        for (int i = 1; i <= 4; i++)
+          VideoItem(
+            id: 'yt$i',
+            title: 'YT $i',
+            channelName: 'YTCh$i',
+            source: VideoPlatform.youtube,
+            originalUrl: 'https://www.youtube.com/watch?v=yt$i',
+            publishedAt: DateTime.utc(2026, 12, 15, 10 - i),
+          ),
+        for (int i = 1; i <= 4; i++)
+          VideoItem(
+            id: 'pt$i',
+            title: 'PT $i',
+            channelName: 'PTCh$i',
+            source: VideoPlatform.peertube,
+            originalUrl: 'https://peertube.tv/w/pt$i',
+            publishedAt: DateTime.utc(2026, 12, 14, 10 - i),
+          ),
+      ];
+
+      final mixed = LocalRecommendationService.interleaveProviderBuckets(
+        items,
+        maxConsecutivePerProvider: 2,
+        capOdyseeInMixedFeed: true,
+      );
+
+      // 8 primary (YT + PT) + 2 Odysee (indices 4 and 9) = 10 total.
+      expect(mixed.length, 10);
+      expect(
+        mixed.take(4).every((v) => v.source != VideoPlatform.odysee),
+        isTrue,
+      );
+      expect(mixed[4].source, VideoPlatform.odysee);
+      expect(mixed[9].source, VideoPlatform.odysee);
+      expect(
+        mixed.where((v) => v.source == VideoPlatform.odysee).length,
+        2,
+      );
+    });
+
     test('BlockedChannel round-trips through JSON cleanly', () {
       final blocked = BlockedChannel(
         id: BlockedChannel.buildId(
