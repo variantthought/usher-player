@@ -1,11 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
-// ignore: depend_on_referenced_packages
-import 'package:webview_flutter_android/webview_flutter_android.dart';
 import '../../router/player_router.dart';
+import 'android_webview_config.dart';
 import 'playback_restriction_overlay.dart';
+import 'web_iframe_view.dart';
 
 class PrivacyTwitchPlayer extends StatefulWidget {
   final TwitchRouteType routeType;
@@ -31,11 +32,12 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
       'Mozilla/5.0 (Linux; Android 13; SM-N986B) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 
-  late final WebViewController _controller;
-  final WebViewCookieManager _cookieManager = WebViewCookieManager();
+  WebViewController? _controller;
+  WebViewCookieManager? _cookieManager;
   Timer? _loadWatchdog;
 
   int _loadGeneration = 0;
+  int _webReloadNonce = 0;
   bool _isLoading = true;
   bool _isRestricted = false;
   bool _isFrameLoaded = false;
@@ -45,6 +47,17 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
   @override
   void initState() {
     super.initState();
+    if (kIsWeb) {
+      _isLoading = false;
+      if (widget.mediaId.trim().isEmpty) {
+        _isRestricted = true;
+        _restrictionMessage =
+            'Invalid Twitch link format. Tap Open in Browser to watch externally.';
+      }
+      return;
+    }
+
+    _cookieManager = WebViewCookieManager();
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(Colors.black)
@@ -105,10 +118,7 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
         ),
       );
 
-    final platformController = _controller.platform;
-    if (platformController is AndroidWebViewController) {
-      platformController.setMediaPlaybackRequiresUserGesture(false);
-    }
+    configureAndroidWebView(_controller!);
 
     _loadEmbed();
   }
@@ -118,7 +128,15 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.routeType != widget.routeType ||
         oldWidget.mediaId.trim() != widget.mediaId.trim()) {
-      _loadEmbed();
+      if (kIsWeb) {
+        setState(() {
+          _isLoading = false;
+          _isRestricted = widget.mediaId.trim().isEmpty;
+          _webReloadNonce++;
+        });
+      } else {
+        _loadEmbed();
+      }
     }
   }
 
@@ -171,15 +189,20 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
     } catch (_) {}
   }
 
-  String _buildEmbedSrc(TwitchRouteType type, String cleanId) {
+  String _buildEmbedSrc(
+    TwitchRouteType type,
+    String cleanId, {
+    String parentHost = _parentHost,
+  }) {
     final encoded = Uri.encodeQueryComponent(cleanId);
+    final encodedParent = Uri.encodeQueryComponent(parentHost);
     switch (type) {
       case TwitchRouteType.channel:
-        return 'https://player.twitch.tv/?channel=$encoded&parent=$_parentHost&autoplay=true&muted=false';
+        return 'https://player.twitch.tv/?channel=$encoded&parent=$encodedParent&autoplay=true&muted=false';
       case TwitchRouteType.video:
-        return 'https://player.twitch.tv/?video=$encoded&parent=$_parentHost&autoplay=true&muted=false';
+        return 'https://player.twitch.tv/?video=$encoded&parent=$encodedParent&autoplay=true&muted=false';
       case TwitchRouteType.clip:
-        return 'https://clips.twitch.tv/embed?clip=$encoded&parent=$_parentHost&autoplay=true&muted=false';
+        return 'https://clips.twitch.tv/embed?clip=$encoded&parent=$encodedParent&autoplay=true&muted=false';
     }
   }
 
@@ -235,18 +258,29 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
   }
 
   Future<void> _clearSessionStorage() async {
+    if (kIsWeb) return;
     try {
-      await _cookieManager.clearCookies();
+      await _cookieManager?.clearCookies();
     } catch (_) {}
     try {
-      await _controller.clearCache();
+      await _controller?.clearCache();
     } catch (_) {}
     try {
-      await _controller.clearLocalStorage();
+      await _controller?.clearLocalStorage();
     } catch (_) {}
   }
 
   Future<void> _loadEmbed() async {
+    if (kIsWeb) {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _isRestricted = widget.mediaId.trim().isEmpty;
+          _webReloadNonce++;
+        });
+      }
+      return;
+    }
     final generation = ++_loadGeneration;
     _cancelWatchdog();
     final cleanId = widget.mediaId.trim();
@@ -272,7 +306,7 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
     _startLoadWatchdog();
 
     final iframeSrc = _buildEmbedSrc(widget.routeType, cleanId);
-    await _controller.loadHtmlString(
+    await _controller?.loadHtmlString(
       _buildEmbedHtml(iframeSrc),
       baseUrl: _baseUrl,
     );
@@ -281,17 +315,58 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
   @override
   void dispose() {
     _cancelWatchdog();
-    _cookieManager.clearCookies();
-    _controller.clearCache();
-    _controller.clearLocalStorage();
+    if (!kIsWeb) {
+      _cookieManager?.clearCookies();
+      _controller?.clearCache();
+      _controller?.clearLocalStorage();
+    }
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final cleanId = widget.mediaId.trim();
     final watchUrl = widget.originalUrl.trim().isNotEmpty
         ? widget.originalUrl.trim()
-        : 'https://www.twitch.tv/${Uri.encodeComponent(widget.mediaId.trim())}';
+        : 'https://www.twitch.tv/${Uri.encodeComponent(cleanId)}';
+
+    if (kIsWeb) {
+      final host = Uri.base.host.trim();
+      final effectiveParent = host.isNotEmpty ? host : _parentHost;
+      final iframeSrc = cleanId.isNotEmpty
+          ? _buildEmbedSrc(
+              widget.routeType,
+              cleanId,
+              parentHost: effectiveParent,
+            )
+          : '';
+      return Container(
+        width: double.infinity,
+        height: double.infinity,
+        color: Colors.black,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (cleanId.isNotEmpty && !_isRestricted)
+              WebIframeView(
+                key: ValueKey(
+                  'twitch_${widget.routeType.name}_${cleanId}_$_webReloadNonce',
+                ),
+                src: iframeSrc,
+                title: 'Twitch video player',
+                allow: 'autoplay; fullscreen; picture-in-picture; encrypted-media',
+              ),
+            if (cleanId.isEmpty || _isRestricted)
+              PlaybackRestrictionOverlay(
+                externalUrl: watchUrl,
+                title: PlaybackRestrictionOverlay.defaultTitle,
+                message: _restrictionMessage,
+                onRetry: _loadEmbed,
+              ),
+          ],
+        ),
+      );
+    }
 
     return Container(
       width: double.infinity,
@@ -300,7 +375,7 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          WebViewWidget(controller: _controller),
+          if (_controller != null) WebViewWidget(controller: _controller!),
           if (_isLoading && !_isRestricted)
             Container(
               color: Colors.black,

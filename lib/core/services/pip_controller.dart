@@ -4,7 +4,9 @@ import 'package:flutter/services.dart';
 /// Zero-dependency bridge to Android Picture-in-Picture via MainActivity.
 class PipController {
   PipController._() {
-    _channel.setMethodCallHandler(_handleNativeCall);
+    if (!kIsWeb) {
+      _channel.setMethodCallHandler(_handleNativeCall);
+    }
   }
 
   static final PipController instance = PipController._();
@@ -25,6 +27,7 @@ class PipController {
   }
 
   Future<bool> isSupported() async {
+    if (kIsWeb) return false;
     if (_cachedSupported != null) return _cachedSupported!;
     try {
       final res = await _channel.invokeMethod<bool>('isPipSupported');
@@ -36,6 +39,7 @@ class PipController {
   }
 
   Future<void> setAutoPipEnabled(bool enabled) async {
+    if (kIsWeb) return;
     if (_lastAutoEnabled == enabled) return;
     _lastAutoEnabled = enabled;
     try {
@@ -47,6 +51,7 @@ class PipController {
   }
 
   Future<bool> enterPip({int width = 16, int height = 9}) async {
+    if (kIsWeb) return false;
     try {
       final res = await _channel.invokeMethod<bool>(
         'enterPip',

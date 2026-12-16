@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'ui/screens/usher_home_shell.dart';
@@ -27,6 +28,7 @@ class _UsherAppState extends State<UsherApp> {
   }
 
   Future<void> _initSharing() async {
+    if (kIsWeb) return;
     try {
       _intentSub = ReceiveSharingIntent.instance.getMediaStream().listen(
         (files) {

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:chewie/chewie.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 import 'playback_restriction_overlay.dart';
@@ -92,7 +93,7 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
     try {
       videoCtrl = VideoPlayerController.networkUrl(
         uri,
-        httpHeaders: headers,
+        httpHeaders: kIsWeb ? const <String, String>{} : headers,
       );
       await videoCtrl.initialize().timeout(const Duration(seconds: 12));
 

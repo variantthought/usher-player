@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/models/video_item.dart';
@@ -84,6 +85,7 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
   }
 
   void _syncSystemUiMode(bool immersive) {
+    if (kIsWeb) return;
     if (_isImmersiveUi == immersive) return;
     _isImmersiveUi = immersive;
     SystemChrome.setEnabledSystemUIMode(
@@ -92,6 +94,7 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
   }
 
   Future<void> _exitLandscapeFullscreen() async {
+    if (kIsWeb) return;
     _orientationUnlockTimer?.cancel();
     await SystemChrome.setPreferredOrientations(const [
       DeviceOrientation.portraitUp,
@@ -107,7 +110,7 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
   void dispose() {
     _orientationUnlockTimer?.cancel();
     PipController.instance.isInPipMode.removeListener(_onPipModeChanged);
-    if (_isImmersiveUi == true) {
+    if (!kIsWeb && _isImmersiveUi == true) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     }
     super.dispose();
@@ -184,15 +187,18 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
     }
 
     // 3. Already on Feed in portrait -> exit app naturally.
-    SystemNavigator.pop();
+    if (!kIsWeb) {
+      SystemNavigator.pop();
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final orientation = MediaQuery.orientationOf(context);
     final isInPipMode = PipController.instance.isInPipMode.value;
-    final isPlayerLandscape =
-        _currentIndex == _playerTabIndex && orientation == Orientation.landscape;
+    final isPlayerLandscape = !kIsWeb &&
+        _currentIndex == _playerTabIndex &&
+        orientation == Orientation.landscape;
     final hideChrome = isPlayerLandscape || isInPipMode;
     _syncSystemUiMode(isPlayerLandscape && !isInPipMode);
 

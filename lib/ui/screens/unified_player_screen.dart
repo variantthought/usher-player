@@ -1,11 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:webview_flutter/webview_flutter.dart';
-// ignore: depend_on_referenced_packages
-import 'package:webview_flutter_android/webview_flutter_android.dart';
 import '../../core/models/video_item.dart';
 import '../../core/services/ai_content_detector.dart';
 import '../../core/services/local_recommendation_service.dart';
@@ -13,12 +12,14 @@ import '../../core/services/pip_controller.dart';
 import '../../core/storage/local_library.dart';
 import '../../providers/odysee_provider.dart';
 import '../../router/player_router.dart';
+import '../widgets/android_webview_config.dart';
 import '../widgets/dont_like_sheet.dart';
 import '../widgets/native_stream_player.dart';
 import '../widgets/playback_restriction_overlay.dart';
 import '../widgets/privacy_odysee_player.dart';
 import '../widgets/privacy_twitch_player.dart';
 import '../widgets/privacy_yt_player.dart';
+import '../widgets/web_iframe_view.dart';
 
 typedef _ResolvedVideoMetadata = ({
   String? title,
@@ -167,6 +168,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   }
 
   Future<void> _exitLandscapeFullscreenFallback() async {
+    if (kIsWeb) return;
     if (widget.onExitFullscreen != null) {
       widget.onExitFullscreen!();
       return;
@@ -2677,6 +2679,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   }
 
   void _syncSystemUiMode(bool immersive) {
+    if (kIsWeb) return;
     if (!widget.isActiveTab) {
       _isImmersiveUi = null;
       return;
@@ -2695,7 +2698,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     PipController.instance.setAutoPipEnabled(false);
     _aiPulseStopTimer?.cancel();
     _aiPulseController.dispose();
-    if (_isImmersiveUi == true) {
+    if (!kIsWeb && _isImmersiveUi == true) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     }
     _urlController.dispose();
@@ -2706,8 +2709,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   Widget build(BuildContext context) {
     final orientation = MediaQuery.orientationOf(context);
     final isInPipMode = PipController.instance.isInPipMode.value;
-    final isLandscapeFullscreen =
-        widget.isActiveTab && orientation == Orientation.landscape;
+    final isLandscapeFullscreen = !kIsWeb &&
+        widget.isActiveTab &&
+        orientation == Orientation.landscape;
     final isStageOnly = isLandscapeFullscreen || isInPipMode;
     _syncSystemUiMode(isLandscapeFullscreen && !isInPipMode);
     PipController.instance.setAutoPipEnabled(
@@ -2773,11 +2777,14 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
               ),
         body: LayoutBuilder(
           builder: (context, constraints) {
+            final double maxStageHeight = (kIsWeb && constraints.maxWidth > 600)
+                ? (constraints.maxHeight * 0.62)
+                : constraints.maxHeight;
             final double stageHeight = isStageOnly
                 ? constraints.maxHeight
                 : (constraints.maxWidth * 9 / 16).clamp(
                     0.0,
-                    constraints.maxHeight,
+                    maxStageHeight,
                   );
 
             return Column(
@@ -3099,10 +3106,11 @@ class _IsolatedPeerTubeEmbedPlayerState
       'Mozilla/5.0 (Linux; Android 13; SM-N986B) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 
-  late final WebViewController _controller;
-  final WebViewCookieManager _cookieManager = WebViewCookieManager();
+  WebViewController? _controller;
+  WebViewCookieManager? _cookieManager;
   Timer? _loadWatchdog;
 
+  int _webReloadNonce = 0;
   bool _isLoading = true;
   bool _isRestricted = false;
   bool _isPlayerReady = false;
@@ -3112,8 +3120,20 @@ class _IsolatedPeerTubeEmbedPlayerState
   @override
   void initState() {
     super.initState();
+    if (kIsWeb) {
+      final uri = Uri.tryParse(widget.embedUrl);
+      _isLoading = false;
+      if (uri == null || !uri.hasScheme) {
+        _isRestricted = true;
+        _restrictionMessage =
+            'Invalid PeerTube embed URL. Tap Open in Browser to watch externally.';
+      }
+      return;
+    }
+
     final allowedHost = widget.instanceHost.trim().toLowerCase();
 
+    _cookieManager = WebViewCookieManager();
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(Colors.black)
@@ -3166,10 +3186,7 @@ class _IsolatedPeerTubeEmbedPlayerState
         ),
       );
 
-    final platformController = _controller.platform;
-    if (platformController is AndroidWebViewController) {
-      platformController.setMediaPlaybackRequiresUserGesture(false);
-    }
+    configureAndroidWebView(_controller!);
 
     _loadEmbed();
   }
@@ -3178,7 +3195,16 @@ class _IsolatedPeerTubeEmbedPlayerState
   void didUpdateWidget(covariant _IsolatedPeerTubeEmbedPlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.embedUrl != widget.embedUrl) {
-      _loadEmbed();
+      if (kIsWeb) {
+        final uri = Uri.tryParse(widget.embedUrl);
+        setState(() {
+          _isLoading = false;
+          _isRestricted = uri == null || !uri.hasScheme;
+          _webReloadNonce++;
+        });
+      } else {
+        _loadEmbed();
+      }
     }
   }
 
@@ -3302,19 +3328,31 @@ class _IsolatedPeerTubeEmbedPlayerState
       })();
     ''';
     try {
-      await _controller.runJavaScript(js);
+      await _controller?.runJavaScript(js);
     } catch (_) {}
   }
 
   Future<void> _clearSession() async {
+    if (kIsWeb) return;
     try {
-      await _cookieManager.clearCookies();
-      await _controller.clearCache();
-      await _controller.clearLocalStorage();
+      await _cookieManager?.clearCookies();
+      await _controller?.clearCache();
+      await _controller?.clearLocalStorage();
     } catch (_) {}
   }
 
   Future<void> _loadEmbed() async {
+    if (kIsWeb) {
+      final uri = Uri.tryParse(widget.embedUrl);
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _isRestricted = uri == null || !uri.hasScheme;
+          _webReloadNonce++;
+        });
+      }
+      return;
+    }
     _loadWatchdog?.cancel();
     if (mounted) {
       setState(() {
@@ -3332,7 +3370,7 @@ class _IsolatedPeerTubeEmbedPlayerState
       return;
     }
     _startLoadWatchdog();
-    await _controller.loadRequest(uri);
+    await _controller?.loadRequest(uri);
   }
 
   @override
@@ -3344,6 +3382,34 @@ class _IsolatedPeerTubeEmbedPlayerState
 
   @override
   Widget build(BuildContext context) {
+    if (kIsWeb) {
+      final uri = Uri.tryParse(widget.embedUrl);
+      final valid = uri != null && uri.hasScheme;
+      return Container(
+        width: double.infinity,
+        height: double.infinity,
+        color: Colors.black,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (valid && !_isRestricted)
+              WebIframeView(
+                key: ValueKey('pt_${widget.embedUrl}_$_webReloadNonce'),
+                src: widget.embedUrl,
+                title: 'PeerTube video player',
+              ),
+            if (!valid || _isRestricted)
+              PlaybackRestrictionOverlay(
+                externalUrl: widget.originalUrl,
+                title: PlaybackRestrictionOverlay.defaultTitle,
+                message: _restrictionMessage,
+                onRetry: _loadEmbed,
+              ),
+          ],
+        ),
+      );
+    }
+
     return Container(
       width: double.infinity,
       height: double.infinity,
@@ -3351,7 +3417,7 @@ class _IsolatedPeerTubeEmbedPlayerState
       child: Stack(
         fit: StackFit.expand,
         children: [
-          WebViewWidget(controller: _controller),
+          if (_controller != null) WebViewWidget(controller: _controller!),
           if (_isLoading && !_isRestricted)
             Container(
               color: Colors.black,
@@ -3392,10 +3458,11 @@ class _IsolatedArchiveEmbedPlayerState
       'Mozilla/5.0 (Linux; Android 13; SM-N986B) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 
-  late final WebViewController _controller;
-  final WebViewCookieManager _cookieManager = WebViewCookieManager();
+  WebViewController? _controller;
+  WebViewCookieManager? _cookieManager;
   Timer? _loadWatchdog;
 
+  int _webReloadNonce = 0;
   bool _isLoading = true;
   bool _isRestricted = false;
   bool _isPlayerReady = false;
@@ -3405,7 +3472,18 @@ class _IsolatedArchiveEmbedPlayerState
   @override
   void initState() {
     super.initState();
+    if (kIsWeb) {
+      final uri = Uri.tryParse(widget.embedUrl);
+      _isLoading = false;
+      if (uri == null || !uri.hasScheme) {
+        _isRestricted = true;
+        _restrictionMessage =
+            'Invalid Internet Archive embed URL. Tap Open in Browser to watch externally.';
+      }
+      return;
+    }
 
+    _cookieManager = WebViewCookieManager();
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(Colors.black)
@@ -3457,10 +3535,7 @@ class _IsolatedArchiveEmbedPlayerState
         ),
       );
 
-    final platformController = _controller.platform;
-    if (platformController is AndroidWebViewController) {
-      platformController.setMediaPlaybackRequiresUserGesture(false);
-    }
+    configureAndroidWebView(_controller!);
 
     _loadEmbed();
   }
@@ -3469,7 +3544,16 @@ class _IsolatedArchiveEmbedPlayerState
   void didUpdateWidget(covariant _IsolatedArchiveEmbedPlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.embedUrl != widget.embedUrl) {
-      _loadEmbed();
+      if (kIsWeb) {
+        final uri = Uri.tryParse(widget.embedUrl);
+        setState(() {
+          _isLoading = false;
+          _isRestricted = uri == null || !uri.hasScheme;
+          _webReloadNonce++;
+        });
+      } else {
+        _loadEmbed();
+      }
     }
   }
 
@@ -3593,19 +3677,31 @@ class _IsolatedArchiveEmbedPlayerState
       })();
     ''';
     try {
-      await _controller.runJavaScript(js);
+      await _controller?.runJavaScript(js);
     } catch (_) {}
   }
 
   Future<void> _clearSession() async {
+    if (kIsWeb) return;
     try {
-      await _cookieManager.clearCookies();
-      await _controller.clearCache();
-      await _controller.clearLocalStorage();
+      await _cookieManager?.clearCookies();
+      await _controller?.clearCache();
+      await _controller?.clearLocalStorage();
     } catch (_) {}
   }
 
   Future<void> _loadEmbed() async {
+    if (kIsWeb) {
+      final uri = Uri.tryParse(widget.embedUrl);
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _isRestricted = uri == null || !uri.hasScheme;
+          _webReloadNonce++;
+        });
+      }
+      return;
+    }
     _loadWatchdog?.cancel();
     if (mounted) {
       setState(() {
@@ -3623,7 +3719,7 @@ class _IsolatedArchiveEmbedPlayerState
       return;
     }
     _startLoadWatchdog();
-    await _controller.loadRequest(uri);
+    await _controller?.loadRequest(uri);
   }
 
   @override
@@ -3635,6 +3731,34 @@ class _IsolatedArchiveEmbedPlayerState
 
   @override
   Widget build(BuildContext context) {
+    if (kIsWeb) {
+      final uri = Uri.tryParse(widget.embedUrl);
+      final valid = uri != null && uri.hasScheme;
+      return Container(
+        width: double.infinity,
+        height: double.infinity,
+        color: Colors.black,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (valid && !_isRestricted)
+              WebIframeView(
+                key: ValueKey('archive_${widget.embedUrl}_$_webReloadNonce'),
+                src: widget.embedUrl,
+                title: 'Internet Archive video player',
+              ),
+            if (!valid || _isRestricted)
+              PlaybackRestrictionOverlay(
+                externalUrl: widget.originalUrl,
+                title: PlaybackRestrictionOverlay.defaultTitle,
+                message: _restrictionMessage,
+                onRetry: _loadEmbed,
+              ),
+          ],
+        ),
+      );
+    }
+
     return Container(
       width: double.infinity,
       height: double.infinity,
@@ -3642,7 +3766,7 @@ class _IsolatedArchiveEmbedPlayerState
       child: Stack(
         fit: StackFit.expand,
         children: [
-          WebViewWidget(controller: _controller),
+          if (_controller != null) WebViewWidget(controller: _controller!),
           if (_isLoading && !_isRestricted)
             Container(
               color: Colors.black,

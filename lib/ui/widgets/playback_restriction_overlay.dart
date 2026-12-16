@@ -1,5 +1,7 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'web_iframe_view.dart';
 
 class PlaybackRestrictionOverlay extends StatelessWidget {
   static const MethodChannel _browserChannel =
@@ -34,14 +36,18 @@ class PlaybackRestrictionOverlay extends StatelessWidget {
     await Clipboard.setData(ClipboardData(text: cleanUrl));
 
     bool launched = false;
-    try {
-      final result = await _browserChannel.invokeMethod<bool>(
-        'openUrl',
-        {'url': cleanUrl},
-      );
-      launched = result ?? false;
-    } catch (_) {
-      launched = false;
+    if (kIsWeb) {
+      launched = openExternalUrlInBrowser(cleanUrl);
+    } else {
+      try {
+        final result = await _browserChannel.invokeMethod<bool>(
+          'openUrl',
+          {'url': cleanUrl},
+        );
+        launched = result ?? false;
+      } catch (_) {
+        launched = false;
+      }
     }
 
     if (!context.mounted || launched) return launched;

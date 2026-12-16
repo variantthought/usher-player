@@ -1,10 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
-// ignore: depend_on_referenced_packages
-import 'package:webview_flutter_android/webview_flutter_android.dart';
+import 'android_webview_config.dart';
 import 'playback_restriction_overlay.dart';
+import 'web_iframe_view.dart';
 
 class PrivacyYtPlayer extends StatefulWidget {
   final String videoId;
@@ -26,11 +27,12 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
       'Mozilla/5.0 (Linux; Android 13; SM-N981U) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
 
-  late final WebViewController _controller;
-  final WebViewCookieManager _cookieManager = WebViewCookieManager();
+  WebViewController? _controller;
+  WebViewCookieManager? _cookieManager;
   Timer? _playbackWatchdog;
 
   int _loadGeneration = 0;
+  int _webReloadNonce = 0;
   bool _isChecking = true;
   bool _isRestricted = false;
   bool _isBuffering = false;
@@ -41,6 +43,17 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   @override
   void initState() {
     super.initState();
+    if (kIsWeb) {
+      _isChecking = false;
+      if (widget.videoId.trim().isEmpty) {
+        _isRestricted = true;
+        _restrictionMessage =
+            'Invalid or unsupported YouTube link format. Tap Open in Browser to view externally.';
+      }
+      return;
+    }
+
+    _cookieManager = WebViewCookieManager();
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(Colors.black)
@@ -78,17 +91,23 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
         ),
       );
 
-    final platformController = _controller.platform;
-    if (platformController is AndroidWebViewController) {
-      platformController.setMediaPlaybackRequiresUserGesture(false);
-    }
+    configureAndroidWebView(_controller!);
 
     _verifyAndLoad(widget.videoId);
   }
 
   /// Resumes or replays the loaded YouTube stream in one tap (or reloads if restricted).
   Future<void> playOrReplay() async {
-    if (_isRestricted) {
+    if (kIsWeb) {
+      if (!mounted) return;
+      final cleanId = widget.videoId.trim();
+      setState(() {
+        _isRestricted = cleanId.isEmpty;
+        _webReloadNonce++;
+      });
+      return;
+    }
+    if (_isRestricted || _controller == null) {
       await _verifyAndLoad(widget.videoId);
       return;
     }
@@ -105,7 +124,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
       })();
     ''';
     try {
-      await _controller.runJavaScript(js);
+      await _controller!.runJavaScript(js);
     } catch (_) {
       await _verifyAndLoad(widget.videoId);
     }
@@ -115,7 +134,16 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   void didUpdateWidget(covariant PrivacyYtPlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.videoId.trim() != widget.videoId.trim()) {
-      _verifyAndLoad(widget.videoId);
+      if (kIsWeb) {
+        final cleanId = widget.videoId.trim();
+        setState(() {
+          _isChecking = false;
+          _isRestricted = cleanId.isEmpty;
+          _webReloadNonce++;
+        });
+      } else {
+        _verifyAndLoad(widget.videoId);
+      }
     }
   }
 
@@ -197,18 +225,30 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   }
 
   Future<void> _clearSessionStorage() async {
+    if (kIsWeb) return;
     try {
-      await _cookieManager.clearCookies();
+      await _cookieManager?.clearCookies();
     } catch (_) {}
     try {
-      await _controller.clearCache();
+      await _controller?.clearCache();
     } catch (_) {}
     try {
-      await _controller.clearLocalStorage();
+      await _controller?.clearLocalStorage();
     } catch (_) {}
   }
 
   Future<void> _verifyAndLoad(String rawVideoId) async {
+    if (kIsWeb) {
+      final cleanId = rawVideoId.trim();
+      if (mounted) {
+        setState(() {
+          _isChecking = false;
+          _isRestricted = cleanId.isEmpty;
+          _webReloadNonce++;
+        });
+      }
+      return;
+    }
     final generation = ++_loadGeneration;
     _cancelWatchdog();
     final cleanId = rawVideoId.trim();
@@ -233,7 +273,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
 
     setState(() => _isChecking = false);
 
-    await _controller.loadHtmlString(
+    await _controller?.loadHtmlString(
       _buildEmbedHtml(cleanId),
       baseUrl: _appOrigin,
     );
@@ -331,16 +371,47 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   @override
   void dispose() {
     _cancelWatchdog();
-    _cookieManager.clearCookies();
-    _controller.clearCache();
-    _controller.clearLocalStorage();
+    if (!kIsWeb) {
+      _cookieManager?.clearCookies();
+      _controller?.clearCache();
+      _controller?.clearLocalStorage();
+    }
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final watchUrl =
-        'https://www.youtube.com/watch?v=${Uri.encodeComponent(widget.videoId.trim())}';
+    final cleanId = widget.videoId.trim();
+    final encodedId = Uri.encodeComponent(cleanId);
+    final watchUrl = 'https://www.youtube.com/watch?v=$encodedId';
+
+    if (kIsWeb) {
+      final embedUrl =
+          'https://www.youtube-nocookie.com/embed/$encodedId?autoplay=1&playsinline=1&rel=0&modestbranding=1';
+      return Container(
+        width: double.infinity,
+        height: double.infinity,
+        color: Colors.black,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (!_isRestricted && cleanId.isNotEmpty)
+              WebIframeView(
+                key: ValueKey('yt_${cleanId}_$_webReloadNonce'),
+                src: embedUrl,
+                title: 'YouTube video player',
+              ),
+            if (_isRestricted || cleanId.isEmpty)
+              PlaybackRestrictionOverlay(
+                externalUrl: watchUrl,
+                title: PlaybackRestrictionOverlay.defaultTitle,
+                message: _restrictionMessage,
+                onRetry: () => _verifyAndLoad(widget.videoId),
+              ),
+          ],
+        ),
+      );
+    }
 
     return Container(
       width: double.infinity,
@@ -349,7 +420,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          WebViewWidget(controller: _controller),
+          if (_controller != null) WebViewWidget(controller: _controller!),
           if (_isChecking && !_isRestricted)
             Container(
               color: Colors.black,

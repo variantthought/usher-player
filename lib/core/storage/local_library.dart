@@ -1,8 +1,11 @@
 import 'dart:convert';
-import 'dart:io';
-import 'package:path_provider/path_provider.dart';
+import 'package:flutter/foundation.dart';
 import '../../router/player_router.dart';
 import '../models/video_item.dart';
+import 'library_storage_stub.dart'
+    if (dart.library.io) 'library_storage_io.dart'
+    if (dart.library.js_interop) 'library_storage_web.dart'
+    as platform_storage;
 
 class FavoriteChannel {
   final String id;
@@ -137,7 +140,6 @@ class BlockedChannel {
 }
 
 class LocalLibrary {
-  static const String _fileName = 'usher_local_library.json';
   static const int _maxHistoryEntries = 200;
   static const int _maxTopicEntries = 50;
 
@@ -200,20 +202,16 @@ class LocalLibrary {
     await _persist();
   }
 
-  Future<File> _resolveLibraryFile() async {
-    final dir = await getApplicationDocumentsDirectory();
-    return File('${dir.path}/$_fileName');
-  }
+  String? _webMemorySnapshot;
 
   Future<void> init() async {
     if (_loaded) return;
     try {
-      final file = await _resolveLibraryFile();
-      if (await file.exists()) {
-        final raw = await file.readAsString();
-        if (raw.isNotEmpty) {
-          _hydrateFromJson(raw);
-        }
+      final raw = kIsWeb
+          ? (await platform_storage.readLibraryJson() ?? _webMemorySnapshot)
+          : await platform_storage.readLibraryJson();
+      if (raw != null && raw.isNotEmpty) {
+        _hydrateFromJson(raw);
       }
     } catch (_) {
       _bookmarks = [];
@@ -303,8 +301,15 @@ class LocalLibrary {
   }
 
   Future<void> _persist() async {
-    final file = await _resolveLibraryFile();
-    await file.writeAsString(exportToJsonString(), flush: true);
+    final serialized = exportToJsonString();
+    if (kIsWeb) {
+      _webMemorySnapshot = serialized;
+    }
+    try {
+      await platform_storage.writeLibraryJson(serialized);
+    } catch (_) {
+      if (!kIsWeb) rethrow;
+    }
   }
 
   Future<void> setDefaultStartTab(String tab) async {
