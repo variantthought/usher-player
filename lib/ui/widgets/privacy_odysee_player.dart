@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+// ignore: depend_on_referenced_packages
+import 'package:webview_flutter_android/webview_flutter_android.dart';
 import '../../router/player_router.dart';
 import 'playback_restriction_overlay.dart';
 
@@ -81,6 +83,11 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
           },
         ),
       );
+
+    final platformController = _controller.platform;
+    if (platformController is AndroidWebViewController) {
+      platformController.setMediaPlaybackRequiresUserGesture(false);
+    }
 
     _loadEmbed();
   }
@@ -219,6 +226,9 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
                 });
               }
               if (v.readyState >= 1 || (v.videoWidth > 0 && v.videoHeight > 0)) {
+                if (v.paused) {
+                  try { v.play(); } catch (_) {}
+                }
                 notifyReady();
                 return;
               }

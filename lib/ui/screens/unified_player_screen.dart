@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:webview_flutter/webview_flutter.dart';
+// ignore: depend_on_referenced_packages
+import 'package:webview_flutter_android/webview_flutter_android.dart';
 import '../../core/models/video_item.dart';
 import '../../core/services/ai_content_detector.dart';
 import '../../core/services/local_recommendation_service.dart';
@@ -76,6 +78,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   GlobalKey<PrivacyYtPlayerState> _ytPlayerKey =
       GlobalKey<PrivacyYtPlayerState>();
   String _loadedUrl = '';
+  bool _isPlaying = false;
   late final AnimationController _aiPulseController;
   late final Animation<double> _aiPulseAnimation;
   Timer? _aiPulseStopTimer;
@@ -114,6 +117,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       !widget.library!.isProviderEnabled('twitch');
 
   bool get _hasActivePlayback =>
+      _isPlaying &&
       _activeRoute != null &&
       !_isResolving &&
       _restrictionUrl == null &&
@@ -1047,6 +1051,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     List<String>? tags,
     bool isPeerTubeAiFlagged = false,
     bool fetchRemoteIfIncomplete = true,
+    bool recordHistory = true,
   }) async {
     var finalTitle = title?.trim();
     var finalChannel = channelName?.trim();
@@ -1136,6 +1141,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       peerTubeAiFlag: finalPeerTubeAi,
     );
     _applyAiDetectionResult(detected: detectedAi, nonce: nonce);
+
+    if (!recordHistory) return;
 
     final lib = widget.library;
     if (lib == null) return;
@@ -1457,29 +1464,66 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     );
   }
 
+  String? _defaultThumbnailForRoute(ParsedVideoRoute route) {
+    if (route.platform == VideoPlatform.youtube && route.videoId.isNotEmpty) {
+      return 'https://i.ytimg.com/vi/${route.videoId}/hqdefault.jpg';
+    }
+    if (_isArchiveOrgDetailsUrl(route.originalUrl)) {
+      final uri = Uri.tryParse(route.originalUrl);
+      if (uri != null && uri.pathSegments.length >= 2) {
+        final identifier = uri.pathSegments[1].trim();
+        if (identifier.isNotEmpty) {
+          return 'https://archive.org/services/img/$identifier';
+        }
+      }
+    }
+    return null;
+  }
+
   void _handlePrimaryAction() {
     final trimmed = _urlController.text.trim();
     if (trimmed.isEmpty) return;
 
-    final isLoaded = _loadedUrl.isNotEmpty && trimmed == _loadedUrl;
-    if (isLoaded) {
-      final route = _activeRoute;
-      if (route != null &&
-          route.platform == VideoPlatform.youtube &&
-          _restrictionUrl == null &&
-          !_isResolving &&
-          _ytPlayerKey.currentState != null) {
-        _ytPlayerKey.currentState!.playOrReplay();
-        return;
-      }
-      _loadUrl(trimmed, seedItem: widget.initialVideoItem);
+    final isLoadedMatch = _activeRoute != null &&
+        _restrictionUrl == null &&
+        _loadedUrl.isNotEmpty &&
+        trimmed == _loadedUrl;
+
+    if (!isLoadedMatch) {
+      _loadUrl(trimmed, autoPlay: false);
       return;
     }
 
-    _loadUrl(trimmed);
+    if (!_isPlaying) {
+      _loadUrl(
+        trimmed,
+        seedItem: widget.initialVideoItem,
+        autoPlay: true,
+      );
+      return;
+    }
+
+    final route = _activeRoute;
+    if (route != null &&
+        route.platform == VideoPlatform.youtube &&
+        _restrictionUrl == null &&
+        !_isResolving &&
+        _ytPlayerKey.currentState != null) {
+      _ytPlayerKey.currentState!.playOrReplay();
+      return;
+    }
+    _loadUrl(
+      trimmed,
+      seedItem: widget.initialVideoItem,
+      autoPlay: true,
+    );
   }
 
-  Future<void> _loadUrl(String rawInput, {VideoItem? seedItem}) async {
+  Future<void> _loadUrl(
+    String rawInput, {
+    VideoItem? seedItem,
+    bool autoPlay = true,
+  }) async {
     final trimmed = rawInput.trim();
     if (trimmed.isEmpty) return;
 
@@ -1493,36 +1537,119 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                 seedItem.streamUrl?.trim() == route.originalUrl))
         ? seedItem
         : null;
+    final reuseLoadedMeta = autoPlay &&
+        _activeRoute != null &&
+        _activeRoute!.originalUrl == route.originalUrl &&
+        _loadedUrl == trimmed;
+
+    final initialTitle = matchingSeed?.title ??
+        (reuseLoadedMeta ? _resolvedTitle : null);
+    final initialChannelName = matchingSeed?.channelName ??
+        (reuseLoadedMeta ? _resolvedChannelName : null);
+    final initialChannelId = matchingSeed?.channelId ??
+        (reuseLoadedMeta ? _resolvedChannelId : null);
+    final initialThumb = matchingSeed?.thumbnailUrl ??
+        (reuseLoadedMeta ? _resolvedThumbnailUrl : null) ??
+        _defaultThumbnailForRoute(route);
+    final initialHost = matchingSeed?.instanceHost ??
+        (reuseLoadedMeta ? _resolvedInstanceHost : null) ??
+        route.instanceHost;
+    final initialDescription = matchingSeed?.description ??
+        (reuseLoadedMeta ? _resolvedDescription : null);
+    final initialTags = matchingSeed?.tags ??
+        (reuseLoadedMeta ? _resolvedTags : const <String>[]);
     final seededPossibleAi =
-        matchingSeed != null && AiContentDetector.isPossibleAiItem(matchingSeed);
+        (matchingSeed != null &&
+            AiContentDetector.isPossibleAiItem(matchingSeed)) ||
+        (reuseLoadedMeta && _isPossibleAi);
 
     _stopAiPillPulse();
 
     setState(() {
       _ytPlayerKey = GlobalKey<PrivacyYtPlayerState>();
       _loadedUrl = trimmed;
+      _isPlaying = autoPlay;
       _activeRoute = route;
       _resolvedStreamUrl = null;
       _peerTubeEmbedUrl = null;
       _archiveEmbedUrl = null;
       _pendingFallbackPeerTubeEmbedUrl = null;
       _pendingFallbackArchiveEmbedUrl = null;
-      _resolvedTitle = matchingSeed?.title;
-      _resolvedChannelName = matchingSeed?.channelName;
-      _resolvedChannelId = matchingSeed?.channelId;
-      _resolvedThumbnailUrl = matchingSeed?.thumbnailUrl;
-      _resolvedInstanceHost = matchingSeed?.instanceHost ?? route.instanceHost;
-      _resolvedDescription = matchingSeed?.description;
-      _resolvedTags = matchingSeed?.tags ?? const [];
+      _resolvedTitle = initialTitle;
+      _resolvedChannelName = initialChannelName;
+      _resolvedChannelId = initialChannelId;
+      _resolvedThumbnailUrl = initialThumb;
+      _resolvedInstanceHost = initialHost;
+      _resolvedDescription = initialDescription;
+      _resolvedTags = initialTags;
       _wasInitiallyPossibleAi = seededPossibleAi;
       _isPossibleAi = seededPossibleAi;
       _restrictionTitle = null;
       _restrictionMessage = null;
       _restrictionUrl = null;
       _isUnsupportedLink = false;
-      _isBoostedCurrentVideo = false;
-      _isResolving = route.platform == VideoPlatform.peertube || isArchiveOrg;
+      if (!reuseLoadedMeta) {
+        _isBoostedCurrentVideo = false;
+      }
+      _isResolving =
+          autoPlay && (route.platform == VideoPlatform.peertube || isArchiveOrg);
     });
+
+    if (route.platform == VideoPlatform.unknown && !isArchiveOrg) {
+      setState(() {
+        _isPlaying = false;
+        _isResolving = false;
+        _isUnsupportedLink = true;
+        _restrictionUrl = route.originalUrl;
+        _restrictionTitle = 'Unsupported Link';
+        _restrictionMessage =
+            'This link format is not supported for in-app playback. Tap Open in Browser to watch externally.';
+      });
+      return;
+    }
+
+    if (route.platform == VideoPlatform.twitch && route.videoId.isEmpty) {
+      setState(() {
+        _isPlaying = false;
+        _restrictionUrl = route.originalUrl;
+        _restrictionMessage =
+            'Invalid Twitch link format. Tap Open in Browser to view externally.';
+      });
+      return;
+    }
+
+    // Two-step Load preview mode: resolve metadata & thumbnail only without
+    // mounting any WebView/player or recording watch history yet.
+    if (!autoPlay) {
+      if (route.platform == VideoPlatform.twitch) {
+        final twitchMeta = _buildTwitchLocalMetadata(route);
+        setState(() {
+          _resolvedTitle ??= twitchMeta.title;
+          _resolvedChannelName ??= twitchMeta.channelName;
+          _resolvedChannelId ??= twitchMeta.channelId;
+          _resolvedInstanceHost ??= 'twitch.tv';
+        });
+        return;
+      }
+
+      unawaited(
+        _hydrateWatchMetadataAndRecordHistory(
+          route,
+          nonce: nonce,
+          title: _resolvedTitle,
+          channelName: _resolvedChannelName,
+          channelId: _resolvedChannelId,
+          thumbnailUrl: _resolvedThumbnailUrl,
+          instanceHost: _resolvedInstanceHost,
+          description: _resolvedDescription,
+          tags: _resolvedTags,
+          recordHistory: false,
+        ).then((_) {
+          if (mounted && nonce == _loadNonce) setState(() {});
+        }).catchError((_) {}),
+      );
+      return;
+    }
 
     if (route.platform == VideoPlatform.youtube) {
       unawaited(
@@ -1562,14 +1689,6 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     }
 
     if (route.platform == VideoPlatform.twitch) {
-      if (route.videoId.isEmpty) {
-        setState(() {
-          _restrictionUrl = route.originalUrl;
-          _restrictionMessage =
-              'Invalid Twitch link format. Tap Open in Browser to view externally.';
-        });
-        return;
-      }
       if (widget.library != null &&
           !widget.library!.isProviderEnabled('twitch')) {
         return;
@@ -1620,15 +1739,6 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       await _resolveArchiveOrg(route, nonce);
       return;
     }
-
-    setState(() {
-      _isResolving = false;
-      _isUnsupportedLink = true;
-      _restrictionUrl = route.originalUrl;
-      _restrictionTitle = 'Unsupported Link';
-      _restrictionMessage =
-          'This link format is not supported for in-app playback. Tap Open in Browser to watch externally.';
-    });
   }
 
   Future<void> _resolveArchiveOrg(ParsedVideoRoute route, int nonce) async {
@@ -1924,7 +2034,140 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     final text = data?.text?.trim() ?? '';
     if (text.isEmpty || !mounted) return;
-    setState(() => _urlController.text = text);
+    setState(() {
+      _urlController.text = text;
+      if (text != _loadedUrl) {
+        _isPlaying = false;
+      }
+    });
+  }
+
+  Widget _buildThumbnailPreviewStage(ParsedVideoRoute route) {
+    final thumbUrl =
+        (_resolvedThumbnailUrl?.trim().isNotEmpty ?? false)
+            ? _resolvedThumbnailUrl!.trim()
+            : (_defaultThumbnailForRoute(route) ?? '');
+    final title = (_resolvedTitle?.trim().isNotEmpty ?? false)
+        ? _resolvedTitle!.trim()
+        : (route.videoId.isNotEmpty
+            ? '${_platformLabel(route.platform)} • ${route.videoId}'
+            : route.originalUrl);
+    final channel = _resolvedChannelName?.trim() ?? '';
+    final platformBadge = _isArchiveOrgDetailsUrl(route.originalUrl)
+        ? 'ARCHIVE'
+        : _platformLabel(route.platform);
+
+    return Container(
+      width: double.infinity,
+      height: double.infinity,
+      color: const Color(0xFF0E0E0E),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (thumbUrl.isNotEmpty)
+            Image.network(
+              thumbUrl,
+              fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => Container(
+                color: const Color(0xFF141414),
+                alignment: Alignment.center,
+                child: const Icon(
+                  Icons.ondemand_video_rounded,
+                  color: Colors.white30,
+                  size: 48,
+                ),
+              ),
+            )
+          else
+            Container(
+              color: const Color(0xFF141414),
+              alignment: Alignment.center,
+              child: const Icon(
+                Icons.ondemand_video_rounded,
+                color: Colors.white30,
+                size: 48,
+              ),
+            ),
+          Positioned.fill(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Colors.black.withValues(alpha: 0.15),
+                    Colors.transparent,
+                    Colors.black.withValues(alpha: 0.85),
+                  ],
+                  stops: const [0.0, 0.45, 1.0],
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            left: 12,
+            right: 12,
+            bottom: 10,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    height: 1.25,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.amber.withValues(alpha: 0.9),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        platformBadge,
+                        style: const TextStyle(
+                          color: Colors.black,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.4,
+                        ),
+                      ),
+                    ),
+                    if (channel.isNotEmpty) ...[
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          channel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _buildAiDisclosureBar() {
@@ -2033,6 +2276,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
             _isUnsupportedLink = false;
             _activeRoute = null;
             _loadedUrl = '';
+            _isPlaying = false;
             _isBoostedCurrentVideo = false;
             _resolvedStreamUrl = null;
             _peerTubeEmbedUrl = null;
@@ -2070,6 +2314,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           ),
         ),
       );
+    }
+
+    if (!_isPlaying) {
+      return _buildThumbnailPreviewStage(route);
     }
 
     if (route.platform == VideoPlatform.youtube && route.videoId.isNotEmpty) {
@@ -2267,7 +2515,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     );
 
     final currentText = _urlController.text.trim();
-    final isLoaded = _loadedUrl.isNotEmpty && currentText == _loadedUrl;
+    final isLoaded = _activeRoute != null &&
+        _restrictionUrl == null &&
+        _loadedUrl.isNotEmpty &&
+        currentText == _loadedUrl;
     final parsedCurrent =
         currentText.isNotEmpty ? PlayerRouter.parseUrl(currentText) : null;
     final checkUrl = parsedCurrent?.originalUrl ?? '';
@@ -2385,21 +2636,61 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                                         size: 19,
                                       ),
                                       onPressed: () {
-                                        setState(() => _urlController.clear());
+                                        setState(() {
+                                          _urlController.clear();
+                                          _isPlaying = false;
+                                          _loadedUrl = '';
+                                          _activeRoute = null;
+                                          _resolvedStreamUrl = null;
+                                          _peerTubeEmbedUrl = null;
+                                          _archiveEmbedUrl = null;
+                                          _pendingFallbackPeerTubeEmbedUrl =
+                                              null;
+                                          _pendingFallbackArchiveEmbedUrl =
+                                              null;
+                                          _restrictionTitle = null;
+                                          _restrictionMessage = null;
+                                          _restrictionUrl = null;
+                                          _isUnsupportedLink = false;
+                                          _isResolving = false;
+                                          _isBoostedCurrentVideo = false;
+                                          _isPossibleAi = false;
+                                          _stopAiPillPulse();
+                                        });
                                       },
                                     ),
                                 ],
                               ),
                             ),
-                            onChanged: (_) => setState(() {}),
+                            onChanged: (value) {
+                              final trimmed = value.trim();
+                              setState(() {
+                                if (trimmed != _loadedUrl) {
+                                  _isPlaying = false;
+                                }
+                              });
+                            },
                             onSubmitted: (_) => _handlePrimaryAction(),
                           ),
                           const SizedBox(height: 10),
                           Row(
                             children: [
                               Expanded(
-                                child: ElevatedButton(
+                                child: ElevatedButton.icon(
                                   onPressed: _handlePrimaryAction,
+                                  icon: Icon(
+                                    isLoaded
+                                        ? Icons.play_arrow_rounded
+                                        : Icons.download_rounded,
+                                    color: Colors.black,
+                                    size: isLoaded ? 22 : 20,
+                                  ),
+                                  label: Text(
+                                    isLoaded ? 'Play' : 'Load',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
                                   style: ElevatedButton.styleFrom(
                                     backgroundColor: Colors.amber,
                                     foregroundColor: Colors.black,
@@ -2409,12 +2700,6 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                                     ),
                                     shape: RoundedRectangleBorder(
                                       borderRadius: BorderRadius.circular(10),
-                                    ),
-                                  ),
-                                  child: Text(
-                                    isLoaded ? '▶ Play' : 'Load',
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.w700,
                                     ),
                                   ),
                                 ),
@@ -2680,6 +2965,11 @@ class _IsolatedPeerTubeEmbedPlayerState
           },
         ),
       );
+
+    final platformController = _controller.platform;
+    if (platformController is AndroidWebViewController) {
+      platformController.setMediaPlaybackRequiresUserGesture(false);
+    }
 
     _loadEmbed();
   }
@@ -2966,6 +3256,11 @@ class _IsolatedArchiveEmbedPlayerState
           },
         ),
       );
+
+    final platformController = _controller.platform;
+    if (platformController is AndroidWebViewController) {
+      platformController.setMediaPlaybackRequiresUserGesture(false);
+    }
 
     _loadEmbed();
   }

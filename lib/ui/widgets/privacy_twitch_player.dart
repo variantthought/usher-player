@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+// ignore: depend_on_referenced_packages
+import 'package:webview_flutter_android/webview_flutter_android.dart';
 import '../../router/player_router.dart';
 import 'playback_restriction_overlay.dart';
 
@@ -102,6 +104,11 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
           },
         ),
       );
+
+    final platformController = _controller.platform;
+    if (platformController is AndroidWebViewController) {
+      platformController.setMediaPlaybackRequiresUserGesture(false);
+    }
 
     _loadEmbed();
   }
