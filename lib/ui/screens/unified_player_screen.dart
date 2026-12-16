@@ -6,10 +6,12 @@ import 'package:http/http.dart' as http;
 import 'package:webview_flutter/webview_flutter.dart';
 import '../../core/models/video_item.dart';
 import '../../core/services/ai_content_detector.dart';
+import '../../core/services/local_recommendation_service.dart';
 import '../../core/services/pip_controller.dart';
 import '../../core/storage/local_library.dart';
 import '../../providers/odysee_provider.dart';
 import '../../router/player_router.dart';
+import '../widgets/dont_like_sheet.dart';
 import '../widgets/native_stream_player.dart';
 import '../widgets/playback_restriction_overlay.dart';
 import '../widgets/privacy_odysee_player.dart';
@@ -96,6 +98,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   bool _isAiPillPulsing = false;
   bool _isResolving = false;
   bool _isTogglingFavorite = false;
+  bool _isBoostedCurrentVideo = false;
   String? _restrictionTitle;
   String? _restrictionMessage;
   String? _restrictionUrl;
@@ -1304,6 +1307,156 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     }
   }
 
+  Future<VideoItem?> _resolveCurrentItemForTaste(ParsedVideoRoute route) async {
+    String? title = _resolvedTitle?.trim();
+    String? channelName = _resolvedChannelName?.trim();
+    String? channelId = _resolvedChannelId?.trim();
+    String? thumbnailUrl = _resolvedThumbnailUrl?.trim();
+    String? instanceHost = (_resolvedInstanceHost ?? route.instanceHost)?.trim();
+    String? description = _resolvedDescription?.trim();
+    List<String> tags = _resolvedTags;
+
+    if ((title == null || title.isEmpty) ||
+        ((channelName == null || channelName.isEmpty) &&
+            (channelId == null || channelId.isEmpty))) {
+      final fetched = await _fetchVideoMetadata(route);
+      if (!mounted) return null;
+      if ((title == null || title.isEmpty) &&
+          fetched.title != null &&
+          fetched.title!.isNotEmpty) {
+        title = fetched.title;
+        _resolvedTitle = title;
+      }
+      if ((channelName == null || channelName.isEmpty) &&
+          fetched.channelName != null &&
+          fetched.channelName!.isNotEmpty) {
+        channelName = fetched.channelName;
+        _resolvedChannelName = channelName;
+      }
+      if ((channelId == null || channelId.isEmpty) &&
+          fetched.channelId != null &&
+          fetched.channelId!.isNotEmpty) {
+        channelId = fetched.channelId;
+        _resolvedChannelId = channelId;
+      }
+      if ((thumbnailUrl == null || thumbnailUrl.isEmpty) &&
+          fetched.thumbnailUrl != null &&
+          fetched.thumbnailUrl!.isNotEmpty) {
+        thumbnailUrl = fetched.thumbnailUrl;
+        _resolvedThumbnailUrl = thumbnailUrl;
+      }
+      if ((instanceHost == null || instanceHost.isEmpty) &&
+          fetched.instanceHost != null &&
+          fetched.instanceHost!.isNotEmpty) {
+        instanceHost = fetched.instanceHost;
+        _resolvedInstanceHost = instanceHost;
+      }
+      if ((description == null || description.isEmpty) &&
+          fetched.description != null &&
+          fetched.description!.isNotEmpty) {
+        description = fetched.description;
+        _resolvedDescription = description;
+      }
+      if (tags.isEmpty && fetched.tags.isNotEmpty) {
+        tags = fetched.tags;
+        _resolvedTags = tags;
+      }
+    }
+
+    final effectiveRoute = _isArchiveOrgDetailsUrl(route.originalUrl)
+        ? ParsedVideoRoute(
+            platform: VideoPlatform.directStream,
+            originalUrl: route.originalUrl,
+            videoId: route.videoId,
+            instanceHost: instanceHost ?? 'archive.org',
+          )
+        : route;
+
+    return _buildCurrentVideoItem(
+      effectiveRoute,
+      title: title,
+      channelName: channelName,
+      channelId: channelId,
+      thumbnailUrl: thumbnailUrl,
+      instanceHost: instanceHost,
+      description: description,
+      tags: tags,
+      isPossibleAi: _isPossibleAi,
+    );
+  }
+
+  Future<void> _handleMoreMyKindCurrentVideo() async {
+    final lib = widget.library;
+    final route = _activeRoute;
+    if (lib == null || route == null) return;
+
+    final item = await _resolveCurrentItemForTaste(route);
+    if (item == null || !mounted) return;
+
+    final keywords = LocalRecommendationService(library: lib)
+        .extractTopicKeywordsForVideo(item);
+    if (keywords.isNotEmpty) {
+      await lib.boostTopics(keywords);
+    }
+    if (!mounted) return;
+    setState(() => _isBoostedCurrentVideo = true);
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          keywords.isNotEmpty
+              ? 'Boosted topics: ${keywords.take(3).join(', ')}'
+              : 'Saved taste preference for future Feed refreshes',
+        ),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  Future<void> _handleDontLikeCurrentVideo() async {
+    final lib = widget.library;
+    final route = _activeRoute;
+    if (lib == null || route == null) return;
+
+    final choice = await showDontLikeChoiceSheet(
+      context,
+      channelName: _resolvedChannelName,
+    );
+    if (choice == null || !mounted) return;
+
+    final item = await _resolveCurrentItemForTaste(route);
+    if (item == null || !mounted) return;
+
+    if (choice == DontLikeChoice.lessLikeThis) {
+      final keywords = LocalRecommendationService(library: lib)
+          .extractTopicKeywordsForVideo(item);
+      if (keywords.isNotEmpty) {
+        await lib.dislikeTopics(keywords);
+      }
+      if (!mounted) return;
+      setState(() => _isBoostedCurrentVideo = false);
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text("Hidden — we'll suggest less like this"),
+          duration: Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+
+    await lib.blockChannelFromVideo(item);
+    if (!mounted) return;
+    setState(() => _isBoostedCurrentVideo = false);
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Channel blocked'),
+        duration: Duration(seconds: 2),
+      ),
+    );
+  }
+
   void _handlePrimaryAction() {
     final trimmed = _urlController.text.trim();
     if (trimmed.isEmpty) return;
@@ -1367,6 +1520,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       _restrictionMessage = null;
       _restrictionUrl = null;
       _isUnsupportedLink = false;
+      _isBoostedCurrentVideo = false;
       _isResolving = route.platform == VideoPlatform.peertube || isArchiveOrg;
     });
 
@@ -1879,6 +2033,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
             _isUnsupportedLink = false;
             _activeRoute = null;
             _loadedUrl = '';
+            _isBoostedCurrentVideo = false;
             _resolvedStreamUrl = null;
             _peerTubeEmbedUrl = null;
             _archiveEmbedUrl = null;
@@ -2356,6 +2511,73 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                               ],
                             ],
                           ),
+                          if (widget.library != null && _activeRoute != null) ...[
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                OutlinedButton(
+                                  onPressed: _handleMoreMyKindCurrentVideo,
+                                  style: OutlinedButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 6,
+                                    ),
+                                    backgroundColor: _isBoostedCurrentVideo
+                                        ? Colors.amber.withValues(alpha: 0.16)
+                                        : Colors.transparent,
+                                    side: BorderSide(
+                                      color: _isBoostedCurrentVideo
+                                          ? Colors.amber
+                                          : Colors.white24,
+                                    ),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    '👍 More My Kind',
+                                    style: TextStyle(
+                                      color: _isBoostedCurrentVideo
+                                          ? Colors.amber
+                                          : Colors.white70,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                OutlinedButton(
+                                  onPressed: _handleDontLikeCurrentVideo,
+                                  style: OutlinedButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 6,
+                                    ),
+                                    side: const BorderSide(
+                                      color: Colors.white24,
+                                    ),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                  ),
+                                  child: const Text(
+                                    "👎 Don't Like",
+                                    style: TextStyle(
+                                      color: Colors.white70,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
                         ],
                       ),
                     ),

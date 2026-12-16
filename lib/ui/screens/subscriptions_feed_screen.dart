@@ -6,6 +6,7 @@ import '../../core/storage/local_library.dart';
 import '../../core/storage/secure_vault.dart';
 import '../../providers/peertube_provider.dart';
 import '../../router/player_router.dart';
+import '../widgets/dont_like_sheet.dart';
 
 class SubscriptionsFeedScreen extends StatefulWidget {
   final LocalLibrary library;
@@ -322,43 +323,49 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   }
 
   Future<void> _handleDontLike(VideoItem item) async {
-    final keywords = _recommendationService.extractTopicKeywordsForVideo(item);
-    if (keywords.isNotEmpty) {
-      await widget.library.dislikeTopics(keywords);
+    final choice = await showDontLikeChoiceSheet(
+      context,
+      channelName: item.channelName,
+    );
+    if (choice == null || !mounted) return;
+
+    if (choice == DontLikeChoice.lessLikeThis) {
+      final keywords = _recommendationService.extractTopicKeywordsForVideo(item);
+      if (keywords.isNotEmpty) {
+        await widget.library.dislikeTopics(keywords);
+      }
+      if (!mounted) return;
+      setState(() {
+        _dismissedUrls.add(item.originalUrl);
+        _boostedUrls.remove(item.originalUrl);
+        _items.removeWhere((v) => v.originalUrl == item.originalUrl);
+      });
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text("Hidden — we'll suggest less like this"),
+          duration: Duration(seconds: 2),
+        ),
+      );
+      return;
     }
+
+    await widget.library.blockChannelFromVideo(item);
     if (!mounted) return;
     setState(() {
       _dismissedUrls.add(item.originalUrl);
       _boostedUrls.remove(item.originalUrl);
-      _items.removeWhere((v) => v.originalUrl == item.originalUrl);
+      _items.removeWhere(
+        (v) =>
+            v.originalUrl == item.originalUrl ||
+            widget.library.isBlockedVideo(v),
+      );
     });
-
-    final channelLabel = item.channelName.trim().isNotEmpty
-        ? item.channelName.trim()
-        : 'this channel';
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Hidden card & downranked topics from $channelLabel'),
-        duration: const Duration(seconds: 5),
-        action: SnackBarAction(
-          label: 'Block Channel',
-          textColor: Colors.amber,
-          onPressed: () async {
-            await widget.library.blockChannelFromVideo(item);
-            if (!mounted) return;
-            setState(() {
-              _items.removeWhere((v) => widget.library.isBlockedVideo(v));
-            });
-            ScaffoldMessenger.of(context).hideCurrentSnackBar();
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text('Blocked "$channelLabel" from Feed'),
-                duration: const Duration(seconds: 2),
-              ),
-            );
-          },
-        ),
+      const SnackBar(
+        content: Text('Channel blocked'),
+        duration: Duration(seconds: 2),
       ),
     );
   }
