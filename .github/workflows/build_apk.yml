@@ -16,7 +16,8 @@ jobs:
           channel: 'stable'
       - run: flutter pub get
       - run: flutter build apk --debug
+      - run: cp build/app/outputs/flutter-apk/app-debug.apk build/app/outputs/flutter-apk/usher-v1.0.1.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: usher-debug-apk
-          path: build/app/outputs/flutter-apk/app-debug.apk
+          name: usher-v1.0.1
+          path: build/app/outputs/flutter-apk/usher-v1.0.1.apk
