@@ -40,6 +40,8 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
   String? _activePlayerUrl;
   VideoItem? _activePlayerItem;
   int _playRequestNonce = 0;
+  String? _pendingFeedQuery;
+  int _feedSearchNonce = 0;
   bool _hasUserNavigated = false;
   bool? _isImmersiveUi;
   Timer? _orientationUnlockTimer;
@@ -152,6 +154,17 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
     });
   }
 
+  void _handleSearchFromPlayer(String query) {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return;
+    setState(() {
+      _pendingFeedQuery = trimmed;
+      _feedSearchNonce++;
+      _hasUserNavigated = true;
+      _currentIndex = _feedTabIndex;
+    });
+  }
+
   void _handleBackPressed(bool isPlayerLandscape) {
     if (PipController.instance.isInPipMode.value) return;
 
@@ -191,11 +204,14 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
         library: _library,
         isActiveTab: _currentIndex == _playerTabIndex,
         onExitFullscreen: _exitLandscapeFullscreen,
+        onSearchQuery: _handleSearchFromPlayer,
       ),
       SubscriptionsFeedScreen(
         library: _library,
         vault: _vault,
         onPlayVideo: _handlePlayVideo,
+        externalSearchQuery: _pendingFeedQuery,
+        externalSearchNonce: _feedSearchNonce,
       ),
       const ProVisionScreen(),
       LibraryScreen(

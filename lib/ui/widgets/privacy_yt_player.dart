@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+// ignore: depend_on_referenced_packages
+import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'playback_restriction_overlay.dart';
 
 class PrivacyYtPlayer extends StatefulWidget {
@@ -13,12 +15,12 @@ class PrivacyYtPlayer extends StatefulWidget {
   });
 
   @override
-  State<PrivacyYtPlayer> createState() => _PrivacyYtPlayerState();
+  State<PrivacyYtPlayer> createState() => PrivacyYtPlayerState();
 }
 
-class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
+class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   static const String _appOrigin = 'https://usherplayer.app';
-  static const Duration _startupWatchdogTimeout = Duration(seconds: 15);
+  static const Duration _startupWatchdogTimeout = Duration(seconds: 5);
   static const Set<int> _restrictionErrorCodes = {100, 101, 150, 152, 153};
   static const String _chromeMobileUserAgent =
       'Mozilla/5.0 (Linux; Android 13; SM-N981U) AppleWebKit/537.36 '
@@ -76,7 +78,37 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
         ),
       );
 
+    final platformController = _controller.platform;
+    if (platformController is AndroidWebViewController) {
+      platformController.setMediaPlaybackRequiresUserGesture(false);
+    }
+
     _verifyAndLoad(widget.videoId);
+  }
+
+  /// Resumes or replays the loaded YouTube stream in one tap (or reloads if restricted).
+  Future<void> playOrReplay() async {
+    if (_isRestricted) {
+      await _verifyAndLoad(widget.videoId);
+      return;
+    }
+    const js = r'''
+      (function() {
+        var frame = document.getElementById('usher-yt-frame');
+        if (!frame || !frame.contentWindow) return;
+        try {
+          frame.contentWindow.postMessage(
+            JSON.stringify({ event: 'command', func: 'playVideo', args: [], id: 1, channel: 'widget' }),
+            'https://www.youtube-nocookie.com'
+          );
+        } catch (e) {}
+      })();
+    ''';
+    try {
+      await _controller.runJavaScript(js);
+    } catch (_) {
+      await _verifyAndLoad(widget.videoId);
+    }
   }
 
   @override
@@ -227,7 +259,7 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
 <body>
   <iframe
     id="usher-yt-frame"
-    src="https://www.youtube-nocookie.com/embed/$encodedId?autoplay=1&rel=0&modestbranding=1&playsinline=1&enablejsapi=1&origin=$_appOrigin"
+    src="https://www.youtube-nocookie.com/embed/$encodedId?autoplay=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1&origin=$_appOrigin"
     referrerpolicy="strict-origin-when-cross-origin"
     allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
     allowfullscreen>
@@ -235,7 +267,7 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   <script>
     (function() {
       var frame = document.getElementById('usher-yt-frame');
-      function sendHandshake() {
+      function sendHandshake(triggerPlay) {
         if (!frame || !frame.contentWindow) return;
         try {
           frame.contentWindow.postMessage(
@@ -250,14 +282,19 @@ class _PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
             JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onError'], id: 1, channel: 'widget' }),
             'https://www.youtube-nocookie.com'
           );
+          if (triggerPlay) {
+            frame.contentWindow.postMessage(
+              JSON.stringify({ event: 'command', func: 'playVideo', args: [], id: 1, channel: 'widget' }),
+              'https://www.youtube-nocookie.com'
+            );
+          }
         } catch (e) {}
       }
       frame.addEventListener('load', function() {
-        sendHandshake();
-        setTimeout(sendHandshake, 400);
-        setTimeout(sendHandshake, 1200);
-        setTimeout(sendHandshake, 2500);
-        setTimeout(sendHandshake, 5000);
+        sendHandshake(true);
+        setTimeout(function() { sendHandshake(true); }, 350);
+        setTimeout(function() { sendHandshake(false); }, 1200);
+        setTimeout(function() { sendHandshake(false); }, 2500);
       });
       window.addEventListener('message', function(event) {
         if (!event.data) return;

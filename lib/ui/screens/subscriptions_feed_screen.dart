@@ -11,12 +11,16 @@ class SubscriptionsFeedScreen extends StatefulWidget {
   final LocalLibrary library;
   final SecureVault vault;
   final ValueChanged<VideoItem> onPlayVideo;
+  final String? externalSearchQuery;
+  final int externalSearchNonce;
 
   const SubscriptionsFeedScreen({
     super.key,
     required this.library,
     required this.vault,
     required this.onPlayVideo,
+    this.externalSearchQuery,
+    this.externalSearchNonce = 0,
   });
 
   @override
@@ -42,7 +46,24 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     _recommendationService = LocalRecommendationService(
       library: widget.library,
     );
-    _loadFeed();
+    final initialQuery = widget.externalSearchQuery?.trim() ?? '';
+    if (initialQuery.isNotEmpty) {
+      _searchController.text = initialQuery;
+      _loadFeed(explicitQuery: initialQuery);
+    } else {
+      _loadFeed();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant SubscriptionsFeedScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final incoming = widget.externalSearchQuery?.trim() ?? '';
+    if (incoming.isNotEmpty &&
+        widget.externalSearchNonce != oldWidget.externalSearchNonce) {
+      _searchController.text = incoming;
+      _loadFeed(explicitQuery: incoming);
+    }
   }
 
   Future<List<String>> _getConnectedPeerTubeHosts() async {
