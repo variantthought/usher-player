@@ -663,6 +663,18 @@ class _LibraryScreenState extends State<LibraryScreen>
             ],
           ),
         ),
+        const SizedBox(height: 16),
+        const Center(
+          child: Text(
+            'Usher Free v1.0.1 • Apache 2.0',
+            style: TextStyle(
+              color: Colors.white38,
+              fontSize: 11.5,
+              letterSpacing: 0.3,
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
       ],
     );
   }
