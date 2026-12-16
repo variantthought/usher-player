@@ -18,6 +18,7 @@ class UsherApp extends StatefulWidget {
 class _UsherAppState extends State<UsherApp> {
   StreamSubscription? _intentSub;
   String? _sharedUrl;
+  int _sharedUrlNonce = 0;
 
   @override
   void initState() {
@@ -30,7 +31,13 @@ class _UsherAppState extends State<UsherApp> {
       _intentSub = ReceiveSharingIntent.instance.getMediaStream().listen(
         (files) {
           if (files.isNotEmpty && mounted) {
-            setState(() => _sharedUrl = files.first.path);
+            final incoming = files.first.path.trim();
+            if (incoming.isNotEmpty) {
+              setState(() {
+                _sharedUrl = incoming;
+                _sharedUrlNonce++;
+              });
+            }
           }
         },
         onError: (_) {},
@@ -40,7 +47,13 @@ class _UsherAppState extends State<UsherApp> {
           .getInitialMedia()
           .timeout(const Duration(seconds: 2), onTimeout: () => []);
       if (initialFiles.isNotEmpty && mounted) {
-        setState(() => _sharedUrl = initialFiles.first.path);
+        final incoming = initialFiles.first.path.trim();
+        if (incoming.isNotEmpty) {
+          setState(() {
+            _sharedUrl = incoming;
+            _sharedUrlNonce++;
+          });
+        }
         ReceiveSharingIntent.instance.reset();
       }
     } catch (_) {}
@@ -58,7 +71,10 @@ class _UsherAppState extends State<UsherApp> {
       title: 'Usher',
       debugShowCheckedModeBanner: false,
       theme: ThemeData.dark(useMaterial3: true),
-      home: UsherHomeShell(initialSharedUrl: _sharedUrl),
+      home: UsherHomeShell(
+        initialSharedUrl: _sharedUrl,
+        sharedUrlNonce: _sharedUrlNonce,
+      ),
     );
   }
 }

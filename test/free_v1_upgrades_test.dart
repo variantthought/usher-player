@@ -133,6 +133,125 @@ void main() {
       );
       expect(filtered.map((e) => e.id).toList(), ['a']);
     });
+
+    test('capPerChannelItems caps every channel globally to max 2', () {
+      const feed = [
+        VideoItem(
+          id: '1',
+          title: 'Video 1',
+          channelName: 'Tech Lab',
+          channelId: 'ch_tech',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=1',
+        ),
+        VideoItem(
+          id: '2',
+          title: 'Video 2',
+          channelName: 'Tech Lab',
+          channelId: 'ch_tech',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=2',
+        ),
+        VideoItem(
+          id: '3',
+          title: 'Video 3',
+          channelName: 'Tech Lab',
+          channelId: 'ch_tech',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=3',
+        ),
+        VideoItem(
+          id: '4',
+          title: 'PeerTube Video',
+          channelName: 'Fediverse Creator',
+          source: VideoPlatform.peertube,
+          originalUrl: 'https://peertube.tv/w/4',
+        ),
+      ];
+
+      final capped = LocalRecommendationService.capPerChannelItems(
+        feed,
+        const [],
+        maxPerChannel: 2,
+      );
+      expect(capped.map((e) => e.id).toList(), ['1', '2', '4']);
+    });
+
+    test('interleaveProviderBuckets prevents more than 2 consecutive items per provider',
+        () {
+      final items = [
+        VideoItem(
+          id: 'yt1',
+          title: 'YT 1',
+          channelName: 'A',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=yt1',
+          publishedAt: DateTime.utc(2026, 12, 16, 10),
+        ),
+        VideoItem(
+          id: 'yt2',
+          title: 'YT 2',
+          channelName: 'B',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=yt2',
+          publishedAt: DateTime.utc(2026, 12, 16, 9),
+        ),
+        VideoItem(
+          id: 'yt3',
+          title: 'YT 3',
+          channelName: 'C',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=yt3',
+          publishedAt: DateTime.utc(2026, 12, 16, 8),
+        ),
+        VideoItem(
+          id: 'pt1',
+          title: 'PT 1',
+          channelName: 'D',
+          source: VideoPlatform.peertube,
+          originalUrl: 'https://peertube.tv/w/pt1',
+          publishedAt: DateTime.utc(2026, 12, 15, 10),
+        ),
+        VideoItem(
+          id: 'od1',
+          title: 'OD 1',
+          channelName: 'E',
+          source: VideoPlatform.odysee,
+          originalUrl: 'https://odysee.com/od1:1',
+          publishedAt: DateTime.utc(2026, 12, 14, 10),
+        ),
+      ];
+
+      final interleaved = LocalRecommendationService.interleaveProviderBuckets(
+        items,
+        maxConsecutivePerProvider: 2,
+      );
+
+      expect(interleaved.length, 5);
+      // First two can be YouTube, 3rd must switch to another provider.
+      expect(interleaved[0].source, VideoPlatform.youtube);
+      expect(interleaved[1].source, VideoPlatform.youtube);
+      expect(interleaved[2].source, isNot(VideoPlatform.youtube));
+    });
+
+    test('BlockedChannel round-trips through JSON cleanly', () {
+      final blocked = BlockedChannel(
+        id: BlockedChannel.buildId(
+          platform: VideoPlatform.youtube,
+          channelId: 'UC_BLOCK',
+          name: 'Blocked Creator',
+        ),
+        name: 'Blocked Creator',
+        channelId: 'UC_BLOCK',
+        platform: VideoPlatform.youtube,
+      );
+
+      final parsed = BlockedChannel.fromJson(blocked.toJson());
+      expect(parsed.id, blocked.id);
+      expect(parsed.name, 'Blocked Creator');
+      expect(parsed.channelId, 'UC_BLOCK');
+      expect(parsed.platform, VideoPlatform.youtube);
+    });
   });
 
   group('AI content detection', () {

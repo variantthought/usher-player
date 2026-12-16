@@ -29,6 +29,8 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   final TextEditingController _searchController = TextEditingController();
 
   List<VideoItem> _items = [];
+  final Set<String> _boostedUrls = <String>{};
+  final Set<String> _dismissedUrls = <String>{};
   bool _isLoading = true;
   String? _errorMessage;
   String _selectedPlatform = 'all';
@@ -95,24 +97,31 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       final combined = <VideoItem>[];
       final seenUrls = <String>{};
       for (final item in [...extraItems, ...results]) {
+        if (widget.library.isBlockedVideo(item)) continue;
+        if (_dismissedUrls.contains(item.originalUrl)) continue;
         if (seenUrls.add(item.originalUrl)) {
           combined.add(item);
         }
       }
 
-      // Enforce newest-first (publishedAt descending) and strict 2-video cap
-      // per starred ★ Favorite channel across all merged Feed sources.
+      // Enforce newest-first per channel cap (max 2 per channel globally) and
+      // provider-balanced interleaving (max 2 consecutive cards per provider).
       LocalRecommendationService.sortNewestFirst(combined);
-      final cappedCombined = LocalRecommendationService.capFavoriteChannelItems(
+      final cappedCombined = LocalRecommendationService.capPerChannelItems(
         combined,
         widget.library.favoriteChannels,
-        maxPerFavoriteChannel:
-            LocalRecommendationService.favoriteChannelUploadLimit,
+        maxPerChannel: LocalRecommendationService.favoriteChannelUploadLimit,
+      );
+      final balancedCombined =
+          LocalRecommendationService.interleaveProviderBuckets(
+        cappedCombined,
+        maxConsecutivePerProvider: 2,
+        dislikedTopics: widget.library.dislikedTopics,
       );
 
       if (!mounted) return;
       setState(() {
-        _items = cappedCombined;
+        _items = balancedCombined;
         _activeTopicLabel = topic;
         _isLoading = false;
       });
@@ -258,6 +267,68 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     if (diff.inDays < 30) return '${(diff.inDays / 7).floor()}w ago';
     if (diff.inDays < 365) return '${(diff.inDays / 30).floor()}mo ago';
     return '${(diff.inDays / 365).floor()}y ago';
+  }
+
+  Future<void> _handleMoreMyKind(VideoItem item) async {
+    final keywords = _recommendationService.extractTopicKeywordsForVideo(item);
+    if (keywords.isNotEmpty) {
+      await widget.library.boostTopics(keywords);
+    }
+    if (!mounted) return;
+    setState(() => _boostedUrls.add(item.originalUrl));
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          keywords.isNotEmpty
+              ? 'Boosted topics: ${keywords.take(3).join(', ')}'
+              : 'Saved taste preference for future Feed refreshes',
+        ),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  Future<void> _handleDontLike(VideoItem item) async {
+    final keywords = _recommendationService.extractTopicKeywordsForVideo(item);
+    if (keywords.isNotEmpty) {
+      await widget.library.dislikeTopics(keywords);
+    }
+    if (!mounted) return;
+    setState(() {
+      _dismissedUrls.add(item.originalUrl);
+      _boostedUrls.remove(item.originalUrl);
+      _items.removeWhere((v) => v.originalUrl == item.originalUrl);
+    });
+
+    final channelLabel = item.channelName.trim().isNotEmpty
+        ? item.channelName.trim()
+        : 'this channel';
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Hidden card & downranked topics from $channelLabel'),
+        duration: const Duration(seconds: 5),
+        action: SnackBarAction(
+          label: 'Block Channel',
+          textColor: Colors.amber,
+          onPressed: () async {
+            await widget.library.blockChannelFromVideo(item);
+            if (!mounted) return;
+            setState(() {
+              _items.removeWhere((v) => widget.library.isBlockedVideo(v));
+            });
+            ScaffoldMessenger.of(context).hideCurrentSnackBar();
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text('Blocked "$channelLabel" from Feed'),
+                duration: const Duration(seconds: 2),
+              ),
+            );
+          },
+        ),
+      ),
+    );
   }
 
   void _handleCardTap(VideoItem item) {
@@ -486,6 +557,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     final relativeTime = _formatRelativePublishedAt(item.publishedAt);
     final isPossibleAi = AiContentDetector.isPossibleAiItem(item);
     final isSaved = widget.library.isBookmarked(item.originalUrl);
+    final isBoosted = _boostedUrls.contains(item.originalUrl);
     final isFavoriteChannel = widget.library.isFavoriteVideo(item);
     final thumbUrl = item.thumbnailUrl?.trim() ?? '';
     final channelText = item.channelName.trim();
@@ -643,7 +715,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
 
             // Title, Channel, Relative Timestamp + Inline Possible AI Pill & Bookmark Action
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+              padding: const EdgeInsets.fromLTRB(12, 10, 6, 4),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -727,6 +799,67 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                       color: isSaved ? Colors.amber : Colors.white54,
                     ),
                     onPressed: () => _toggleBookmark(item),
+                  ),
+                ],
+              ),
+            ),
+
+            // Two-Button Taste Controls
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+              child: Row(
+                children: [
+                  OutlinedButton(
+                    onPressed: () => _handleMoreMyKind(item),
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      backgroundColor: isBoosted
+                          ? Colors.amber.withValues(alpha: 0.16)
+                          : Colors.transparent,
+                      side: BorderSide(
+                        color: isBoosted ? Colors.amber : Colors.white12,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                    child: Text(
+                      '👍 More My Kind',
+                      style: TextStyle(
+                        color: isBoosted ? Colors.amber : Colors.white70,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    onPressed: () => _handleDontLike(item),
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      side: const BorderSide(color: Colors.white12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                    child: const Text(
+                      "👎 Don't Like",
+                      style: TextStyle(
+                        color: Colors.white60,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ),
                 ],
               ),

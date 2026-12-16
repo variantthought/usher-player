@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:webview_flutter/webview_flutter.dart';
 import '../../core/models/video_item.dart';
 import '../../core/services/ai_content_detector.dart';
+import '../../core/services/pip_controller.dart';
 import '../../core/storage/local_library.dart';
 import '../../providers/odysee_provider.dart';
 import '../../router/player_router.dart';
@@ -31,6 +32,7 @@ class UnifiedPlayerScreen extends StatefulWidget {
   final int playRequestNonce;
   final LocalLibrary? library;
   final bool isActiveTab;
+  final VoidCallback? onExitFullscreen;
 
   const UnifiedPlayerScreen({
     super.key,
@@ -39,6 +41,7 @@ class UnifiedPlayerScreen extends StatefulWidget {
     this.playRequestNonce = 0,
     this.library,
     this.isActiveTab = true,
+    this.onExitFullscreen,
   });
 
   @override
@@ -93,6 +96,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   bool _isUnsupportedLink = false;
   int _loadNonce = 0;
   bool? _isImmersiveUi;
+  bool _isPipSupported = false;
+  Timer? _orientationUnlockTimer;
+
+  bool get _hasActivePlayback =>
+      _activeRoute != null && !_isResolving && _restrictionUrl == null;
 
   @override
   void initState() {
@@ -106,9 +114,48 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       parent: _aiPulseController,
       curve: Curves.easeInOut,
     );
+    PipController.instance.isInPipMode.addListener(_onPipModeChanged);
+    PipController.instance.isSupported().then((supported) {
+      if (mounted && supported != _isPipSupported) {
+        setState(() => _isPipSupported = supported);
+      }
+    });
     if (widget.initialUrl != null && widget.initialUrl!.trim().isNotEmpty) {
       _loadUrl(widget.initialUrl!, seedItem: widget.initialVideoItem);
     }
+  }
+
+  void _onPipModeChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _triggerPip() async {
+    if (!_hasActivePlayback) return;
+    final entered = await PipController.instance.enterPip(width: 16, height: 9);
+    if (!entered && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Picture-in-Picture is not available on this device.'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+    }
+  }
+
+  Future<void> _exitLandscapeFullscreenFallback() async {
+    if (widget.onExitFullscreen != null) {
+      widget.onExitFullscreen!();
+      return;
+    }
+    _orientationUnlockTimer?.cancel();
+    await SystemChrome.setPreferredOrientations(const [
+      DeviceOrientation.portraitUp,
+    ]);
+    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    _isImmersiveUi = false;
+    _orientationUnlockTimer = Timer(const Duration(milliseconds: 650), () {
+      SystemChrome.setPreferredOrientations(const []);
+    });
   }
 
   @override
@@ -1847,6 +1894,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
 
   @override
   void dispose() {
+    _orientationUnlockTimer?.cancel();
+    PipController.instance.isInPipMode.removeListener(_onPipModeChanged);
+    PipController.instance.setAutoPipEnabled(false);
     _aiPulseStopTimer?.cancel();
     _aiPulseController.dispose();
     if (_isImmersiveUi == true) {
@@ -1859,9 +1909,14 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   @override
   Widget build(BuildContext context) {
     final orientation = MediaQuery.orientationOf(context);
+    final isInPipMode = PipController.instance.isInPipMode.value;
     final isLandscapeFullscreen =
         widget.isActiveTab && orientation == Orientation.landscape;
-    _syncSystemUiMode(isLandscapeFullscreen);
+    final isStageOnly = isLandscapeFullscreen || isInPipMode;
+    _syncSystemUiMode(isLandscapeFullscreen && !isInPipMode);
+    PipController.instance.setAutoPipEnabled(
+      widget.isActiveTab && _hasActivePlayback,
+    );
 
     final currentText = _urlController.text.trim();
     final parsedCurrent =
@@ -1885,211 +1940,234 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           instanceHost: _resolvedInstanceHost ?? parsedCurrent?.instanceHost,
         );
 
-    return Scaffold(
-      backgroundColor:
-          isLandscapeFullscreen ? Colors.black : const Color(0xFF121212),
-      resizeToAvoidBottomInset: !isLandscapeFullscreen,
-      appBar: isLandscapeFullscreen
-          ? null
-          : AppBar(
-              title: const Text('Usher'),
-              backgroundColor: Colors.black,
-              foregroundColor: Colors.white,
-              elevation: 0,
-            ),
-      body: LayoutBuilder(
-        builder: (context, constraints) {
-          final double stageHeight = isLandscapeFullscreen
-              ? constraints.maxHeight
-              : (constraints.maxWidth * 9 / 16).clamp(
-                  0.0,
-                  constraints.maxHeight,
-                );
-
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SizedBox(
-                width: constraints.maxWidth,
-                height: stageHeight,
-                child: _buildPlayerStage(),
+    return PopScope(
+      canPop: !(widget.isActiveTab && isLandscapeFullscreen && !isInPipMode),
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (widget.isActiveTab && isLandscapeFullscreen && !isInPipMode) {
+          _exitLandscapeFullscreenFallback();
+        }
+      },
+      child: Scaffold(
+        backgroundColor:
+            isStageOnly ? Colors.black : const Color(0xFF121212),
+        resizeToAvoidBottomInset: !isStageOnly,
+        appBar: isStageOnly
+            ? null
+            : AppBar(
+                title: const Text('Usher'),
+                backgroundColor: Colors.black,
+                foregroundColor: Colors.white,
+                elevation: 0,
+                actions: [
+                  if (_isPipSupported && _hasActivePlayback)
+                    IconButton(
+                      tooltip: 'Picture-in-Picture',
+                      icon: const Icon(
+                        Icons.picture_in_picture_alt_rounded,
+                        color: Colors.amber,
+                      ),
+                      onPressed: _triggerPip,
+                    ),
+                ],
               ),
-              if (!isLandscapeFullscreen && _isPossibleAi)
-                _buildAiDisclosureBar(),
-              if (!isLandscapeFullscreen)
-                Expanded(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        TextField(
-                          controller: _urlController,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 13.5,
-                          ),
-                          decoration: InputDecoration(
-                            hintText: 'Paste video URL here...',
-                            hintStyle: const TextStyle(color: Colors.white38),
-                            filled: true,
-                            fillColor: const Color(0xFF1E1E1E),
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 12,
+        body: LayoutBuilder(
+          builder: (context, constraints) {
+            final double stageHeight = isStageOnly
+                ? constraints.maxHeight
+                : (constraints.maxWidth * 9 / 16).clamp(
+                    0.0,
+                    constraints.maxHeight,
+                  );
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  width: constraints.maxWidth,
+                  height: stageHeight,
+                  child: _buildPlayerStage(),
+                ),
+                if (!isStageOnly && _isPossibleAi) _buildAiDisclosureBar(),
+                if (!isStageOnly)
+                  Expanded(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          TextField(
+                            controller: _urlController,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13.5,
                             ),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(10),
-                              borderSide: BorderSide.none,
-                            ),
-                            suffixIcon: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                IconButton(
-                                  tooltip: 'Paste link',
-                                  icon: const Icon(
-                                    Icons.content_paste,
-                                    color: Colors.amber,
-                                    size: 19,
-                                  ),
-                                  onPressed: _pasteFromClipboard,
-                                ),
-                                if (_urlController.text.isNotEmpty)
+                            decoration: InputDecoration(
+                              hintText: 'Paste video URL here...',
+                              hintStyle: const TextStyle(color: Colors.white38),
+                              filled: true,
+                              fillColor: const Color(0xFF1E1E1E),
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 12,
+                              ),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                borderSide: BorderSide.none,
+                              ),
+                              suffixIcon: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
                                   IconButton(
-                                    tooltip: 'Clear',
+                                    tooltip: 'Paste link',
                                     icon: const Icon(
-                                      Icons.close,
-                                      color: Colors.white54,
+                                      Icons.content_paste,
+                                      color: Colors.amber,
                                       size: 19,
                                     ),
-                                    onPressed: () {
-                                      setState(() => _urlController.clear());
-                                    },
+                                    onPressed: _pasteFromClipboard,
                                   ),
-                              ],
-                            ),
-                          ),
-                          onChanged: (_) => setState(() {}),
-                          onSubmitted: _loadUrl,
-                        ),
-                        const SizedBox(height: 10),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: ElevatedButton.icon(
-                                onPressed: () => _loadUrl(_urlController.text),
-                                icon: const Icon(Icons.play_arrow_rounded),
-                                label: const Text(
-                                  'Play',
-                                  style: TextStyle(fontWeight: FontWeight.w700),
-                                ),
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: Colors.amber,
-                                  foregroundColor: Colors.black,
-                                  padding:
-                                      const EdgeInsets.symmetric(vertical: 13),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            if (widget.library != null) ...[
-                              const SizedBox(width: 8),
-                              Tooltip(
-                                message: isFavoriteChannel
-                                    ? 'Unstar Favorite Channel'
-                                    : 'Favorite Channel',
-                                child: SizedBox(
-                                  height: 46,
-                                  width: 46,
-                                  child: OutlinedButton(
-                                    onPressed: (currentText.isEmpty ||
-                                            _isTogglingFavorite)
-                                        ? null
-                                        : _toggleFavoriteChannel,
-                                    style: OutlinedButton.styleFrom(
-                                      padding: EdgeInsets.zero,
-                                      backgroundColor: isFavoriteChannel
-                                          ? Colors.amber.withValues(alpha: 0.14)
-                                          : null,
-                                      side: BorderSide(
-                                        color: isFavoriteChannel
-                                            ? Colors.amber
-                                            : Colors.white24,
+                                  if (_urlController.text.isNotEmpty)
+                                    IconButton(
+                                      tooltip: 'Clear',
+                                      icon: const Icon(
+                                        Icons.close,
+                                        color: Colors.white54,
+                                        size: 19,
                                       ),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(10),
-                                      ),
+                                      onPressed: () {
+                                        setState(() => _urlController.clear());
+                                      },
                                     ),
-                                    child: _isTogglingFavorite
-                                        ? const SizedBox(
-                                            width: 16,
-                                            height: 16,
-                                            child: CircularProgressIndicator(
-                                              strokeWidth: 2,
-                                              color: Colors.amber,
-                                            ),
-                                          )
-                                        : Icon(
-                                            isFavoriteChannel
-                                                ? Icons.star_rounded
-                                                : Icons.star_border_rounded,
-                                            color: isFavoriteChannel
-                                                ? Colors.amber
-                                                : Colors.white70,
-                                            size: 22,
-                                          ),
+                                ],
+                              ),
+                            ),
+                            onChanged: (_) => setState(() {}),
+                            onSubmitted: _loadUrl,
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: ElevatedButton.icon(
+                                  onPressed: () => _loadUrl(_urlController.text),
+                                  icon: const Icon(Icons.play_arrow_rounded),
+                                  label: const Text(
+                                    'Play',
+                                    style:
+                                        TextStyle(fontWeight: FontWeight.w700),
+                                  ),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: Colors.amber,
+                                    foregroundColor: Colors.black,
+                                    padding: const EdgeInsets.symmetric(
+                                        vertical: 13),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
                                   ),
                                 ),
                               ),
-                              const SizedBox(width: 8),
-                              OutlinedButton.icon(
-                                onPressed:
-                                    currentText.isEmpty ? null : _toggleBookmark,
-                                icon: Icon(
-                                  isBookmarked
-                                      ? Icons.bookmark
-                                      : Icons.bookmark_border,
-                                  color: isBookmarked
-                                      ? Colors.amber
-                                      : Colors.white70,
-                                  size: 20,
+                              if (widget.library != null) ...[
+                                const SizedBox(width: 8),
+                                Tooltip(
+                                  message: isFavoriteChannel
+                                      ? 'Unstar Favorite Channel'
+                                      : 'Favorite Channel',
+                                  child: SizedBox(
+                                    height: 46,
+                                    width: 46,
+                                    child: OutlinedButton(
+                                      onPressed: (currentText.isEmpty ||
+                                              _isTogglingFavorite)
+                                          ? null
+                                          : _toggleFavoriteChannel,
+                                      style: OutlinedButton.styleFrom(
+                                        padding: EdgeInsets.zero,
+                                        backgroundColor: isFavoriteChannel
+                                            ? Colors.amber
+                                                .withValues(alpha: 0.14)
+                                            : null,
+                                        side: BorderSide(
+                                          color: isFavoriteChannel
+                                              ? Colors.amber
+                                              : Colors.white24,
+                                        ),
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                        ),
+                                      ),
+                                      child: _isTogglingFavorite
+                                          ? const SizedBox(
+                                              width: 16,
+                                              height: 16,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                                color: Colors.amber,
+                                              ),
+                                            )
+                                          : Icon(
+                                              isFavoriteChannel
+                                                  ? Icons.star_rounded
+                                                  : Icons.star_border_rounded,
+                                              color: isFavoriteChannel
+                                                  ? Colors.amber
+                                                  : Colors.white70,
+                                              size: 22,
+                                            ),
+                                    ),
+                                  ),
                                 ),
-                                label: Text(
-                                  isBookmarked ? 'Bookmarked' : 'Bookmark',
-                                  style: TextStyle(
+                                const SizedBox(width: 8),
+                                OutlinedButton.icon(
+                                  onPressed: currentText.isEmpty
+                                      ? null
+                                      : _toggleBookmark,
+                                  icon: Icon(
+                                    isBookmarked
+                                        ? Icons.bookmark
+                                        : Icons.bookmark_border,
                                     color: isBookmarked
                                         ? Colors.amber
                                         : Colors.white70,
-                                    fontWeight: FontWeight.w600,
+                                    size: 20,
+                                  ),
+                                  label: Text(
+                                    isBookmarked ? 'Bookmarked' : 'Bookmark',
+                                    style: TextStyle(
+                                      color: isBookmarked
+                                          ? Colors.amber
+                                          : Colors.white70,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  style: OutlinedButton.styleFrom(
+                                    side: BorderSide(
+                                      color: isBookmarked
+                                          ? Colors.amber
+                                          : Colors.white24,
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 13,
+                                    ),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
                                   ),
                                 ),
-                                style: OutlinedButton.styleFrom(
-                                  side: BorderSide(
-                                    color: isBookmarked
-                                        ? Colors.amber
-                                        : Colors.white24,
-                                  ),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 13,
-                                  ),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                ),
-                              ),
+                              ],
                             ],
-                          ],
-                        ),
-                      ],
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                ),
-            ],
-          );
-        },
+              ],
+            );
+          },
+        ),
       ),
     );
   }

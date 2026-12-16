@@ -9,12 +9,14 @@ class LibraryScreen extends StatefulWidget {
   final LocalLibrary library;
   final PeerTubeProvider peerTubeProvider;
   final ValueChanged<VideoItem> onPlayVideo;
+  final VoidCallback? onPreferencesChanged;
 
   const LibraryScreen({
     super.key,
     required this.library,
     required this.peerTubeProvider,
     required this.onPlayVideo,
+    this.onPreferencesChanged,
   });
 
   @override
@@ -29,7 +31,10 @@ class _LibraryScreenState extends State<LibraryScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 2, vsync: this);
+    _tabController = TabController(length: 3, vsync: this);
+    _tabController.addListener(() {
+      if (mounted) setState(() {});
+    });
     _initLibrary();
   }
 
@@ -117,6 +122,7 @@ class _LibraryScreenState extends State<LibraryScreen>
         );
         if (!mounted) return;
         setState(() {});
+        widget.onPreferencesChanged?.call();
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Library backup imported.')),
         );
@@ -128,6 +134,47 @@ class _LibraryScreenState extends State<LibraryScreen>
       }
     }
     importController.dispose();
+  }
+
+  Future<void> _setDefaultStartTab(String tab) async {
+    await widget.library.setDefaultStartTab(tab);
+    if (!mounted) return;
+    setState(() {});
+    widget.onPreferencesChanged?.call();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          tab == LocalLibrary.startTabPlayer
+              ? 'Default start tab set to Player.'
+              : 'Default start tab set to Feed.',
+        ),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  Future<void> _removeBoostedTopic(String topic) async {
+    await widget.library.removeBoostedTopic(topic);
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  Future<void> _removeDislikedTopic(String topic) async {
+    await widget.library.removeDislikedTopic(topic);
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  Future<void> _unblockChannel(BlockedChannel channel) async {
+    await widget.library.unblockChannel(channel.id);
+    if (!mounted) return;
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Unblocked "${channel.name}".'),
+        duration: const Duration(seconds: 2),
+      ),
+    );
   }
 
   String _formatDuration(Duration? d) {
@@ -224,6 +271,272 @@ class _LibraryScreenState extends State<LibraryScreen>
     );
   }
 
+  Widget _buildPreferencesTab() {
+    final startTab = widget.library.defaultStartTab;
+    final boostedTopics = widget.library.boostedTopics;
+    final dislikedTopics = widget.library.dislikedTopics;
+    final blockedChannels = widget.library.blockedChannels;
+
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: [
+        // 1. Default Start Tab: Feed / Player
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: const Color(0xFF1A1A1A),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: Colors.white12),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Default Start Tab',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Choose which tab opens on normal app launch. Shared external links always open directly in Player.',
+                style: TextStyle(color: Colors.white60, fontSize: 12.5),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: ChoiceChip(
+                      label: const SizedBox(
+                        width: double.infinity,
+                        child: Text('Feed', textAlign: TextAlign.center),
+                      ),
+                      selected: startTab == LocalLibrary.startTabFeed,
+                      selectedColor: Colors.amber,
+                      backgroundColor: const Color(0xFF242424),
+                      labelStyle: TextStyle(
+                        color: startTab == LocalLibrary.startTabFeed
+                            ? Colors.black
+                            : Colors.white70,
+                        fontWeight: FontWeight.w700,
+                      ),
+                      side: BorderSide(
+                        color: startTab == LocalLibrary.startTabFeed
+                            ? Colors.amber
+                            : Colors.white12,
+                      ),
+                      onSelected: (_) =>
+                          _setDefaultStartTab(LocalLibrary.startTabFeed),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: ChoiceChip(
+                      label: const SizedBox(
+                        width: double.infinity,
+                        child: Text('Player', textAlign: TextAlign.center),
+                      ),
+                      selected: startTab == LocalLibrary.startTabPlayer,
+                      selectedColor: Colors.amber,
+                      backgroundColor: const Color(0xFF242424),
+                      labelStyle: TextStyle(
+                        color: startTab == LocalLibrary.startTabPlayer
+                            ? Colors.black
+                            : Colors.white70,
+                        fontWeight: FontWeight.w700,
+                      ),
+                      side: BorderSide(
+                        color: startTab == LocalLibrary.startTabPlayer
+                            ? Colors.amber
+                            : Colors.white12,
+                      ),
+                      onSelected: (_) =>
+                          _setDefaultStartTab(LocalLibrary.startTabPlayer),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // 2. Taste & Blocked Channels
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: const Color(0xFF1A1A1A),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: Colors.white12),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Taste & Blocked Channels',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Manage topics boosted with "👍 More My Kind", topics downranked with "👎 Don\'t Like", and blocked channels.',
+                style: TextStyle(color: Colors.white60, fontSize: 12.5),
+              ),
+              const SizedBox(height: 14),
+              const Text(
+                'Boosted Topics',
+                style: TextStyle(
+                  color: Colors.amber,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 6),
+              if (boostedTopics.isEmpty)
+                const Text(
+                  'No boosted topics yet. Tap "👍 More My Kind" on any Feed card.',
+                  style: TextStyle(color: Colors.white38, fontSize: 12),
+                )
+              else
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: boostedTopics.map((topic) {
+                    return InputChip(
+                      label: Text(topic),
+                      labelStyle: const TextStyle(
+                        color: Colors.amber,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      backgroundColor: Colors.amber.withValues(alpha: 0.14),
+                      side: BorderSide(
+                        color: Colors.amber.withValues(alpha: 0.6),
+                      ),
+                      deleteIcon: const Icon(
+                        Icons.close,
+                        size: 16,
+                        color: Colors.amber,
+                      ),
+                      onDeleted: () => _removeBoostedTopic(topic),
+                    );
+                  }).toList(),
+                ),
+              const SizedBox(height: 14),
+              const Text(
+                'Disliked Topics',
+                style: TextStyle(
+                  color: Colors.white70,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 6),
+              if (dislikedTopics.isEmpty)
+                const Text(
+                  'No disliked topics yet. Tap "👎 Don\'t Like" on any Feed card.',
+                  style: TextStyle(color: Colors.white38, fontSize: 12),
+                )
+              else
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: dislikedTopics.map((topic) {
+                    return InputChip(
+                      label: Text(topic),
+                      labelStyle: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 12,
+                      ),
+                      backgroundColor: Colors.redAccent.withValues(alpha: 0.14),
+                      side: BorderSide(
+                        color: Colors.redAccent.withValues(alpha: 0.45),
+                      ),
+                      deleteIcon: const Icon(
+                        Icons.close,
+                        size: 16,
+                        color: Colors.white70,
+                      ),
+                      onDeleted: () => _removeDislikedTopic(topic),
+                    );
+                  }).toList(),
+                ),
+              const SizedBox(height: 16),
+              const Divider(color: Colors.white12),
+              const SizedBox(height: 10),
+              const Text(
+                'Blocked Channels',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 6),
+              if (blockedChannels.isEmpty)
+                const Text(
+                  'No blocked channels.',
+                  style: TextStyle(color: Colors.white38, fontSize: 12),
+                )
+              else
+                ...blockedChannels.map((channel) {
+                  return Card(
+                    color: const Color(0xFF242424),
+                    margin: const EdgeInsets.only(bottom: 8),
+                    child: ListTile(
+                      dense: true,
+                      leading: const Icon(
+                        Icons.block_rounded,
+                        color: Colors.redAccent,
+                        size: 20,
+                      ),
+                      title: Text(
+                        channel.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      subtitle: Text(
+                        [
+                          channel.platform.name.toUpperCase(),
+                          if (channel.instanceHost != null &&
+                              channel.instanceHost!.isNotEmpty)
+                            channel.instanceHost!,
+                        ].join(' • '),
+                        style: const TextStyle(
+                          color: Colors.white54,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                      trailing: TextButton(
+                        onPressed: () => _unblockChannel(channel),
+                        child: const Text(
+                          'Unblock',
+                          style: TextStyle(
+                            color: Colors.amber,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                }),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
   void _openPeerTubeServers() {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -281,6 +594,7 @@ class _LibraryScreenState extends State<LibraryScreen>
           tabs: const [
             Tab(text: 'Bookmarks'),
             Tab(text: 'History'),
+            Tab(text: 'Preferences'),
           ],
         ),
       ),
@@ -291,10 +605,9 @@ class _LibraryScreenState extends State<LibraryScreen>
               children: [
                 _buildVideoList(widget.library.bookmarks, isHistoryTab: false),
                 _buildVideoList(widget.library.history, isHistoryTab: true),
+                _buildPreferencesTab(),
               ],
             ),
     );
   }
 }
-
-

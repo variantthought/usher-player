@@ -210,6 +210,109 @@ class PeerTubeProvider {
         .toList();
   }
 
+  /// Searches federated PeerTube videos via SepiaSearch (newest-first, count=15)
+  /// with fallback to specific or default PeerTube instances.
+  Future<List<VideoItem>> searchVideos({
+    required String query,
+    String? instanceHost,
+    List<String> fallbackHosts = const [
+      'peertube.tv',
+      'framatube.org',
+      'tilvids.com',
+      'tube.tchncs.de',
+    ],
+    int count = 15,
+    int start = 0,
+  }) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return const [];
+
+    final results = <VideoItem>[];
+    final seenUrls = <String>{};
+
+    // 1. Primary federated search via SepiaSearch sorted newest-first
+    try {
+      final sepiaUri = Uri.https(
+        'sepiasearch.org',
+        '/api/v1/search/videos',
+        {
+          'search': trimmed,
+          'sort': '-publishedAt',
+          'count': count.toString(),
+          if (start > 0) 'start': start.toString(),
+        },
+      );
+      final res = await _client
+          .get(sepiaUri, headers: const {'Accept': 'application/json'})
+          .timeout(const Duration(seconds: 7));
+      if (res.statusCode == 200) {
+        final body = jsonDecode(res.body) as Map<String, dynamic>;
+        final data = body['data'] as List<dynamic>? ?? const [];
+        for (final raw in data) {
+          if (raw is! Map<String, dynamic>) continue;
+          final rawUrl = raw['url']?.toString().trim() ?? '';
+          final parsedUri = Uri.tryParse(rawUrl);
+          final accountMap = raw['account'] as Map<String, dynamic>?;
+          final resolvedHost = (parsedUri != null && parsedUri.host.isNotEmpty)
+              ? parsedUri.host
+              : (accountMap?['host']?.toString().trim() ?? '');
+          if (resolvedHost.isEmpty) continue;
+          final item = VideoItem.fromPeerTubeJson(
+            raw,
+            instanceHost: resolvedHost,
+          );
+          if (item.originalUrl.isNotEmpty && seenUrls.add(item.originalUrl)) {
+            results.add(item);
+          }
+          if (results.length >= count) return results;
+        }
+      }
+    } catch (_) {}
+
+    if (results.isNotEmpty) return results;
+
+    // 2. Instance fallback if SepiaSearch returns empty or fails
+    final candidateHosts = <String>[
+      if (instanceHost != null && instanceHost.trim().isNotEmpty)
+        instanceHost.trim(),
+      ...fallbackHosts,
+    ];
+
+    for (final rawHost in candidateHosts.take(3)) {
+      final host = _normalizeHost(rawHost);
+      if (host.isEmpty) continue;
+      try {
+        final uri = Uri.https(
+          host,
+          '/api/v1/search/videos',
+          {
+            'search': trimmed,
+            'sort': '-publishedAt',
+            'count': count.toString(),
+            if (start > 0) 'start': start.toString(),
+          },
+        );
+        final res = await _client
+            .get(uri, headers: const {'Accept': 'application/json'})
+            .timeout(const Duration(seconds: 6));
+        if (res.statusCode != 200) continue;
+
+        final body = jsonDecode(res.body) as Map<String, dynamic>;
+        final data = body['data'] as List<dynamic>? ?? const [];
+        for (final raw in data) {
+          if (raw is! Map<String, dynamic>) continue;
+          final item = VideoItem.fromPeerTubeJson(raw, instanceHost: host);
+          if (item.originalUrl.isNotEmpty && seenUrls.add(item.originalUrl)) {
+            results.add(item);
+          }
+          if (results.length >= count) return results;
+        }
+      } catch (_) {}
+    }
+
+    return results;
+  }
+
   /// Logs out of a specific PeerTube instance and deletes its stored tokens.
   Future<void> logout(String instanceHost) async {
     final host = _normalizeHost(instanceHost);

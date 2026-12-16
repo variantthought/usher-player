@@ -67,19 +67,101 @@ class FavoriteChannel {
   }
 }
 
+class BlockedChannel {
+  final String id;
+  final String name;
+  final String? channelId;
+  final VideoPlatform platform;
+  final String? instanceHost;
+
+  const BlockedChannel({
+    required this.id,
+    required this.name,
+    this.channelId,
+    required this.platform,
+    this.instanceHost,
+  });
+
+  static String buildId({
+    required VideoPlatform platform,
+    String? channelId,
+    required String name,
+    String? instanceHost,
+  }) {
+    final host = instanceHost?.trim().toLowerCase() ?? '';
+    final cleanId = channelId?.trim().toLowerCase() ?? '';
+    final keyPart = cleanId.isNotEmpty ? cleanId : name.trim().toLowerCase();
+    return host.isNotEmpty
+        ? '${platform.name}_${host}_$keyPart'
+        : '${platform.name}_$keyPart';
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'channelId': channelId,
+        'platform': platform.name,
+        'instanceHost': instanceHost,
+      };
+
+  factory BlockedChannel.fromJson(Map<String, dynamic> json) {
+    final platformName = json['platform'] as String? ?? 'unknown';
+    final platform = VideoPlatform.values.firstWhere(
+      (e) => e.name == platformName,
+      orElse: () => VideoPlatform.unknown,
+    );
+    final rawChannelId = (json['channelId'] as String?)?.trim();
+    final channelId =
+        (rawChannelId != null && rawChannelId.isNotEmpty) ? rawChannelId : null;
+    final name = (json['name'] as String? ?? channelId ?? 'Channel').trim();
+    final rawHost = (json['instanceHost'] as String?)?.trim();
+    final instanceHost =
+        (rawHost != null && rawHost.isNotEmpty) ? rawHost : null;
+    final rawId = (json['id'] as String? ?? '').trim();
+
+    return BlockedChannel(
+      id: rawId.isNotEmpty
+          ? rawId
+          : buildId(
+              platform: platform,
+              channelId: channelId,
+              name: name,
+              instanceHost: instanceHost,
+            ),
+      name: name,
+      channelId: channelId,
+      platform: platform,
+      instanceHost: instanceHost,
+    );
+  }
+}
+
 class LocalLibrary {
   static const String _fileName = 'usher_local_library.json';
   static const int _maxHistoryEntries = 200;
+  static const int _maxTopicEntries = 50;
+
+  static const String startTabFeed = 'feed';
+  static const String startTabPlayer = 'player';
 
   List<VideoItem> _bookmarks = [];
   List<VideoItem> _history = [];
   List<FavoriteChannel> _favoriteChannels = [];
+  List<String> _boostedTopics = [];
+  List<String> _dislikedTopics = [];
+  List<BlockedChannel> _blockedChannels = [];
+  String _defaultStartTab = startTabFeed;
   bool _loaded = false;
 
   List<VideoItem> get bookmarks => List.unmodifiable(_bookmarks);
   List<VideoItem> get history => List.unmodifiable(_history);
   List<FavoriteChannel> get favoriteChannels =>
       List.unmodifiable(_favoriteChannels);
+  List<String> get boostedTopics => List.unmodifiable(_boostedTopics);
+  List<String> get dislikedTopics => List.unmodifiable(_dislikedTopics);
+  List<BlockedChannel> get blockedChannels =>
+      List.unmodifiable(_blockedChannels);
+  String get defaultStartTab => _defaultStartTab;
 
   Future<File> _resolveLibraryFile() async {
     final dir = await getApplicationDocumentsDirectory();
@@ -100,9 +182,37 @@ class LocalLibrary {
       _bookmarks = [];
       _history = [];
       _favoriteChannels = [];
+      _boostedTopics = [];
+      _dislikedTopics = [];
+      _blockedChannels = [];
+      _defaultStartTab = startTabFeed;
     } finally {
       _loaded = true;
     }
+  }
+
+  String _normalizeStartTab(String? raw) {
+    final normalized = raw?.trim().toLowerCase() ?? '';
+    return normalized == startTabPlayer ? startTabPlayer : startTabFeed;
+  }
+
+  List<String> _parseTopics(dynamic raw) {
+    final result = <String>[];
+    final seen = <String>{};
+    Iterable<dynamic> source = const [];
+    if (raw is List) {
+      source = raw;
+    } else if (raw is Map) {
+      source = raw.keys;
+    }
+    for (final entry in source) {
+      final clean = entry.toString().trim().toLowerCase();
+      if (clean.length >= 2 && seen.add(clean)) {
+        result.add(clean);
+      }
+      if (result.length >= _maxTopicEntries) break;
+    }
+    return result;
   }
 
   void _hydrateFromJson(String rawJson) {
@@ -111,6 +221,8 @@ class LocalLibrary {
     final rawHistory = decoded['history'] as List<dynamic>? ?? const [];
     final rawFavorites =
         decoded['favoriteChannels'] as List<dynamic>? ?? const [];
+    final rawBlocked =
+        decoded['blockedChannels'] as List<dynamic>? ?? const [];
 
     _bookmarks = rawBookmarks
         .map((e) => VideoItem.fromJson(e as Map<String, dynamic>)
@@ -125,11 +237,31 @@ class LocalLibrary {
         .map((e) => FavoriteChannel.fromJson(e as Map<String, dynamic>))
         .where((c) => c.channelId.isNotEmpty)
         .toList();
+
+    _boostedTopics = _parseTopics(decoded['boostedTopics']);
+    _dislikedTopics = _parseTopics(decoded['dislikedTopics']);
+
+    _blockedChannels = rawBlocked
+        .map((e) => BlockedChannel.fromJson(e as Map<String, dynamic>))
+        .where((c) =>
+            c.name.isNotEmpty ||
+            (c.channelId != null && c.channelId!.isNotEmpty))
+        .toList();
+
+    _defaultStartTab = _normalizeStartTab(decoded['defaultStartTab']?.toString());
   }
 
   Future<void> _persist() async {
     final file = await _resolveLibraryFile();
     await file.writeAsString(exportToJsonString(), flush: true);
+  }
+
+  Future<void> setDefaultStartTab(String tab) async {
+    await init();
+    final normalized = _normalizeStartTab(tab);
+    if (_defaultStartTab == normalized) return;
+    _defaultStartTab = normalized;
+    await _persist();
   }
 
   bool isBookmarked(String url) {
@@ -162,17 +294,20 @@ class LocalLibrary {
     }
   }
 
-  bool _matchesChannel(
-    FavoriteChannel saved, {
+  bool _matchesChannelFields({
+    required VideoPlatform savedPlatform,
+    required String? savedChannelId,
+    required String savedName,
+    required String? savedInstanceHost,
     required VideoPlatform platform,
     String? channelId,
     String? channelName,
     String? instanceHost,
   }) {
-    if (saved.platform != platform) return false;
+    if (savedPlatform != platform) return false;
 
     final targetHost = instanceHost?.trim().toLowerCase() ?? '';
-    final savedHost = saved.instanceHost?.trim().toLowerCase() ?? '';
+    final savedHost = savedInstanceHost?.trim().toLowerCase() ?? '';
     if (platform == VideoPlatform.peertube &&
         targetHost.isNotEmpty &&
         savedHost.isNotEmpty &&
@@ -181,17 +316,39 @@ class LocalLibrary {
     }
 
     final targetId = channelId?.trim().toLowerCase() ?? '';
-    if (targetId.isNotEmpty && saved.channelId.trim().toLowerCase() == targetId) {
+    final cleanSavedId = savedChannelId?.trim().toLowerCase() ?? '';
+    if (targetId.isNotEmpty &&
+        cleanSavedId.isNotEmpty &&
+        cleanSavedId == targetId) {
       return true;
     }
 
     final targetName = channelName?.trim().toLowerCase() ?? '';
     if (targetName.isNotEmpty &&
-        saved.name.trim().toLowerCase() == targetName) {
+        savedName.trim().toLowerCase() == targetName) {
       return true;
     }
 
     return false;
+  }
+
+  bool _matchesChannel(
+    FavoriteChannel saved, {
+    required VideoPlatform platform,
+    String? channelId,
+    String? channelName,
+    String? instanceHost,
+  }) {
+    return _matchesChannelFields(
+      savedPlatform: saved.platform,
+      savedChannelId: saved.channelId,
+      savedName: saved.name,
+      savedInstanceHost: saved.instanceHost,
+      platform: platform,
+      channelId: channelId,
+      channelName: channelName,
+      instanceHost: instanceHost,
+    );
   }
 
   bool isFavoriteChannel({
@@ -244,9 +401,166 @@ class LocalLibrary {
       return false;
     }
 
+    // If the user explicitly stars a previously blocked channel, unblock it.
+    _blockedChannels.removeWhere(
+      (b) => _matchesChannelFields(
+        savedPlatform: b.platform,
+        savedChannelId: b.channelId,
+        savedName: b.name,
+        savedInstanceHost: b.instanceHost,
+        platform: channel.platform,
+        channelId: channel.channelId,
+        channelName: channel.name,
+        instanceHost: channel.instanceHost,
+      ),
+    );
+
     _favoriteChannels.insert(0, channel);
     await _persist();
     return true;
+  }
+
+  bool isBlockedChannel({
+    required VideoPlatform platform,
+    String? channelId,
+    String? channelName,
+    String? instanceHost,
+  }) {
+    final hasId = channelId != null && channelId.trim().isNotEmpty;
+    final hasName = channelName != null && channelName.trim().isNotEmpty;
+    if (!hasId && !hasName) return false;
+
+    return _blockedChannels.any(
+      (b) => _matchesChannelFields(
+        savedPlatform: b.platform,
+        savedChannelId: b.channelId,
+        savedName: b.name,
+        savedInstanceHost: b.instanceHost,
+        platform: platform,
+        channelId: channelId,
+        channelName: channelName,
+        instanceHost: instanceHost,
+      ),
+    );
+  }
+
+  bool isBlockedVideo(VideoItem item) {
+    return isBlockedChannel(
+      platform: item.source,
+      channelId: item.channelId,
+      channelName: item.channelName,
+      instanceHost: item.instanceHost,
+    );
+  }
+
+  /// Blocks a channel and removes it from starred favoriteChannels.
+  Future<void> blockChannel(BlockedChannel channel) async {
+    await init();
+    _blockedChannels.removeWhere(
+      (b) =>
+          b.id == channel.id ||
+          _matchesChannelFields(
+            savedPlatform: b.platform,
+            savedChannelId: b.channelId,
+            savedName: b.name,
+            savedInstanceHost: b.instanceHost,
+            platform: channel.platform,
+            channelId: channel.channelId,
+            channelName: channel.name,
+            instanceHost: channel.instanceHost,
+          ),
+    );
+    _blockedChannels.insert(0, channel);
+
+    // Blocking a channel also removes it from starred favoriteChannels.
+    _favoriteChannels.removeWhere(
+      (f) => _matchesChannel(
+        f,
+        platform: channel.platform,
+        channelId: channel.channelId,
+        channelName: channel.name,
+        instanceHost: channel.instanceHost,
+      ),
+    );
+
+    await _persist();
+  }
+
+  Future<void> blockChannelFromVideo(VideoItem item) async {
+    final name = item.channelName.trim().isNotEmpty
+        ? item.channelName.trim()
+        : (item.channelId?.trim() ?? 'Unknown Channel');
+    final blocked = BlockedChannel(
+      id: BlockedChannel.buildId(
+        platform: item.source,
+        channelId: item.channelId,
+        name: name,
+        instanceHost: item.instanceHost,
+      ),
+      name: name,
+      channelId: item.channelId,
+      platform: item.source,
+      instanceHost: item.instanceHost,
+    );
+    await blockChannel(blocked);
+  }
+
+  Future<void> unblockChannel(String blockedId) async {
+    await init();
+    _blockedChannels.removeWhere((b) => b.id == blockedId);
+    await _persist();
+  }
+
+  Future<void> boostTopics(Iterable<String> topics) async {
+    await init();
+    var changed = false;
+    for (final raw in topics) {
+      final clean = raw.trim().toLowerCase();
+      if (clean.length < 2) continue;
+      _dislikedTopics.remove(clean);
+      _boostedTopics.remove(clean);
+      _boostedTopics.insert(0, clean);
+      changed = true;
+    }
+    if (!changed) return;
+    if (_boostedTopics.length > _maxTopicEntries) {
+      _boostedTopics = _boostedTopics.sublist(0, _maxTopicEntries);
+    }
+    await _persist();
+  }
+
+  Future<void> removeBoostedTopic(String topic) async {
+    await init();
+    final clean = topic.trim().toLowerCase();
+    if (_boostedTopics.remove(clean)) {
+      await _persist();
+    }
+  }
+
+  Future<void> dislikeTopics(Iterable<String> topics) async {
+    await init();
+    var changed = false;
+    for (final raw in topics) {
+      final clean = raw.trim().toLowerCase();
+      if (clean.length < 2) continue;
+      _boostedTopics.remove(clean);
+      _dislikedTopics.remove(clean);
+      _dislikedTopics.insert(0, clean);
+      changed = true;
+    }
+    if (!changed) return;
+    if (_dislikedTopics.length > _maxTopicEntries) {
+      _dislikedTopics = _dislikedTopics.sublist(0, _maxTopicEntries);
+    }
+    await _persist();
+  }
+
+  Future<void> removeDislikedTopic(String topic) async {
+    await init();
+    final clean = topic.trim().toLowerCase();
+    if (_dislikedTopics.remove(clean)) {
+      await _persist();
+    }
   }
 
   Future<void> recordWatch(VideoItem item) async {
@@ -272,11 +586,15 @@ class LocalLibrary {
   String exportToJsonString() {
     final payload = {
       'app': 'usher',
-      'schemaVersion': 2,
+      'schemaVersion': 3,
       'exportedAt': DateTime.now().toUtc().toIso8601String(),
+      'defaultStartTab': _defaultStartTab,
       'bookmarks': _bookmarks.map((v) => v.toJson()).toList(),
       'history': _history.map((v) => v.toJson()).toList(),
       'favoriteChannels': _favoriteChannels.map((c) => c.toJson()).toList(),
+      'boostedTopics': _boostedTopics,
+      'dislikedTopics': _dislikedTopics,
+      'blockedChannels': _blockedChannels.map((c) => c.toJson()).toList(),
     };
     return const JsonEncoder.withIndent('  ').convert(payload);
   }
@@ -300,11 +618,28 @@ class LocalLibrary {
             .map((e) => FavoriteChannel.fromJson(e as Map<String, dynamic>))
             .where((c) => c.channelId.isNotEmpty)
             .toList();
+    final incomingBoosted = _parseTopics(decoded['boostedTopics']);
+    final incomingDisliked = _parseTopics(decoded['dislikedTopics']);
+    final incomingBlocked =
+        (decoded['blockedChannels'] as List<dynamic>? ?? const [])
+            .map((e) => BlockedChannel.fromJson(e as Map<String, dynamic>))
+            .where((c) =>
+                c.name.isNotEmpty ||
+                (c.channelId != null && c.channelId!.isNotEmpty))
+            .toList();
+    final incomingStartTab = decoded['defaultStartTab']?.toString();
+
+    if (incomingStartTab != null && incomingStartTab.trim().isNotEmpty) {
+      _defaultStartTab = _normalizeStartTab(incomingStartTab);
+    }
 
     if (!merge) {
       _bookmarks = incomingBookmarks;
       _history = incomingHistory.take(_maxHistoryEntries).toList();
       _favoriteChannels = incomingFavorites;
+      _boostedTopics = incomingBoosted;
+      _dislikedTopics = incomingDisliked;
+      _blockedChannels = incomingBlocked;
     } else {
       for (final item in incomingBookmarks.reversed) {
         if (!isBookmarked(item.originalUrl)) {
@@ -330,7 +665,44 @@ class LocalLibrary {
           _favoriteChannels.insert(0, channel);
         }
       }
+      for (final topic in incomingBoosted.reversed) {
+        _dislikedTopics.remove(topic);
+        _boostedTopics.remove(topic);
+        _boostedTopics.insert(0, topic);
+      }
+      if (_boostedTopics.length > _maxTopicEntries) {
+        _boostedTopics = _boostedTopics.sublist(0, _maxTopicEntries);
+      }
+      for (final topic in incomingDisliked.reversed) {
+        if (!_boostedTopics.contains(topic)) {
+          _dislikedTopics.remove(topic);
+          _dislikedTopics.insert(0, topic);
+        }
+      }
+      if (_dislikedTopics.length > _maxTopicEntries) {
+        _dislikedTopics = _dislikedTopics.sublist(0, _maxTopicEntries);
+      }
+      for (final blocked in incomingBlocked.reversed) {
+        if (!isBlockedChannel(
+          platform: blocked.platform,
+          channelId: blocked.channelId,
+          channelName: blocked.name,
+          instanceHost: blocked.instanceHost,
+        )) {
+          _blockedChannels.insert(0, blocked);
+        }
+      }
     }
+
+    // Ensure blocked channels are never present in favoriteChannels.
+    _favoriteChannels.removeWhere(
+      (f) => isBlockedChannel(
+        platform: f.platform,
+        channelId: f.channelId,
+        channelName: f.name,
+        instanceHost: f.instanceHost,
+      ),
+    );
 
     await _persist();
   }

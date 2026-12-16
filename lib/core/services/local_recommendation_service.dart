@@ -88,23 +88,25 @@ class LocalRecommendationService {
     'people', 'person', 'man', 'men', 'woman', 'women', 'guy', 'guys',
     'world', 'life', 'story',
 
-    // Video / platform / clickbait / format filler words
+    // Video / platform / broadcast / clickbait / format filler words
     'official', 'video', 'videos', 'audio', 'full', 'live', 'watch',
-    'stream', 'streaming', 'clip', 'clips', 'short', 'shorts', 'reel',
-    'reels', 'trailer', 'teaser', 'promo', 'preview', 'episode', 'episodes',
-    'season', 'part', 'chapter', 'series', 'show', 'channel', 'hd', 'uhd',
-    'fhd', '4k', '8k', '1080p', '720p', '480p', '60fps', 'hq', 'remastered',
-    'remaster', 'uncut', 'extended', 'version', 'edition', 'original',
-    'feat', 'featuring', 'prod', 'remix', 'cover', 'reaction', 'react',
-    'reacts', 'review', 'explained', 'explain', 'tutorial', 'guide', 'tips',
-    'tricks', 'hacks', 'vlog', 'podcast', 'interview', 'highlights',
-    'highlight', 'compilation', 'moments', 'moment', 'funny', 'amazing',
-    'insane', 'crazy', 'epic', 'ultimate', 'complete', 'free', 'download',
+    'stream', 'streaming', 'news', 'breaking', 'broadcast', 'update',
+    'updates', 'report', 'reports', 'daily', 'latest', 'clip', 'clips',
+    'short', 'shorts', 'reel', 'reels', 'trailer', 'teaser', 'promo',
+    'preview', 'episode', 'episodes', 'season', 'part', 'chapter',
+    'series', 'show', 'channel', 'hd', 'uhd', 'fhd', '4k', '8k', '1080p',
+    '720p', '480p', '60fps', 'hq', 'remastered', 'remaster', 'uncut',
+    'extended', 'version', 'edition', 'original', 'feat', 'featuring',
+    'prod', 'remix', 'cover', 'reaction', 'react', 'reacts', 'review',
+    'explained', 'explain', 'tutorial', 'guide', 'tips', 'tricks', 'hacks',
+    'vlog', 'podcast', 'interview', 'highlights', 'highlight',
+    'compilation', 'moments', 'moment', 'funny', 'amazing', 'insane',
+    'crazy', 'epic', 'ultimate', 'complete', 'free', 'download',
     'subscribe', 'subtitled', 'subtitles', 'dubbed', 'explicit', 'clean',
-    'lyric', 'lyrics', 'visualizer', 'behind', 'scenes', 'bonus', 'special',
-    'youtube', 'peertube', 'odysee', 'lbry', 'archive', 'internet', 'direct',
-    'web', 'untitled', 'unknown', 'creator', 'uploaded', 'upload', 'www',
-    'http', 'https', 'com', 'org', 'net',
+    'lyric', 'lyrics', 'visualizer', 'behind', 'scenes', 'bonus',
+    'special', 'youtube', 'peertube', 'odysee', 'lbry', 'archive',
+    'internet', 'direct', 'web', 'untitled', 'unknown', 'creator',
+    'uploaded', 'upload', 'www', 'http', 'https', 'com', 'org', 'net',
   };
 
   static final RegExp _placeholderTitleRegex = RegExp(
@@ -222,6 +224,45 @@ class LocalRecommendationService {
     return null;
   }
 
+  static String _canonicalChannelKey(
+    VideoItem item,
+    List<FavoriteChannel> favorites,
+  ) {
+    final matchedFav = _findMatchingFavoriteChannel(item, favorites);
+    if (matchedFav != null) return 'fav:${matchedFav.id}';
+    final host = item.instanceHost?.trim().toLowerCase() ?? '';
+    final chId = item.channelId?.trim().toLowerCase() ?? '';
+    final chName = item.channelName.trim().toLowerCase();
+    final identity = chId.isNotEmpty ? chId : chName;
+    if (identity.isEmpty) return 'url:${item.originalUrl.trim()}';
+    return '${item.source.name}|$host|$identity';
+  }
+
+  /// Enforces a strict global per-channel counter across the entire merged Feed
+  /// so no channel (starred ★ Favorite or general search) exceeds maxPerChannel.
+  static List<VideoItem> capPerChannelItems(
+    List<VideoItem> items,
+    List<FavoriteChannel> favorites, {
+    int maxPerChannel = favoriteChannelUploadLimit,
+  }) {
+    if (items.isEmpty || maxPerChannel <= 0) return const [];
+
+    final channelCounts = <String, int>{};
+    final capped = <VideoItem>[];
+
+    for (final item in items) {
+      final key = _canonicalChannelKey(item, favorites);
+      final currentCount = channelCounts[key] ?? 0;
+      if (currentCount >= maxPerChannel) {
+        continue;
+      }
+      channelCounts[key] = currentCount + 1;
+      capped.add(item);
+    }
+
+    return capped;
+  }
+
   /// Caps the total number of videos from any starred ★ Favorite channel across
   /// the entire merged Feed (both favorite RSS/channel uploads and general
   /// keyword search results) so no favorite channel ever floods the Feed.
@@ -252,6 +293,168 @@ class LocalRecommendationService {
     return capped;
   }
 
+  static String _providerBucketKey(VideoItem item) {
+    if (item.instanceHost == 'archive.org' ||
+        item.originalUrl.contains('archive.org/')) {
+      return 'archive';
+    }
+    return item.source.name;
+  }
+
+  static bool _matchesAnyDislikedTopic(
+    VideoItem item,
+    Set<String> dislikedTopics,
+  ) {
+    if (dislikedTopics.isEmpty) return false;
+    final haystack = [
+      item.title,
+      item.tags.join(' '),
+      item.description ?? '',
+    ].join(' ').toLowerCase();
+    for (final topic in dislikedTopics) {
+      if (topic.length >= 2 &&
+          RegExp('\\b${RegExp.escape(topic)}\\b', caseSensitive: false)
+              .hasMatch(haystack)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Sorts each active provider bucket (YouTube, PeerTube, Odysee, etc.)
+  /// newest-first (publishedAt descending) independently, downranking disliked
+  /// topics, then interleaves buckets so no single provider appears more than
+  /// [maxConsecutivePerProvider] times in a row while other providers remain.
+  static List<VideoItem> interleaveProviderBuckets(
+    List<VideoItem> items, {
+    int maxConsecutivePerProvider = 2,
+    Iterable<String> dislikedTopics = const [],
+  }) {
+    if (items.length <= 1) return List<VideoItem>.from(items);
+
+    final dislikedSet = dislikedTopics
+        .map((t) => t.trim().toLowerCase())
+        .where((t) => t.length >= 2)
+        .toSet();
+
+    final buckets = <String, List<VideoItem>>{};
+    for (final item in items) {
+      final key = _providerBucketKey(item);
+      buckets.putIfAbsent(key, () => <VideoItem>[]).add(item);
+    }
+
+    // Sort each provider bucket independently: non-disliked before disliked,
+    // and strictly newest-first (publishedAt descending) within each tier.
+    for (final list in buckets.values) {
+      list.sort((a, b) {
+        final aDisliked = _matchesAnyDislikedTopic(a, dislikedSet);
+        final bDisliked = _matchesAnyDislikedTopic(b, dislikedSet);
+        if (aDisliked != bDisliked) {
+          return aDisliked ? 1 : -1;
+        }
+        final aTime = a.publishedAt;
+        final bTime = b.publishedAt;
+        if (aTime != null && bTime != null) {
+          return bTime.compareTo(aTime);
+        }
+        if (bTime != null) return 1;
+        if (aTime != null) return -1;
+        return 0;
+      });
+    }
+
+    if (buckets.length == 1) {
+      return buckets.values.first;
+    }
+
+    // Order buckets by freshness of their newest item so freshest providers lead.
+    final bucketOrder = buckets.keys.toList()
+      ..sort((a, b) {
+        final aTop = buckets[a]!.first.publishedAt;
+        final bTop = buckets[b]!.first.publishedAt;
+        if (aTop != null && bTop != null) return bTop.compareTo(aTop);
+        if (bTop != null) return 1;
+        if (aTop != null) return -1;
+        return a.compareTo(b);
+      });
+
+    final cursors = <String, int>{for (final k in bucketOrder) k: 0};
+    final result = <VideoItem>[];
+    String? lastProvider;
+    int consecutiveRun = 0;
+
+    while (true) {
+      final activeKeys = bucketOrder
+          .where((k) => cursors[k]! < buckets[k]!.length)
+          .toList();
+      if (activeKeys.isEmpty) break;
+
+      // Pick the freshest eligible provider whose consecutive run < max.
+      // When rotating off a provider that reached max, prefer another active
+      // bucket in freshness order so all providers surface evenly.
+      final eligible = activeKeys.where((k) {
+        if (k != lastProvider) return true;
+        return consecutiveRun < maxConsecutivePerProvider;
+      }).toList();
+
+      String chosenKey;
+      if (eligible.isNotEmpty) {
+        // Choose the eligible bucket with the newest head item.
+        eligible.sort((a, b) {
+          final aHead = buckets[a]![cursors[a]!];
+          final bHead = buckets[b]![cursors[b]!];
+          final aDisliked = _matchesAnyDislikedTopic(aHead, dislikedSet);
+          final bDisliked = _matchesAnyDislikedTopic(bHead, dislikedSet);
+          if (aDisliked != bDisliked) return aDisliked ? 1 : -1;
+          final aTime = aHead.publishedAt;
+          final bTime = bHead.publishedAt;
+          if (aTime != null && bTime != null) return bTime.compareTo(aTime);
+          if (bTime != null) return 1;
+          if (aTime != null) return -1;
+          return bucketOrder.indexOf(a).compareTo(bucketOrder.indexOf(b));
+        });
+        chosenKey = eligible.first;
+      } else {
+        // Only one provider remains with items left.
+        chosenKey = activeKeys.first;
+      }
+
+      final nextIdx = cursors[chosenKey]!;
+      result.add(buckets[chosenKey]![nextIdx]);
+      cursors[chosenKey] = nextIdx + 1;
+
+      if (chosenKey == lastProvider) {
+        consecutiveRun++;
+      } else {
+        lastProvider = chosenKey;
+        consecutiveRun = 1;
+      }
+    }
+
+    return result;
+  }
+
+  /// Extracts clean subject topic keywords from a single video (used by
+  /// "👍 More My Kind" and "👎 Don't Like" taste buttons).
+  List<String> extractTopicKeywordsForVideo(VideoItem item) {
+    final globalChannelTokens = <String>{
+      ..._tokenizeRaw(item.channelName),
+      for (final fav in library.favoriteChannels) ..._tokenizeRaw(fav.name),
+    };
+    final tokens = _extractSubjectTokens(
+      title: item.title,
+      channelName: item.channelName,
+      globalChannelTokens: globalChannelTokens,
+    );
+    final unique = <String>[];
+    final seen = <String>{};
+    for (final t in tokens) {
+      if (seen.add(t)) unique.add(t);
+      if (unique.length >= 4) break;
+    }
+    return unique;
+  }
+
   /// Extracts pure subject/topic keywords from watched and bookmarked video
   /// titles while stripping channel names, raw IDs, brackets, and filler words.
   String deriveQueryFromHistory({String? explicitQuery}) {
@@ -273,22 +476,55 @@ class LocalRecommendationService {
       weightedEntries.add((item: item, weight: 2));
     }
 
-    if (weightedEntries.isEmpty) {
+    if (weightedEntries.isEmpty && library.boostedTopics.isEmpty) {
       return _defaultFallbackQuery;
     }
 
-    // Collect channel-name tokens across all history/bookmark items so
-    // creator/channel names are excluded from subject extraction.
+    // Collect channel-name tokens across all history/bookmark items AND
+    // starred ★ Favorite channels so creator/channel names are excluded from
+    // general topic keyword queries (discovering different creators on the topic).
     final channelTokens = <String>{};
     for (final entry in weightedEntries) {
       channelTokens.addAll(_tokenizeRaw(entry.item.channelName));
     }
+    for (final fav in library.favoriteChannels) {
+      channelTokens.addAll(_tokenizeRaw(fav.name));
+      channelTokens.addAll(_tokenizeRaw(fav.channelId));
+    }
+
+    final dislikedSet = library.dislikedTopics
+        .map((t) => t.trim().toLowerCase())
+        .where((t) => t.isNotEmpty)
+        .toSet();
 
     final unigramScores = <String, int>{};
     final bigramScores = <String, int>{};
 
+    // Apply user taste boosts ("👍 More My Kind") with high priority.
+    for (int i = 0; i < library.boostedTopics.length && i < 12; i++) {
+      final rawTopic = library.boostedTopics[i].trim().toLowerCase();
+      if (rawTopic.isEmpty || dislikedSet.contains(rawTopic)) continue;
+      final boostWeight = i < 4 ? 6 : 4;
+      final words = _tokenizeRaw(rawTopic)
+          .where((w) =>
+              w.length >= 3 &&
+              !_stopWords.contains(w) &&
+              !channelTokens.contains(w) &&
+              !dislikedSet.contains(w) &&
+              !_isNoiseToken(w))
+          .toList();
+      for (final w in words) {
+        unigramScores[w] = (unigramScores[w] ?? 0) + boostWeight;
+      }
+      if (words.length >= 2) {
+        final phrase = '${words[0]} ${words[1]}';
+        bigramScores[phrase] = (bigramScores[phrase] ?? 0) + boostWeight;
+      }
+    }
+
     for (final entry in weightedEntries) {
       final item = entry.item;
+      if (library.isBlockedVideo(item)) continue;
       final rawTitle = item.title.trim();
       if (rawTitle.isEmpty ||
           rawTitle.startsWith('http://') ||
@@ -301,7 +537,7 @@ class LocalRecommendationService {
         title: rawTitle,
         channelName: item.channelName,
         globalChannelTokens: channelTokens,
-      );
+      ).where((t) => !dislikedSet.contains(t)).toList();
 
       if (subjectTokens.isEmpty) continue;
 
@@ -492,7 +728,9 @@ class LocalRecommendationService {
     if (normalizedFilter == 'all' || normalizedFilter == 'odysee') {
       topicFutures.add(_odyseeProvider.searchVideos(upstreamQuery, limit: 10));
     }
-    if (normalizedFilter == 'all' || normalizedFilter == 'archive') {
+    // Exclude Internet Archive from default mixed "All" Feed; only query
+    // archive.org when the user explicitly selects the "Archive" chip.
+    if (normalizedFilter == 'archive') {
       topicFutures.add(_searchInternetArchive(effectiveQuery));
     }
 
@@ -512,23 +750,17 @@ class LocalRecommendationService {
     final seenUrls = <String>{};
 
     for (final item in favoriteItems) {
+      if (library.isBlockedVideo(item)) continue;
       if (seenUrls.add(item.originalUrl)) {
         merged.add(item);
       }
     }
 
-    final maxLen = groups.fold<int>(
-      0,
-      (prev, list) => list.length > prev ? list.length : prev,
-    );
-
-    for (int i = 0; i < maxLen; i++) {
-      for (final group in groups) {
-        if (i < group.length) {
-          final item = group[i];
-          if (seenUrls.add(item.originalUrl)) {
-            merged.add(item);
-          }
+    for (final group in groups) {
+      for (final item in group) {
+        if (library.isBlockedVideo(item)) continue;
+        if (seenUrls.add(item.originalUrl)) {
+          merged.add(item);
         }
       }
     }
@@ -537,11 +769,21 @@ class LocalRecommendationService {
         ? filterByQuotedPhrases(merged, quotedPhrases)
         : merged;
 
+    // Sort newest-first before applying the strict global max-2-per-channel cap
+    // so each channel retains its 2 freshest uploads across the entire Feed.
     sortNewestFirst(filtered);
-    return capFavoriteChannelItems(
+    final capped = capPerChannelItems(
       filtered,
       library.favoriteChannels,
-      maxPerFavoriteChannel: favoriteChannelUploadLimit,
+      maxPerChannel: favoriteChannelUploadLimit,
+    );
+
+    // Sort each provider bucket newest-first independently and interleave so
+    // no single provider ever appears more than 2 times in a row.
+    return interleaveProviderBuckets(
+      capped,
+      maxConsecutivePerProvider: 2,
+      dislikedTopics: library.dislikedTopics,
     );
   }
 
@@ -549,7 +791,12 @@ class LocalRecommendationService {
     FavoriteChannel channel,
     String normalizedFilter,
   ) {
-    if (normalizedFilter == 'all') return true;
+    if (normalizedFilter == 'all') {
+      return channel.instanceHost != 'archive.org' &&
+          (channel.platform == VideoPlatform.youtube ||
+              channel.platform == VideoPlatform.peertube ||
+              channel.platform == VideoPlatform.odysee);
+    }
     if (normalizedFilter == 'youtube') {
       return channel.platform == VideoPlatform.youtube;
     }
@@ -1663,18 +1910,23 @@ class LocalRecommendationService {
     String query,
     List<String> hosts,
   ) async {
-    final encoded = Uri.encodeQueryComponent(query);
     final results = <VideoItem>[];
     final seenUrls = <String>{};
 
-    // 1. Query federated SepiaSearch index first for broad topic coverage
+    // 1. Query federated SepiaSearch index newest-first (count=15) for full Fediverse coverage
     try {
-      final sepiaUri = Uri.parse(
-        'https://sepiasearch.org/api/v1/search/videos?search=$encoded&count=10&sort=-match',
+      final sepiaUri = Uri.https(
+        'sepiasearch.org',
+        '/api/v1/search/videos',
+        {
+          'search': query.trim(),
+          'sort': '-publishedAt',
+          'count': '15',
+        },
       );
       final res = await http
           .get(sepiaUri, headers: _headers)
-          .timeout(const Duration(seconds: 6));
+          .timeout(const Duration(seconds: 7));
       if (res.statusCode == 200) {
         final decoded = jsonDecode(res.body) as Map<String, dynamic>;
         final data = decoded['data'] as List<dynamic>? ?? const [];
@@ -1683,12 +1935,14 @@ class LocalRecommendationService {
           if (item != null && seenUrls.add(item.originalUrl)) {
             results.add(item);
           }
-          if (results.length >= 10) return results;
+          if (results.length >= 15) return results;
         }
       }
     } catch (_) {}
 
-    // 2. Query connected or default PeerTube instances
+    if (results.isNotEmpty) return results;
+
+    // 2. Fallback to connected or default PeerTube instances
     for (final rawHost in hosts.take(3)) {
       final host = rawHost
           .replaceFirst(RegExp(r'^https?://'), '')
@@ -1697,8 +1951,14 @@ class LocalRecommendationService {
       if (host.isEmpty) continue;
 
       try {
-        final uri = Uri.parse(
-          'https://$host/api/v1/search/videos?search=$encoded&count=8&sort=-match',
+        final uri = Uri.https(
+          host,
+          '/api/v1/search/videos',
+          {
+            'search': query.trim(),
+            'sort': '-publishedAt',
+            'count': '15',
+          },
         );
         final res = await http
             .get(uri, headers: _headers)
@@ -1713,7 +1973,7 @@ class LocalRecommendationService {
           if (item != null && seenUrls.add(item.originalUrl)) {
             results.add(item);
           }
-          if (results.length >= 10) return results;
+          if (results.length >= 15) return results;
         }
       } catch (_) {}
     }
