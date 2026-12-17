@@ -39,9 +39,14 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   final Set<String> _boostedUrls = <String>{};
   final Set<String> _dismissedUrls = <String>{};
   bool _isLoading = true;
+  bool _isLoadingMore = false;
+  bool _hasMoreResults = false;
+  int _currentPage = 1;
+  int _loadGeneration = 0;
   String? _errorMessage;
   String _selectedPlatform = 'all';
   String _activeTopicLabel = '';
+  String _activeSearchQuery = '';
 
   @override
   void initState() {
@@ -128,13 +133,23 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     }
   }
 
+  bool get _canPaginateActiveSearch =>
+      _activeSearchQuery.isNotEmpty && _selectedPlatform != 'twitch';
+
+  bool get _showLoadMoreFooter =>
+      _canPaginateActiveSearch && (_hasMoreResults || _isLoadingMore);
+
   Future<void> _loadFeed({String? explicitQuery}) async {
     if (!mounted) return;
     if (!_isPlatformChipVisible(_selectedPlatform)) {
       _selectedPlatform = 'all';
     }
+    final generation = ++_loadGeneration;
     setState(() {
       _isLoading = true;
+      _isLoadingMore = false;
+      _hasMoreResults = false;
+      _currentPage = 1;
       _errorMessage = null;
     });
 
@@ -149,7 +164,9 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         query: queryText.isEmpty ? null : queryText,
         platformFilter: _selectedPlatform,
         connectedPeerTubeHosts: connectedHosts,
+        page: 1,
       );
+      if (!mounted || generation != _loadGeneration) return;
 
       final extraItems = <VideoItem>[];
       if (queryText.isEmpty) {
@@ -166,6 +183,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
           }
         }
       }
+      if (!mounted || generation != _loadGeneration) return;
 
       final combined = <VideoItem>[];
       final seenUrls = <String>{};
@@ -198,19 +216,153 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         capOdyseeInMixedFeed: _selectedPlatform == 'all',
       );
 
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _items = balancedCombined;
         _activeTopicLabel = topic;
+        _activeSearchQuery = queryText;
+        _currentPage = 1;
+        _hasMoreResults = queryText.isNotEmpty &&
+            _selectedPlatform != 'twitch' &&
+            balancedCombined.isNotEmpty;
         _isLoading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _errorMessage = 'Could not load recommendations: $e';
         _isLoading = false;
       });
     }
+  }
+
+  Future<void> _loadMore() async {
+    if (!mounted ||
+        _isLoading ||
+        _isLoadingMore ||
+        !_hasMoreResults ||
+        !_canPaginateActiveSearch) {
+      return;
+    }
+
+    final generation = _loadGeneration;
+    final nextPage = _currentPage + 1;
+    final queryText = _activeSearchQuery;
+    final platform = _selectedPlatform;
+
+    setState(() => _isLoadingMore = true);
+
+    try {
+      final connectedHosts = await _getConnectedPeerTubeHosts();
+      final results = await _recommendationService.fetchFeed(
+        query: queryText,
+        platformFilter: platform,
+        connectedPeerTubeHosts: connectedHosts,
+        page: nextPage,
+      );
+      if (!mounted || generation != _loadGeneration) return;
+
+      final existingUrls = _items.map((e) => e.originalUrl).toSet();
+      final freshItems = <VideoItem>[];
+      for (final item in results) {
+        if (!_isItemAllowedByProviderSettings(item)) continue;
+        if (widget.library.isBlockedVideo(item)) continue;
+        if (!widget.library.includeShorts &&
+            LocalRecommendationService.isShortVideo(item)) {
+          continue;
+        }
+        if (_dismissedUrls.contains(item.originalUrl)) continue;
+        if (existingUrls.add(item.originalUrl)) {
+          freshItems.add(item);
+        }
+      }
+
+      if (freshItems.isEmpty) {
+        setState(() {
+          _isLoadingMore = false;
+          _hasMoreResults = false;
+        });
+        return;
+      }
+
+      final balancedPage = LocalRecommendationService.interleaveProviderBuckets(
+        freshItems,
+        maxConsecutivePerProvider: 2,
+        dislikedTopics: widget.library.dislikedTopics,
+        capOdyseeInMixedFeed: platform == 'all',
+      );
+
+      setState(() {
+        _items = [..._items, ...balancedPage];
+        _currentPage = nextPage;
+        _isLoadingMore = false;
+      });
+    } catch (_) {
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() => _isLoadingMore = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not load more results. Try again.'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+    }
+  }
+
+  Widget _buildLoadMoreFooter() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+      child: Center(
+        child: _isLoadingMore
+            ? const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.2,
+                      color: Colors.amber,
+                    ),
+                  ),
+                  SizedBox(width: 10),
+                  Text(
+                    'Loading more results...',
+                    style: TextStyle(color: Colors.white60, fontSize: 13),
+                  ),
+                ],
+              )
+            : OutlinedButton.icon(
+                onPressed: _loadMore,
+                icon: const Icon(
+                  Icons.expand_more,
+                  color: Colors.amber,
+                  size: 18,
+                ),
+                label: const Text(
+                  'Load More',
+                  style: TextStyle(
+                    color: Colors.amber,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                style: OutlinedButton.styleFrom(
+                  backgroundColor: const Color(0xFF1A1A1A),
+                  side: BorderSide(
+                    color: Colors.amber.withValues(alpha: 0.65),
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: 10,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+      ),
+    );
   }
 
   void _selectPlatform(String platform) {
@@ -656,8 +808,12 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                                       12,
                                       16,
                                     ),
-                                    itemCount: _items.length,
+                                    itemCount: _items.length +
+                                        (_showLoadMoreFooter ? 1 : 0),
                                     itemBuilder: (context, index) {
+                                      if (index >= _items.length) {
+                                        return _buildLoadMoreFooter();
+                                      }
                                       return _buildVideoCard(_items[index]);
                                     },
                                   );
@@ -687,27 +843,41 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                                     constraints: const BoxConstraints(
                                       maxWidth: maxGridWidth,
                                     ),
-                                    child: GridView.builder(
-                                      padding: const EdgeInsets.fromLTRB(
-                                        horizontalPadding,
-                                        8,
-                                        horizontalPadding,
-                                        20,
-                                      ),
-                                      gridDelegate:
-                                          SliverGridDelegateWithFixedCrossAxisCount(
-                                        crossAxisCount: crossAxisCount,
-                                        crossAxisSpacing: crossAxisSpacing,
-                                        mainAxisSpacing: mainAxisSpacing,
-                                        mainAxisExtent: mainAxisExtent,
-                                      ),
-                                      itemCount: _items.length,
-                                      itemBuilder: (context, index) {
-                                        return _buildVideoCard(
-                                          _items[index],
-                                          isGridCard: true,
-                                        );
-                                      },
+                                    child: CustomScrollView(
+                                      slivers: [
+                                        SliverPadding(
+                                          padding: EdgeInsets.fromLTRB(
+                                            horizontalPadding,
+                                            8,
+                                            horizontalPadding,
+                                            _showLoadMoreFooter ? 8 : 20,
+                                          ),
+                                          sliver: SliverGrid(
+                                            gridDelegate:
+                                                SliverGridDelegateWithFixedCrossAxisCount(
+                                              crossAxisCount: crossAxisCount,
+                                              crossAxisSpacing:
+                                                  crossAxisSpacing,
+                                              mainAxisSpacing: mainAxisSpacing,
+                                              mainAxisExtent: mainAxisExtent,
+                                            ),
+                                            delegate:
+                                                SliverChildBuilderDelegate(
+                                              (context, index) {
+                                                return _buildVideoCard(
+                                                  _items[index],
+                                                  isGridCard: true,
+                                                );
+                                              },
+                                              childCount: _items.length,
+                                            ),
+                                          ),
+                                        ),
+                                        if (_showLoadMoreFooter)
+                                          SliverToBoxAdapter(
+                                            child: _buildLoadMoreFooter(),
+                                          ),
+                                      ],
                                     ),
                                   ),
                                 );

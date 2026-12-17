@@ -26,13 +26,15 @@ class OdyseeProvider {
   Future<List<VideoItem>> searchVideos(
     String query, {
     int limit = 10,
+    int page = 1,
   }) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return const [];
 
+    final safePage = page < 1 ? 1 : page;
     final params = <String, dynamic>{
       'text': trimmed,
-      'page': 1,
+      'page': safePage,
       'page_size': limit,
       'claim_type': const ['stream'],
       'stream_types': const ['video'],

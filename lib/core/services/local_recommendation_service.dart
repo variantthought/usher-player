@@ -756,11 +756,17 @@ class LocalRecommendationService {
     return false;
   }
 
+  static const int activeSearchProviderLimit = 25;
+
+  final Map<String, String> _pipedNextPageTokens = <String, String>{};
+
   Future<List<VideoItem>> fetchFeed({
     String? query,
     String platformFilter = 'all',
     List<String> connectedPeerTubeHosts = const [],
+    int page = 1,
   }) async {
+    final safePage = page < 1 ? 1 : page;
     final hasExplicitQuery = query != null && query.trim().isNotEmpty;
     final effectiveQuery = deriveQueryFromHistory(explicitQuery: query);
     final quotedPhrases = hasExplicitQuery
@@ -771,36 +777,66 @@ class LocalRecommendationService {
         : effectiveQuery;
     final normalizedFilter = platformFilter.toLowerCase().trim();
 
+    final ytLimit = hasExplicitQuery ? activeSearchProviderLimit : 10;
+    final ptLimit = hasExplicitQuery ? activeSearchProviderLimit : 15;
+    final odyseeLimit = hasExplicitQuery
+        ? activeSearchProviderLimit
+        : (normalizedFilter == 'odysee' ? 15 : 6);
+    final archiveLimit = hasExplicitQuery ? activeSearchProviderLimit : 10;
+
     final topicFutures = <Future<List<VideoItem>>>[];
 
     if ((normalizedFilter == 'all' || normalizedFilter == 'youtube') &&
         library.isProviderEnabled('youtube')) {
-      topicFutures.add(_searchYouTubeMirrors(upstreamQuery));
+      topicFutures.add(
+        _searchYouTubeMirrors(
+          upstreamQuery,
+          limit: ytLimit,
+          page: safePage,
+        ),
+      );
     }
     if ((normalizedFilter == 'all' || normalizedFilter == 'peertube') &&
         library.isProviderEnabled('peertube')) {
       final hosts = connectedPeerTubeHosts.isNotEmpty
           ? connectedPeerTubeHosts
           : _defaultPeerTubeHosts;
-      topicFutures.add(_searchPeerTube(upstreamQuery, hosts));
+      topicFutures.add(
+        _searchPeerTube(
+          upstreamQuery,
+          hosts,
+          limit: ptLimit,
+          page: safePage,
+        ),
+      );
     }
     if ((normalizedFilter == 'all' || normalizedFilter == 'odysee') &&
         library.isProviderEnabled('odysee')) {
       topicFutures.add(
         _odyseeProvider.searchVideos(
           upstreamQuery,
-          limit: normalizedFilter == 'odysee' ? 15 : 6,
+          limit: odyseeLimit,
+          page: safePage,
         ),
       );
     }
-    // Exclude Internet Archive from default mixed "All" Feed; only query
-    // archive.org when the user explicitly selects the "Archive" chip.
-    if (normalizedFilter == 'archive' && library.isProviderEnabled('archive')) {
-      topicFutures.add(_searchInternetArchive(effectiveQuery));
+    // Keep Internet Archive excluded from default browse/recommendation "All"
+    // feed (empty search box), but include it in active "All" searches and
+    // when the user explicitly selects the "Archive" chip.
+    if ((normalizedFilter == 'archive' ||
+            (normalizedFilter == 'all' && hasExplicitQuery)) &&
+        library.isProviderEnabled('archive')) {
+      topicFutures.add(
+        _searchInternetArchive(
+          effectiveQuery,
+          rows: archiveLimit,
+          page: safePage,
+        ),
+      );
     }
 
     final favoriteFuture =
-        (!hasExplicitQuery || normalizedFilter == 'twitch')
+        (safePage == 1 && (!hasExplicitQuery || normalizedFilter == 'twitch'))
             ? _fetchFavoriteChannelUploads(normalizedFilter)
             : Future.value(const <VideoItem>[]);
 
@@ -2043,11 +2079,19 @@ class LocalRecommendationService {
     }
   }
 
-  Future<List<VideoItem>> _searchYouTubeMirrors(String query) async {
+  Future<List<VideoItem>> _searchYouTubeMirrors(
+    String query, {
+    int limit = 10,
+    int page = 1,
+  }) async {
     // 1. Race primary healthy Invidious and Piped mirrors in parallel
     final primaryBatch = <Future<List<VideoItem>>>[
-      ..._invidiousInstances.take(3).map((b) => _queryInvidiousMirror(b, query)),
-      ..._pipedInstances.take(3).map((b) => _queryPipedMirror(b, query)),
+      ..._invidiousInstances.take(3).map(
+            (b) => _queryInvidiousMirror(b, query, limit: limit, page: page),
+          ),
+      ..._pipedInstances.take(3).map(
+            (b) => _queryPipedMirror(b, query, limit: limit, page: page),
+          ),
     ];
     final primaryResult = await _firstNonEmpty(primaryBatch);
     if (primaryResult.isNotEmpty) return primaryResult;
@@ -2055,23 +2099,55 @@ class LocalRecommendationService {
     // 2. Race remaining curated mirrors + dynamically discovered healthy Invidious mirrors
     final dynamicInvidious = await _fetchHealthyInvidiousMirrors();
     final fallbackBatch = <Future<List<VideoItem>>>[
-      ..._invidiousInstances.skip(3).map((b) => _queryInvidiousMirror(b, query)),
-      ..._pipedInstances.skip(3).map((b) => _queryPipedMirror(b, query)),
-      ...dynamicInvidious.map((b) => _queryInvidiousMirror(b, query)),
+      ..._invidiousInstances.skip(3).map(
+            (b) => _queryInvidiousMirror(b, query, limit: limit, page: page),
+          ),
+      ..._pipedInstances.skip(3).map(
+            (b) => _queryPipedMirror(b, query, limit: limit, page: page),
+          ),
+      ...dynamicInvidious.map(
+            (b) => _queryInvidiousMirror(b, query, limit: limit, page: page),
+          ),
     ];
     return _firstNonEmpty(fallbackBatch);
   }
 
-  Future<List<VideoItem>> _queryPipedMirror(String base, String query) async {
+  String _pipedTokenKey(String base, String query, int page) =>
+      '$base|${query.trim().toLowerCase()}|$page';
+
+  Future<List<VideoItem>> _queryPipedMirror(
+    String base,
+    String query, {
+    int limit = 10,
+    int page = 1,
+  }) async {
     final encoded = Uri.encodeQueryComponent(query);
     try {
-      final uri = Uri.parse('$base/search?q=$encoded&filter=videos');
+      late final Uri uri;
+      if (page <= 1) {
+        uri = Uri.parse('$base/search?q=$encoded&filter=videos');
+      } else {
+        final token = _pipedNextPageTokens[_pipedTokenKey(base, query, page)];
+        if (token == null || token.isEmpty) return const [];
+        final encodedNext = Uri.encodeQueryComponent(token);
+        uri = Uri.parse(
+          '$base/nextpage/search?nextpage=$encodedNext&q=$encoded&filter=videos',
+        );
+      }
+
       final res = await http
           .get(uri, headers: _headers)
           .timeout(const Duration(seconds: 6));
       if (res.statusCode != 200) return const [];
 
       final decoded = jsonDecode(res.body);
+      if (decoded is Map<String, dynamic>) {
+        final nextPage = decoded['nextpage']?.toString().trim();
+        if (nextPage != null && nextPage.isNotEmpty) {
+          _pipedNextPageTokens[_pipedTokenKey(base, query, page + 1)] =
+              nextPage;
+        }
+      }
       final items = decoded is Map<String, dynamic>
           ? (decoded['items'] as List<dynamic>? ?? const [])
           : const [];
@@ -2126,7 +2202,7 @@ class LocalRecommendationService {
             isPossibleAi: possibleAi,
           ),
         );
-        if (results.length >= 10) break;
+        if (results.length >= limit) break;
       }
       return results;
     } catch (_) {
@@ -2136,11 +2212,16 @@ class LocalRecommendationService {
 
   Future<List<VideoItem>> _queryInvidiousMirror(
     String base,
-    String query,
-  ) async {
+    String query, {
+    int limit = 10,
+    int page = 1,
+  }) async {
     final encoded = Uri.encodeQueryComponent(query);
+    final safePage = page < 1 ? 1 : page;
     try {
-      final uri = Uri.parse('$base/api/v1/search?q=$encoded&type=video');
+      final uri = Uri.parse(
+        '$base/api/v1/search?q=$encoded&type=video&page=$safePage',
+      );
       final res = await http
           .get(uri, headers: _headers)
           .timeout(const Duration(seconds: 6));
@@ -2193,7 +2274,7 @@ class LocalRecommendationService {
             isPossibleAi: possibleAi,
           ),
         );
-        if (results.length >= 10) break;
+        if (results.length >= limit) break;
       }
       return results;
     } catch (_) {
@@ -2219,12 +2300,16 @@ class LocalRecommendationService {
 
   Future<List<VideoItem>> _searchPeerTube(
     String query,
-    List<String> hosts,
-  ) async {
+    List<String> hosts, {
+    int limit = 15,
+    int page = 1,
+  }) async {
     final results = <VideoItem>[];
     final seenUrls = <String>{};
+    final safePage = page < 1 ? 1 : page;
+    final startOffset = (safePage - 1) * limit;
 
-    // 1. Query federated SepiaSearch index newest-first (count=15) for full Fediverse coverage
+    // 1. Query federated SepiaSearch index newest-first for full Fediverse coverage
     try {
       final sepiaUri = Uri.https(
         'sepiasearch.org',
@@ -2232,7 +2317,8 @@ class LocalRecommendationService {
         {
           'search': query.trim(),
           'sort': '-publishedAt',
-          'count': '15',
+          'count': '$limit',
+          'start': '$startOffset',
         },
       );
       final res = await http
@@ -2246,7 +2332,7 @@ class LocalRecommendationService {
           if (item != null && seenUrls.add(item.originalUrl)) {
             results.add(item);
           }
-          if (results.length >= 15) return results;
+          if (results.length >= limit) return results;
         }
       }
     } catch (_) {}
@@ -2268,7 +2354,8 @@ class LocalRecommendationService {
           {
             'search': query.trim(),
             'sort': '-publishedAt',
-            'count': '15',
+            'count': '$limit',
+            'start': '$startOffset',
           },
         );
         final res = await http
@@ -2284,7 +2371,7 @@ class LocalRecommendationService {
           if (item != null && seenUrls.add(item.originalUrl)) {
             results.add(item);
           }
-          if (results.length >= 15) return results;
+          if (results.length >= limit) return results;
         }
       } catch (_) {}
     }
@@ -2369,7 +2456,12 @@ class LocalRecommendationService {
     );
   }
 
-  Future<List<VideoItem>> _searchInternetArchive(String query) async {
+  Future<List<VideoItem>> _searchInternetArchive(
+    String query, {
+    int rows = 10,
+    int page = 1,
+  }) async {
+    final safePage = page < 1 ? 1 : page;
     final quotedPhrases = extractQuotedPhrases(query);
     final withoutQuotes = query.replaceAll(_quotedPhraseRegex, ' ');
     final sanitizedRemainder = withoutQuotes
@@ -2413,8 +2505,8 @@ class LocalRecommendationService {
             'subject',
           ],
           'sort[]': 'downloads desc',
-          'rows': '10',
-          'page': '1',
+          'rows': '$rows',
+          'page': '$safePage',
           'output': 'json',
         },
       );
@@ -2469,7 +2561,7 @@ class LocalRecommendationService {
             isPossibleAi: possibleAi,
           ),
         );
-        if (results.length >= 10) break;
+        if (results.length >= rows) break;
       }
       return results;
     } catch (_) {
