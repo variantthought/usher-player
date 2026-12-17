@@ -133,11 +133,10 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     }
   }
 
-  bool get _canPaginateActiveSearch =>
-      _activeSearchQuery.isNotEmpty && _selectedPlatform != 'twitch';
+  bool get _canPaginateFeed => _selectedPlatform != 'twitch';
 
   bool get _showLoadMoreFooter =>
-      _canPaginateActiveSearch && (_hasMoreResults || _isLoadingMore);
+      _canPaginateFeed && (_hasMoreResults || _isLoadingMore);
 
   Future<void> _loadFeed({String? explicitQuery}) async {
     if (!mounted) return;
@@ -213,7 +212,6 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         cappedCombined,
         maxConsecutivePerProvider: 2,
         dislikedTopics: widget.library.dislikedTopics,
-        capOdyseeInMixedFeed: _selectedPlatform == 'all',
       );
 
       if (!mounted || generation != _loadGeneration) return;
@@ -222,9 +220,8 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         _activeTopicLabel = topic;
         _activeSearchQuery = queryText;
         _currentPage = 1;
-        _hasMoreResults = queryText.isNotEmpty &&
-            _selectedPlatform != 'twitch' &&
-            balancedCombined.isNotEmpty;
+        _hasMoreResults =
+            _selectedPlatform != 'twitch' && balancedCombined.isNotEmpty;
         _isLoading = false;
       });
     } catch (e) {
@@ -241,7 +238,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         _isLoading ||
         _isLoadingMore ||
         !_hasMoreResults ||
-        !_canPaginateActiveSearch) {
+        !_canPaginateFeed) {
       return;
     }
 
@@ -255,7 +252,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     try {
       final connectedHosts = await _getConnectedPeerTubeHosts();
       final results = await _recommendationService.fetchFeed(
-        query: queryText,
+        query: queryText.isEmpty ? null : queryText,
         platformFilter: platform,
         connectedPeerTubeHosts: connectedHosts,
         page: nextPage,
@@ -289,7 +286,6 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         freshItems,
         maxConsecutivePerProvider: 2,
         dislikedTopics: widget.library.dislikedTopics,
-        capOdyseeInMixedFeed: platform == 'all',
       );
 
       setState(() {

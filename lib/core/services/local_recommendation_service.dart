@@ -331,91 +331,69 @@ class LocalRecommendationService {
     return false;
   }
 
+  static const List<String> _providerRotationOrder = [
+    'youtube',
+    'peertube',
+    'odysee',
+    'archive',
+    'twitch',
+  ];
+
   static List<VideoItem> _interleaveBucketsCore(
     Map<String, List<VideoItem>> buckets, {
     required int maxConsecutivePerProvider,
-    required Set<String> dislikedSet,
   }) {
     if (buckets.isEmpty) return const [];
     if (buckets.length == 1) {
       return List<VideoItem>.from(buckets.values.first);
     }
 
-    // Order buckets by freshness of their newest item so freshest providers lead.
+    final chunkSize =
+        maxConsecutivePerProvider < 1 ? 1 : maxConsecutivePerProvider;
+
+    // Enforce strict canonical rotation order:
+    // YouTube -> PeerTube -> Odysee -> Archive (-> Twitch -> others).
     final bucketOrder = buckets.keys.toList()
       ..sort((a, b) {
-        final aTop = buckets[a]!.first.publishedAt;
-        final bTop = buckets[b]!.first.publishedAt;
-        if (aTop != null && bTop != null) return bTop.compareTo(aTop);
-        if (bTop != null) return 1;
-        if (aTop != null) return -1;
+        final aIdx = _providerRotationOrder.indexOf(a);
+        final bIdx = _providerRotationOrder.indexOf(b);
+        if (aIdx != -1 && bIdx != -1) return aIdx.compareTo(bIdx);
+        if (aIdx != -1) return -1;
+        if (bIdx != -1) return 1;
         return a.compareTo(b);
       });
 
     final cursors = <String, int>{for (final k in bucketOrder) k: 0};
     final result = <VideoItem>[];
-    String? lastProvider;
-    int consecutiveRun = 0;
 
     while (true) {
-      final activeKeys = bucketOrder
-          .where((k) => cursors[k]! < buckets[k]!.length)
-          .toList();
-      if (activeKeys.isEmpty) break;
-
-      final eligible = activeKeys.where((k) {
-        if (k != lastProvider) return true;
-        return consecutiveRun < maxConsecutivePerProvider;
-      }).toList();
-
-      String chosenKey;
-      if (eligible.isNotEmpty) {
-        eligible.sort((a, b) {
-          final aHead = buckets[a]![cursors[a]!];
-          final bHead = buckets[b]![cursors[b]!];
-          final aDisliked = _matchesAnyDislikedTopic(aHead, dislikedSet);
-          final bDisliked = _matchesAnyDislikedTopic(bHead, dislikedSet);
-          if (aDisliked != bDisliked) return aDisliked ? 1 : -1;
-          final aTime = aHead.publishedAt;
-          final bTime = bHead.publishedAt;
-          if (aTime != null && bTime != null) return bTime.compareTo(aTime);
-          if (bTime != null) return 1;
-          if (aTime != null) return -1;
-          return bucketOrder.indexOf(a).compareTo(bucketOrder.indexOf(b));
-        });
-        chosenKey = eligible.first;
-      } else {
-        chosenKey = activeKeys.first;
+      var emittedAny = false;
+      for (final key in bucketOrder) {
+        final list = buckets[key]!;
+        var cursor = cursors[key]!;
+        var taken = 0;
+        while (cursor < list.length && taken < chunkSize) {
+          result.add(list[cursor]);
+          cursor++;
+          taken++;
+          emittedAny = true;
+        }
+        cursors[key] = cursor;
       }
-
-      final nextIdx = cursors[chosenKey]!;
-      result.add(buckets[chosenKey]![nextIdx]);
-      cursors[chosenKey] = nextIdx + 1;
-
-      if (chosenKey == lastProvider) {
-        consecutiveRun++;
-      } else {
-        lastProvider = chosenKey;
-        consecutiveRun = 1;
-      }
+      if (!emittedAny) break;
     }
 
     return result;
   }
 
-  /// Sorts each active provider bucket (YouTube, PeerTube, Odysee, etc.)
-  /// newest-first (publishedAt descending) independently, downranking disliked
-  /// topics, then interleaves buckets so no single provider appears more than
-  /// [maxConsecutivePerProvider] times in a row while other providers remain.
-  ///
-  /// When [capOdyseeInMixedFeed] is true (the mixed "All" feed), YouTube and
-  /// PeerTube are prioritized at the top and Odysee is capped to at most 1 card
-  /// per 5 items (never back-to-back or at the very top while primary items exist).
+  /// Sorts each active provider bucket (YouTube, PeerTube, Odysee, Archive,
+  /// etc.) newest-first (publishedAt descending) independently, downranking
+  /// disliked topics, then applies strict 2-by-2 round-robin rotation across
+  /// enabled providers (`2 YouTube -> 2 PeerTube -> 2 Odysee -> 2 Archive -> repeat`).
   static List<VideoItem> interleaveProviderBuckets(
     List<VideoItem> items, {
     int maxConsecutivePerProvider = 2,
     Iterable<String> dislikedTopics = const [],
-    bool capOdyseeInMixedFeed = false,
   }) {
     if (items.length <= 1) return List<VideoItem>.from(items);
 
@@ -450,44 +428,9 @@ class LocalRecommendationService {
       });
     }
 
-    if (capOdyseeInMixedFeed &&
-        buckets.containsKey(VideoPlatform.odysee.name) &&
-        buckets.length > 1) {
-      final odyseeItems = buckets.remove(VideoPlatform.odysee.name)!;
-      final primaryInterleaved = _interleaveBucketsCore(
-        buckets,
-        maxConsecutivePerProvider: maxConsecutivePerProvider,
-        dislikedSet: dislikedSet,
-      );
-
-      final result = <VideoItem>[];
-      int odyseeCursor = 0;
-      int primarySinceOdysee = 0;
-
-      for (final item in primaryInterleaved) {
-        result.add(item);
-        primarySinceOdysee++;
-        if (primarySinceOdysee == 4 && odyseeCursor < odyseeItems.length) {
-          result.add(odyseeItems[odyseeCursor++]);
-          primarySinceOdysee = 0;
-        }
-      }
-
-      // If fewer than 4 primary items existed, include at most 1 Odysee card
-      // at the end (never at the top, never back-to-back).
-      if (odyseeCursor == 0 &&
-          primaryInterleaved.isNotEmpty &&
-          odyseeItems.isNotEmpty) {
-        result.add(odyseeItems.first);
-      }
-
-      return result;
-    }
-
     return _interleaveBucketsCore(
       buckets,
       maxConsecutivePerProvider: maxConsecutivePerProvider,
-      dislikedSet: dislikedSet,
     );
   }
 
@@ -756,7 +699,7 @@ class LocalRecommendationService {
     return false;
   }
 
-  static const int activeSearchProviderLimit = 25;
+  static const int providerPageLimit = 25;
 
   final Map<String, String> _pipedNextPageTokens = <String, String>{};
 
@@ -777,13 +720,6 @@ class LocalRecommendationService {
         : effectiveQuery;
     final normalizedFilter = platformFilter.toLowerCase().trim();
 
-    final ytLimit = hasExplicitQuery ? activeSearchProviderLimit : 10;
-    final ptLimit = hasExplicitQuery ? activeSearchProviderLimit : 15;
-    final odyseeLimit = hasExplicitQuery
-        ? activeSearchProviderLimit
-        : (normalizedFilter == 'odysee' ? 15 : 6);
-    final archiveLimit = hasExplicitQuery ? activeSearchProviderLimit : 10;
-
     final topicFutures = <Future<List<VideoItem>>>[];
 
     if ((normalizedFilter == 'all' || normalizedFilter == 'youtube') &&
@@ -791,7 +727,7 @@ class LocalRecommendationService {
       topicFutures.add(
         _searchYouTubeMirrors(
           upstreamQuery,
-          limit: ytLimit,
+          limit: providerPageLimit,
           page: safePage,
         ),
       );
@@ -805,7 +741,7 @@ class LocalRecommendationService {
         _searchPeerTube(
           upstreamQuery,
           hosts,
-          limit: ptLimit,
+          limit: providerPageLimit,
           page: safePage,
         ),
       );
@@ -815,21 +751,19 @@ class LocalRecommendationService {
       topicFutures.add(
         _odyseeProvider.searchVideos(
           upstreamQuery,
-          limit: odyseeLimit,
+          limit: providerPageLimit,
           page: safePage,
         ),
       );
     }
-    // Keep Internet Archive excluded from default browse/recommendation "All"
-    // feed (empty search box), but include it in active "All" searches and
-    // when the user explicitly selects the "Archive" chip.
-    if ((normalizedFilter == 'archive' ||
-            (normalizedFilter == 'all' && hasExplicitQuery)) &&
+    // Query Internet Archive in both default "All" browse and active "All"
+    // searches (as well as the dedicated "Archive" chip) whenever enabled.
+    if ((normalizedFilter == 'all' || normalizedFilter == 'archive') &&
         library.isProviderEnabled('archive')) {
       topicFutures.add(
         _searchInternetArchive(
           effectiveQuery,
-          rows: archiveLimit,
+          rows: providerPageLimit,
           page: safePage,
         ),
       );
@@ -899,15 +833,13 @@ class LocalRecommendationService {
       maxPerChannel: favoriteChannelUploadLimit,
     );
 
-    // Sort each provider bucket newest-first independently and interleave so
-    // no single provider appears more than 2 times in a row. In the mixed "All"
-    // feed, prioritize YouTube and PeerTube at the top and cap Odysee to at
-    // most 1 card per 5 items.
+    // Sort each provider bucket newest-first independently and apply strict
+    // 2-by-2 round-robin rotation across enabled providers
+    // (2 YouTube -> 2 PeerTube -> 2 Odysee -> 2 Archive -> repeat).
     return interleaveProviderBuckets(
       capped,
       maxConsecutivePerProvider: 2,
       dislikedTopics: library.dislikedTopics,
-      capOdyseeInMixedFeed: normalizedFilter == 'all',
     );
   }
 
@@ -920,15 +852,16 @@ class LocalRecommendationService {
     String normalizedFilter,
   ) {
     if (normalizedFilter == 'all') {
-      return channel.instanceHost != 'archive.org' &&
-          ((channel.platform == VideoPlatform.youtube &&
-                  library.isProviderEnabled('youtube')) ||
-              (channel.platform == VideoPlatform.peertube &&
-                  library.isProviderEnabled('peertube')) ||
-              (channel.platform == VideoPlatform.odysee &&
-                  library.isProviderEnabled('odysee')) ||
-              (channel.platform == VideoPlatform.twitch &&
-                  _shouldFetchFavoriteTwitch));
+      return (channel.instanceHost == 'archive.org' &&
+              library.isProviderEnabled('archive')) ||
+          (channel.platform == VideoPlatform.youtube &&
+              library.isProviderEnabled('youtube')) ||
+          (channel.platform == VideoPlatform.peertube &&
+              library.isProviderEnabled('peertube')) ||
+          (channel.platform == VideoPlatform.odysee &&
+              library.isProviderEnabled('odysee')) ||
+          (channel.platform == VideoPlatform.twitch &&
+              _shouldFetchFavoriteTwitch);
     }
     if (normalizedFilter == 'twitch') {
       return channel.platform == VideoPlatform.twitch &&
