@@ -155,6 +155,23 @@ class _LibraryScreenState extends State<LibraryScreen>
     );
   }
 
+  Future<void> _setAutoCaptions(bool enabled) async {
+    await widget.library.setAutoCaptionsEnabled(enabled);
+    if (!mounted) return;
+    setState(() {});
+    widget.onPreferencesChanged?.call();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          enabled
+              ? 'Closed captions will load automatically.'
+              : 'Automatic closed captions turned off.',
+        ),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
   Future<void> _setIncludeShorts(bool include) async {
     await widget.library.setIncludeShorts(include);
     if (!mounted) return;
@@ -592,6 +609,25 @@ class _LibraryScreenState extends State<LibraryScreen>
                 ),
                 value: widget.library.includeShorts,
                 onChanged: _setIncludeShorts,
+              ),
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                activeThumbColor: Colors.amber,
+                title: const Text(
+                  'Auto-Load Closed Captions (CC)',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                subtitle: const Text(
+                  'Pre-load captions in your device language when available (YouTube, Internet Archive).',
+                  style: TextStyle(color: Colors.white54, fontSize: 11.5),
+                ),
+                value: widget.library.autoCaptionsEnabled,
+                onChanged: _setAutoCaptions,
               ),
             ],
           ),

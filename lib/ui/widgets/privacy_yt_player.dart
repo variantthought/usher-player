@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' show PlatformDispatcher;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -10,11 +11,13 @@ import 'web_iframe_view.dart';
 class PrivacyYtPlayer extends StatefulWidget {
   final String videoId;
   final BoxFit fit;
+  final bool autoCaptions;
 
   const PrivacyYtPlayer({
     super.key,
     required this.videoId,
     this.fit = BoxFit.contain,
+    this.autoCaptions = true,
   });
 
   @override
@@ -325,6 +328,14 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     _startPlaybackWatchdog();
   }
 
+  String _captionParams() {
+    if (!widget.autoCaptions) return '';
+    var lang = PlatformDispatcher.instance.locale.languageCode.trim().toLowerCase();
+    if (lang.isEmpty || lang == 'und') lang = 'en';
+    final enc = Uri.encodeComponent(lang);
+    return '&cc_load_policy=1&hl=$enc&cc_lang_pref=$enc';
+  }
+
   String _buildEmbedHtml(String videoId) {
     final encodedId = Uri.encodeComponent(videoId.trim());
     final initialFitCss = widget.fit == BoxFit.cover
@@ -345,7 +356,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
 <body>
   <iframe
     id="usher-yt-frame"
-    src="https://www.youtube-nocookie.com/embed/$encodedId?autoplay=1&enablejsapi=1&playsinline=1&rel=0&modestbranding=1&origin=$_appOrigin"
+    src="https://www.youtube-nocookie.com/embed/$encodedId?autoplay=1&enablejsapi=1&playsinline=1&rel=0&modestbranding=1&origin=$_appOrigin${_captionParams()}"
     referrerpolicy="strict-origin-when-cross-origin"
     allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
     allowfullscreen>
@@ -433,7 +444,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
 
     if (kIsWeb) {
       final embedUrl =
-          'https://www.youtube-nocookie.com/embed/$encodedId?autoplay=1&enablejsapi=1&playsinline=1&rel=0';
+          'https://www.youtube-nocookie.com/embed/$encodedId?autoplay=1&enablejsapi=1&playsinline=1&rel=0${_captionParams()}';
       return Container(
         width: double.infinity,
         height: double.infinity,

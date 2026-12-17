@@ -2536,6 +2536,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         key: _ytPlayerKey,
         videoId: route.videoId,
         fit: _videoBoxFit,
+        autoCaptions: widget.library?.autoCaptionsEnabled ?? true,
       );
     }
 
@@ -2659,6 +2660,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         originalUrl: route.originalUrl,
         onFallbackRequested: fallbackHandler,
         fit: _videoBoxFit,
+        autoCaptions: widget.library?.autoCaptionsEnabled ?? true,
       );
     }
 

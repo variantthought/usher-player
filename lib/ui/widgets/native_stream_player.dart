@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:ui' show PlatformDispatcher;
 import 'package:chewie/chewie.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 import 'package:video_player/video_player.dart';
 import 'playback_restriction_overlay.dart';
 
@@ -10,6 +13,7 @@ class NativeStreamPlayer extends StatefulWidget {
   final String? originalUrl;
   final VoidCallback? onFallbackRequested;
   final BoxFit fit;
+  final bool autoCaptions;
 
   const NativeStreamPlayer({
     super.key,
@@ -17,6 +21,7 @@ class NativeStreamPlayer extends StatefulWidget {
     this.originalUrl,
     this.onFallbackRequested,
     this.fit = BoxFit.contain,
+    this.autoCaptions = true,
   });
 
   @override
@@ -142,8 +147,28 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
               ? activeCtrl.value.aspectRatio
               : (16 / 9));
 
+      final subtitles = await _loadAutoSubtitles(uri, activeCtrl);
+      if (!mounted) {
+        await videoCtrl.dispose();
+        return;
+      }
+
       final chewieCtrl = ChewieController(
         videoPlayerController: activeCtrl,
+        subtitle: subtitles,
+        showSubtitles: subtitles != null,
+        subtitleBuilder: (context, text) => Container(
+          padding: const EdgeInsets.all(4),
+          child: Text(
+            text.toString(),
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 14,
+              backgroundColor: Color(0x99000000),
+            ),
+          ),
+        ),
         aspectRatio: naturalAspectRatio,
         autoPlay: true,
         looping: false,
@@ -203,6 +228,111 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
     }
   }
 
+  static final RegExp _subtitleExt = RegExp(r'\.(srt|vtt)$', caseSensitive: false);
+
+  /// Finds `.srt` / `.vtt` tracks next to the stream (Internet Archive item
+  /// metadata, or same-name sibling files), attaches the best match to the
+  /// video controller and returns Chewie subtitles. Returns null if none.
+  Future<Subtitles?> _loadAutoSubtitles(
+    Uri streamUri,
+    VideoPlayerController ctrl,
+  ) async {
+    if (!widget.autoCaptions) return null;
+    try {
+      final lang =
+          PlatformDispatcher.instance.locale.languageCode.toLowerCase();
+      final candidates = await _findSubtitleUrls(streamUri);
+      if (candidates.isEmpty) return null;
+
+      final langRe = RegExp('(^|[^a-z])($lang)([^a-z]|\$)');
+      String pick = candidates.first;
+      for (final c in candidates) {
+        final name = Uri.decodeComponent(c.split('/').last).toLowerCase();
+        if (langRe.hasMatch(name)) {
+          pick = c;
+          break;
+        }
+      }
+
+      final res = await http
+          .get(Uri.parse(pick))
+          .timeout(const Duration(seconds: 6));
+      if (res.statusCode != 200 || res.body.trim().isEmpty) return null;
+      final body = res.body;
+      final isVtt = pick.toLowerCase().endsWith('.vtt') ||
+          body.trimLeft().startsWith('WEBVTT');
+      final file = isVtt ? WebVTTCaptionFile(body) : SubRipCaptionFile(body);
+      if (file.captions.isEmpty) return null;
+
+      await ctrl.setClosedCaptionFile(Future.value(file));
+      return Subtitles(
+        file.captions
+            .map((c) => Subtitle(
+                  index: c.number,
+                  start: c.start,
+                  end: c.end,
+                  text: c.text,
+                ))
+            .toList(),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<List<String>> _findSubtitleUrls(Uri streamUri) async {
+    final host = streamUri.host.toLowerCase();
+    final segs = streamUri.pathSegments;
+    final found = <String>[];
+
+    if ((host == 'archive.org' || host.endsWith('.archive.org')) &&
+        segs.length >= 3 &&
+        segs.first == 'download') {
+      final id = segs[1];
+      final res = await http
+          .get(Uri.https('archive.org', '/metadata/$id'))
+          .timeout(const Duration(seconds: 6));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        final files = decoded is Map ? decoded['files'] : null;
+        if (files is List) {
+          for (final f in files) {
+            final name = f is Map ? f['name']?.toString() : null;
+            if (name != null && _subtitleExt.hasMatch(name)) {
+              found.add(
+                'https://archive.org/download/${Uri.encodeComponent(id)}/'
+                '${name.split('/').map(Uri.encodeComponent).join('/')}',
+              );
+            }
+          }
+        }
+      }
+      return found;
+    }
+
+    // Generic: same-name sibling subtitle files in the stream's directory.
+    if (segs.isEmpty || !streamUri.hasAuthority) return found;
+    final file = segs.last;
+    final dot = file.lastIndexOf('.');
+    if (dot <= 0) return found;
+    final base = file.substring(0, dot);
+    final dir = segs.sublist(0, segs.length - 1);
+    final lang = PlatformDispatcher.instance.locale.languageCode.toLowerCase();
+    final names = ['$base.$lang.vtt', '$base.$lang.srt', '$base.vtt', '$base.srt'];
+    for (final n in names) {
+      final u = streamUri.replace(
+        pathSegments: [...dir, n],
+        query: '',
+        fragment: '',
+      );
+      try {
+        final r = await http.head(u).timeout(const Duration(seconds: 3));
+        if (r.statusCode == 200) found.add(u.toString());
+      } catch (_) {}
+    }
+    return found;
+  }
+
   void _disposeControllers() {
     _stallWatchdog?.cancel();
     _chewieController?.dispose();
@@ -242,6 +372,21 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
                 ),
               ),
             ),
+            if (value.caption.text.isNotEmpty)
+              Positioned(
+                left: 12,
+                right: 12,
+                bottom: 48,
+                child: Text(
+                  value.caption.text,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 14,
+                    backgroundColor: Color(0x99000000),
+                  ),
+                ),
+              ),
             Positioned.fill(
               child: GestureDetector(
                 behavior: HitTestBehavior.translucent,

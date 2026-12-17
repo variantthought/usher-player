@@ -166,6 +166,7 @@ class LocalLibrary {
   );
   String _defaultStartTab = startTabFeed;
   bool _includeShorts = true;
+  bool _autoCaptionsEnabled = true;
   bool _loaded = false;
 
   List<VideoItem> get bookmarks => List.unmodifiable(_bookmarks);
@@ -180,6 +181,14 @@ class LocalLibrary {
       Map<String, bool>.unmodifiable(_enabledProviders);
   String get defaultStartTab => _defaultStartTab;
   bool get includeShorts => _includeShorts;
+  bool get autoCaptionsEnabled => _autoCaptionsEnabled;
+
+  Future<void> setAutoCaptionsEnabled(bool enabled) async {
+    await init();
+    if (_autoCaptionsEnabled == enabled) return;
+    _autoCaptionsEnabled = enabled;
+    await _persist();
+  }
 
   Future<void> setIncludeShorts(bool include) async {
     await init();
@@ -223,6 +232,7 @@ class LocalLibrary {
       _enabledProviders = Map<String, bool>.from(defaultEnabledProviders);
       _defaultStartTab = startTabFeed;
       _includeShorts = true;
+      _autoCaptionsEnabled = true;
     } finally {
       _loaded = true;
     }
@@ -298,6 +308,7 @@ class LocalLibrary {
 
     _defaultStartTab = _normalizeStartTab(decoded['defaultStartTab']?.toString());
     _includeShorts = decoded['includeShorts'] as bool? ?? true;
+    _autoCaptionsEnabled = decoded['autoCaptionsEnabled'] as bool? ?? true;
   }
 
   Future<void> _persist() async {
@@ -646,6 +657,7 @@ class LocalLibrary {
       'exportedAt': DateTime.now().toUtc().toIso8601String(),
       'defaultStartTab': _defaultStartTab,
       'includeShorts': _includeShorts,
+      'autoCaptionsEnabled': _autoCaptionsEnabled,
       'enabledProviders': _enabledProviders,
       'bookmarks': _bookmarks.map((v) => v.toJson()).toList(),
       'history': _history.map((v) => v.toJson()).toList(),
@@ -696,6 +708,13 @@ class LocalLibrary {
       _includeShorts = incomingIncludeShorts;
     } else if (!merge) {
       _includeShorts = true;
+    }
+
+    final incomingAutoCaptions = decoded['autoCaptionsEnabled'];
+    if (incomingAutoCaptions is bool) {
+      _autoCaptionsEnabled = incomingAutoCaptions;
+    } else if (!merge) {
+      _autoCaptionsEnabled = true;
     }
 
     final rawIncomingProviders = decoded['enabledProviders'];
