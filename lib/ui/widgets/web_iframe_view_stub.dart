@@ -22,3 +22,7 @@ class WebIframeView extends StatelessWidget {
 }
 
 bool openExternalUrlInBrowser(String url) => false;
+
+bool isFullTabWebMode() => false;
+
+void closeCurrentBrowserTab() {}

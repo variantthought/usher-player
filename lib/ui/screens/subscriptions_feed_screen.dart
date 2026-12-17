@@ -7,6 +7,7 @@ import '../../core/storage/secure_vault.dart';
 import '../../providers/peertube_provider.dart';
 import '../../router/player_router.dart';
 import '../widgets/dont_like_sheet.dart';
+import '../widgets/web_full_tab_close_button.dart';
 
 class SubscriptionsFeedScreen extends StatefulWidget {
   final LocalLibrary library;
@@ -469,6 +470,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
             icon: const Icon(Icons.refresh, color: Colors.amber),
             onPressed: () => _loadFeed(),
           ),
+          const WebFullTabCloseButton(),
         ],
       ),
       body: Column(
@@ -642,11 +644,72 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                         : RefreshIndicator(
                             color: Colors.amber,
                             onRefresh: () => _loadFeed(),
-                            child: ListView.builder(
-                              padding: const EdgeInsets.fromLTRB(12, 6, 12, 16),
-                              itemCount: _items.length,
-                              itemBuilder: (context, index) {
-                                return _buildVideoCard(_items[index]);
+                            child: LayoutBuilder(
+                              builder: (context, constraints) {
+                                final maxWidth = constraints.maxWidth;
+                                if (maxWidth < 600) {
+                                  return ListView.builder(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      12,
+                                      6,
+                                      12,
+                                      16,
+                                    ),
+                                    itemCount: _items.length,
+                                    itemBuilder: (context, index) {
+                                      return _buildVideoCard(_items[index]);
+                                    },
+                                  );
+                                }
+
+                                const maxGridWidth = 1680.0;
+                                const horizontalPadding = 16.0;
+                                const crossAxisSpacing = 14.0;
+                                const mainAxisSpacing = 14.0;
+                                final effectiveWidth =
+                                    maxWidth > maxGridWidth
+                                        ? maxGridWidth
+                                        : maxWidth;
+                                final crossAxisCount = maxWidth >= 1480
+                                    ? 4
+                                    : (maxWidth >= 1100 ? 3 : 2);
+                                final cardWidth = (effectiveWidth -
+                                        horizontalPadding * 2 -
+                                        crossAxisSpacing *
+                                            (crossAxisCount - 1)) /
+                                    crossAxisCount;
+                                final mainAxisExtent =
+                                    (cardWidth * 9 / 16) + 150.0;
+
+                                return Center(
+                                  child: ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      maxWidth: maxGridWidth,
+                                    ),
+                                    child: GridView.builder(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        horizontalPadding,
+                                        8,
+                                        horizontalPadding,
+                                        20,
+                                      ),
+                                      gridDelegate:
+                                          SliverGridDelegateWithFixedCrossAxisCount(
+                                        crossAxisCount: crossAxisCount,
+                                        crossAxisSpacing: crossAxisSpacing,
+                                        mainAxisSpacing: mainAxisSpacing,
+                                        mainAxisExtent: mainAxisExtent,
+                                      ),
+                                      itemCount: _items.length,
+                                      itemBuilder: (context, index) {
+                                        return _buildVideoCard(
+                                          _items[index],
+                                          isGridCard: true,
+                                        );
+                                      },
+                                    ),
+                                  ),
+                                );
                               },
                             ),
                           ),
@@ -675,7 +738,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     );
   }
 
-  Widget _buildVideoCard(VideoItem item) {
+  Widget _buildVideoCard(VideoItem item, {bool isGridCard = false}) {
     final badge = _badgeStyle(item);
     final formatTag = _formatTagStyle(item);
     final durationLabel = _formatDuration(item);
@@ -689,7 +752,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
 
     return Card(
       color: const Color(0xFF1A1A1A),
-      margin: const EdgeInsets.only(bottom: 12),
+      margin: isGridCard ? EdgeInsets.zero : const EdgeInsets.only(bottom: 12),
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
@@ -929,60 +992,70 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
               ),
             ),
 
+            if (isGridCard) const Spacer(),
+
             // Two-Button Taste Controls
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
               child: Row(
                 children: [
-                  OutlinedButton(
-                    onPressed: () => _handleMoreMyKind(item),
-                    style: OutlinedButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
+                  Flexible(
+                    child: OutlinedButton(
+                      onPressed: () => _handleMoreMyKind(item),
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        backgroundColor: isBoosted
+                            ? Colors.amber.withValues(alpha: 0.16)
+                            : Colors.transparent,
+                        side: BorderSide(
+                          color: isBoosted ? Colors.amber : Colors.white12,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
                       ),
-                      backgroundColor: isBoosted
-                          ? Colors.amber.withValues(alpha: 0.16)
-                          : Colors.transparent,
-                      side: BorderSide(
-                        color: isBoosted ? Colors.amber : Colors.white12,
-                      ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                    ),
-                    child: Text(
-                      '👍 More My Kind',
-                      style: TextStyle(
-                        color: isBoosted ? Colors.amber : Colors.white70,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
+                      child: Text(
+                        '👍 More My Kind',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: isBoosted ? Colors.amber : Colors.white70,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                   ),
                   const SizedBox(width: 8),
-                  OutlinedButton(
-                    onPressed: () => _handleDontLike(item),
-                    style: OutlinedButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
+                  Flexible(
+                    child: OutlinedButton(
+                      onPressed: () => _handleDontLike(item),
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        side: const BorderSide(color: Colors.white12),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
                       ),
-                      side: const BorderSide(color: Colors.white12),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                    ),
-                    child: const Text(
-                      "👎 Don't Like",
-                      style: TextStyle(
-                        color: Colors.white60,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
+                      child: const Text(
+                        "👎 Don't Like",
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Colors.white60,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                   ),

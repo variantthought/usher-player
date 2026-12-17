@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../widgets/playback_restriction_overlay.dart';
+import '../widgets/web_full_tab_close_button.dart';
 
 class ProVisionScreen extends StatelessWidget {
   const ProVisionScreen({super.key});
@@ -41,6 +42,9 @@ class ProVisionScreen extends StatelessWidget {
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
         elevation: 0,
+        actions: const [
+          WebFullTabCloseButton(),
+        ],
       ),
       body: ListView(
         padding: const EdgeInsets.all(16),

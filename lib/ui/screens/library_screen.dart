@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import '../../core/models/video_item.dart';
 import '../../core/storage/local_library.dart';
 import '../../providers/peertube_provider.dart';
+import '../widgets/web_full_tab_close_button.dart';
 import 'server_login_screen.dart';
 
 class LibraryScreen extends StatefulWidget {
@@ -238,6 +239,133 @@ class _LibraryScreenState extends State<LibraryScreen>
     return hours > 0 ? '$hours:$minutes:$seconds' : '$minutes:$seconds';
   }
 
+  Widget _buildLibraryGridCard(VideoItem item) {
+    final bookmarked = widget.library.isBookmarked(item.originalUrl);
+    final durationLabel = _formatDuration(item.duration);
+    final thumbUrl = item.thumbnailUrl?.trim() ?? '';
+
+    return Card(
+      color: const Color(0xFF1A1A1A),
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: InkWell(
+        onTap: () => widget.onPlayVideo(item),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            AspectRatio(
+              aspectRatio: 16 / 9,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (thumbUrl.isNotEmpty)
+                    Image.network(
+                      thumbUrl,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => Container(
+                        color: const Color(0xFF262626),
+                        alignment: Alignment.center,
+                        child: const Icon(
+                          Icons.play_circle_outline,
+                          color: Colors.white38,
+                          size: 40,
+                        ),
+                      ),
+                    )
+                  else
+                    Container(
+                      color: const Color(0xFF262626),
+                      alignment: Alignment.center,
+                      child: const Icon(
+                        Icons.play_circle_outline,
+                        color: Colors.white38,
+                        size: 40,
+                      ),
+                    ),
+                  if (durationLabel.isNotEmpty)
+                    Positioned(
+                      bottom: 8,
+                      right: 8,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.84),
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                        child: Text(
+                          durationLabel,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            item.title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              height: 1.25,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            [
+                              item.channelName,
+                              item.source.name.toUpperCase(),
+                            ].join(' • '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white60,
+                              fontSize: 11.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      icon: Icon(
+                        bookmarked ? Icons.bookmark : Icons.bookmark_border,
+                        color: bookmarked ? Colors.amber : Colors.white54,
+                      ),
+                      tooltip: bookmarked ? 'Remove Bookmark' : 'Bookmark',
+                      onPressed: () => _toggleBookmark(item),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildVideoList(List<VideoItem> items, {required bool isHistoryTab}) {
     if (items.isEmpty) {
       return Center(
@@ -250,74 +378,120 @@ class _LibraryScreenState extends State<LibraryScreen>
       );
     }
 
-    return ListView.separated(
-      padding: const EdgeInsets.all(12),
-      itemCount: items.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 8),
-      itemBuilder: (context, index) {
-        final item = items[index];
-        final bookmarked = widget.library.isBookmarked(item.originalUrl);
-        final durationLabel = _formatDuration(item.duration);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxWidth = constraints.maxWidth;
+        if (maxWidth < 600) {
+          return ListView.separated(
+            padding: const EdgeInsets.all(12),
+            itemCount: items.length,
+            separatorBuilder: (_, __) => const SizedBox(height: 8),
+            itemBuilder: (context, index) {
+              final item = items[index];
+              final bookmarked = widget.library.isBookmarked(item.originalUrl);
+              final durationLabel = _formatDuration(item.duration);
 
-        return Card(
-          color: const Color(0xFF1E1E1E),
-          margin: EdgeInsets.zero,
-          child: ListTile(
-            contentPadding: const EdgeInsets.symmetric(
-              horizontal: 12,
-              vertical: 6,
-            ),
-            leading: ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: Container(
-                width: 88,
-                height: 50,
-                color: Colors.black,
-                child: item.thumbnailUrl != null &&
-                        item.thumbnailUrl!.isNotEmpty
-                    ? Image.network(
-                        item.thumbnailUrl!,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => const Icon(
-                          Icons.play_circle_outline,
-                          color: Colors.white54,
-                        ),
-                      )
-                    : const Icon(
-                        Icons.play_circle_outline,
-                        color: Colors.white54,
-                      ),
+              return Card(
+                color: const Color(0xFF1E1E1E),
+                margin: EdgeInsets.zero,
+                child: ListTile(
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
+                  leading: ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: Container(
+                      width: 88,
+                      height: 50,
+                      color: Colors.black,
+                      child: item.thumbnailUrl != null &&
+                              item.thumbnailUrl!.isNotEmpty
+                          ? Image.network(
+                              item.thumbnailUrl!,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, __, ___) => const Icon(
+                                Icons.play_circle_outline,
+                                color: Colors.white54,
+                              ),
+                            )
+                          : const Icon(
+                              Icons.play_circle_outline,
+                              color: Colors.white54,
+                            ),
+                    ),
+                  ),
+                  title: Text(
+                    item.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  subtitle: Text(
+                    [
+                      item.channelName,
+                      item.source.name.toUpperCase(),
+                      if (durationLabel.isNotEmpty) durationLabel,
+                    ].join(' • '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.white60, fontSize: 12),
+                  ),
+                  trailing: IconButton(
+                    icon: Icon(
+                      bookmarked ? Icons.bookmark : Icons.bookmark_border,
+                      color: bookmarked ? Colors.amber : Colors.white54,
+                    ),
+                    tooltip: bookmarked ? 'Remove Bookmark' : 'Bookmark',
+                    onPressed: () => _toggleBookmark(item),
+                  ),
+                  onTap: () => widget.onPlayVideo(item),
+                ),
+              );
+            },
+          );
+        }
+
+        const maxGridWidth = 1680.0;
+        const horizontalPadding = 16.0;
+        const crossAxisSpacing = 14.0;
+        const mainAxisSpacing = 14.0;
+        final effectiveWidth =
+            maxWidth > maxGridWidth ? maxGridWidth : maxWidth;
+        final crossAxisCount = maxWidth >= 1480
+            ? 4
+            : (maxWidth >= 1100 ? 3 : 2);
+        final cardWidth = (effectiveWidth -
+                horizontalPadding * 2 -
+                crossAxisSpacing * (crossAxisCount - 1)) /
+            crossAxisCount;
+        final mainAxisExtent = (cardWidth * 9 / 16) + 92.0;
+
+        return Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: maxGridWidth),
+            child: GridView.builder(
+              padding: const EdgeInsets.fromLTRB(
+                horizontalPadding,
+                14,
+                horizontalPadding,
+                20,
               ),
-            ),
-            title: Text(
-              item.title,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 14,
-                fontWeight: FontWeight.w500,
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: crossAxisCount,
+                crossAxisSpacing: crossAxisSpacing,
+                mainAxisSpacing: mainAxisSpacing,
+                mainAxisExtent: mainAxisExtent,
               ),
+              itemCount: items.length,
+              itemBuilder: (context, index) {
+                return _buildLibraryGridCard(items[index]);
+              },
             ),
-            subtitle: Text(
-              [
-                item.channelName,
-                item.source.name.toUpperCase(),
-                if (durationLabel.isNotEmpty) durationLabel,
-              ].join(' • '),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: Colors.white60, fontSize: 12),
-            ),
-            trailing: IconButton(
-              icon: Icon(
-                bookmarked ? Icons.bookmark : Icons.bookmark_border,
-                color: bookmarked ? Colors.amber : Colors.white54,
-              ),
-              tooltip: bookmarked ? 'Remove Bookmark' : 'Bookmark',
-              onPressed: () => _toggleBookmark(item),
-            ),
-            onTap: () => widget.onPlayVideo(item),
           ),
         );
       },
@@ -727,6 +901,7 @@ class _LibraryScreenState extends State<LibraryScreen>
               tooltip: 'Clear Watch History',
               onPressed: _clearHistory,
             ),
+          const WebFullTabCloseButton(),
         ],
         bottom: TabBar(
           controller: _tabController,

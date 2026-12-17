@@ -93,3 +93,17 @@ bool openExternalUrlInBrowser(String url) {
     return false;
   }
 }
+
+bool isFullTabWebMode() {
+  try {
+    return Uri.base.queryParameters['mode'] == 'tab';
+  } catch (_) {
+    return false;
+  }
+}
+
+void closeCurrentBrowserTab() {
+  try {
+    web.window.close();
+  } catch (_) {}
+}

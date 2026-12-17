@@ -19,6 +19,7 @@ import '../widgets/playback_restriction_overlay.dart';
 import '../widgets/privacy_odysee_player.dart';
 import '../widgets/privacy_twitch_player.dart';
 import '../widgets/privacy_yt_player.dart';
+import '../widgets/web_full_tab_close_button.dart';
 import '../widgets/web_iframe_view.dart';
 
 typedef _ResolvedVideoMetadata = ({
@@ -2773,6 +2774,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                       ),
                       onPressed: _triggerPip,
                     ),
+                  const WebFullTabCloseButton(),
                 ],
               ),
         body: LayoutBuilder(
