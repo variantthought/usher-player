@@ -7,6 +7,7 @@ import '../../core/storage/secure_vault.dart';
 import '../../providers/peertube_provider.dart';
 import '../../router/player_router.dart';
 import '../widgets/dont_like_sheet.dart';
+import '../widgets/usher_network_thumbnail.dart';
 import '../widgets/web_full_tab_close_button.dart';
 
 class SubscriptionsFeedScreen extends StatefulWidget {
@@ -771,22 +772,11 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  if (thumbUrl.isNotEmpty)
-                    Image.network(
-                      thumbUrl,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, __, ___) => Container(
-                        color: const Color(0xFF262626),
-                        alignment: Alignment.center,
-                        child: const Icon(
-                          Icons.play_circle_outline,
-                          color: Colors.white38,
-                          size: 44,
-                        ),
-                      ),
-                    )
-                  else
-                    Container(
+                  UsherNetworkThumbnail(
+                    thumbnailUrl: thumbUrl,
+                    originalUrl: item.originalUrl,
+                    fit: BoxFit.cover,
+                    placeholder: Container(
                       color: const Color(0xFF262626),
                       alignment: Alignment.center,
                       child: const Icon(
@@ -795,6 +785,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                         size: 44,
                       ),
                     ),
+                  ),
                   Positioned(
                     top: 8,
                     left: 8,

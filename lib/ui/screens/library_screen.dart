@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import '../../core/models/video_item.dart';
 import '../../core/storage/local_library.dart';
 import '../../providers/peertube_provider.dart';
+import '../widgets/usher_network_thumbnail.dart';
 import '../widgets/web_full_tab_close_button.dart';
 import 'server_login_screen.dart';
 
@@ -261,22 +262,11 @@ class _LibraryScreenState extends State<LibraryScreen>
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  if (thumbUrl.isNotEmpty)
-                    Image.network(
-                      thumbUrl,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, __, ___) => Container(
-                        color: const Color(0xFF262626),
-                        alignment: Alignment.center,
-                        child: const Icon(
-                          Icons.play_circle_outline,
-                          color: Colors.white38,
-                          size: 40,
-                        ),
-                      ),
-                    )
-                  else
-                    Container(
+                  UsherNetworkThumbnail(
+                    thumbnailUrl: thumbUrl,
+                    originalUrl: item.originalUrl,
+                    fit: BoxFit.cover,
+                    placeholder: Container(
                       color: const Color(0xFF262626),
                       alignment: Alignment.center,
                       child: const Icon(
@@ -285,6 +275,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                         size: 40,
                       ),
                     ),
+                  ),
                   if (durationLabel.isNotEmpty)
                     Positioned(
                       bottom: 8,
@@ -405,20 +396,15 @@ class _LibraryScreenState extends State<LibraryScreen>
                       width: 88,
                       height: 50,
                       color: Colors.black,
-                      child: item.thumbnailUrl != null &&
-                              item.thumbnailUrl!.isNotEmpty
-                          ? Image.network(
-                              item.thumbnailUrl!,
-                              fit: BoxFit.cover,
-                              errorBuilder: (_, __, ___) => const Icon(
-                                Icons.play_circle_outline,
-                                color: Colors.white54,
-                              ),
-                            )
-                          : const Icon(
-                              Icons.play_circle_outline,
-                              color: Colors.white54,
-                            ),
+                      child: UsherNetworkThumbnail(
+                        thumbnailUrl: item.thumbnailUrl,
+                        originalUrl: item.originalUrl,
+                        fit: BoxFit.cover,
+                        placeholder: const Icon(
+                          Icons.play_circle_outline,
+                          color: Colors.white54,
+                        ),
+                      ),
                     ),
                   ),
                   title: Text(

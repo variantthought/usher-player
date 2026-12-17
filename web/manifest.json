@@ -16,7 +16,9 @@
   ],
   "host_permissions": [
     "*://*.youtube-nocookie.com/*",
-    "*://*.youtube.com/*"
+    "*://*.youtube.com/*",
+    "https://archive.org/*",
+    "https://*.archive.org/*"
   ],
   "declarative_net_request": {
     "rule_resources": [
@@ -28,6 +30,6 @@
     ]
   },
   "content_security_policy": {
-    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';"
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; img-src 'self' data: blob: https://archive.org https://*.archive.org https://i.ytimg.com https:;"
   }
 }

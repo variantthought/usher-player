@@ -19,6 +19,7 @@ import '../widgets/playback_restriction_overlay.dart';
 import '../widgets/privacy_odysee_player.dart';
 import '../widgets/privacy_twitch_player.dart';
 import '../widgets/privacy_yt_player.dart';
+import '../widgets/usher_network_thumbnail.dart';
 import '../widgets/web_full_tab_close_button.dart';
 import '../widgets/web_iframe_view.dart';
 
@@ -2267,22 +2268,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       child: Stack(
         fit: StackFit.expand,
         children: [
-          if (thumbUrl.isNotEmpty)
-            Image.network(
-              thumbUrl,
-              fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) => Container(
-                color: const Color(0xFF141414),
-                alignment: Alignment.center,
-                child: const Icon(
-                  Icons.ondemand_video_rounded,
-                  color: Colors.white30,
-                  size: 48,
-                ),
-              ),
-            )
-          else
-            Container(
+          UsherNetworkThumbnail(
+            thumbnailUrl: thumbUrl,
+            originalUrl: route.originalUrl,
+            fit: BoxFit.cover,
+            placeholder: Container(
               color: const Color(0xFF141414),
               alignment: Alignment.center,
               child: const Icon(
@@ -2291,6 +2281,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                 size: 48,
               ),
             ),
+          ),
           Positioned.fill(
             child: DecoratedBox(
               decoration: BoxDecoration(
