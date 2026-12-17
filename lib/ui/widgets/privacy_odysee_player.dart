@@ -12,12 +12,14 @@ class PrivacyOdyseePlayer extends StatefulWidget {
   final String claimName;
   final String claimId;
   final String originalUrl;
+  final BoxFit fit;
 
   const PrivacyOdyseePlayer({
     super.key,
     required this.claimName,
     required this.claimId,
     required this.originalUrl,
+    this.fit = BoxFit.contain,
   });
 
   @override
@@ -102,6 +104,27 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
     _loadEmbed();
   }
 
+  Future<void> _applyMobileFitStyle() async {
+    if (kIsWeb || _controller == null) return;
+    final fitValue = widget.fit == BoxFit.cover ? 'cover' : 'contain';
+    final js = '''
+      (function() {
+        try {
+          var style = document.getElementById('usher-fit-style');
+          if (!style) {
+            style = document.createElement('style');
+            style.id = 'usher-fit-style';
+            if (document.head) document.head.appendChild(style);
+          }
+          style.textContent = 'html, body { margin: 0 !important; padding: 0 !important; width: 100% !important; height: 100% !important; background: #000000 !important; overflow: hidden !important; } video { object-fit: $fitValue !important; background: #000000 !important; }';
+        } catch (_) {}
+      })();
+    ''';
+    try {
+      await _controller?.runJavaScript(js);
+    } catch (_) {}
+  }
+
   @override
   void didUpdateWidget(covariant PrivacyOdyseePlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -117,6 +140,8 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
       } else {
         _loadEmbed();
       }
+    } else if (oldWidget.fit != widget.fit && !kIsWeb) {
+      _applyMobileFitStyle();
     }
   }
 
@@ -275,6 +300,7 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
     ''';
     try {
       await _controller?.runJavaScript(js);
+      await _applyMobileFitStyle();
     } catch (_) {}
   }
 
@@ -371,7 +397,8 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
       return Container(
         width: double.infinity,
         height: double.infinity,
-        color: Colors.black,
+        color: const Color(0xFF000000),
+        clipBehavior: Clip.hardEdge,
         child: Stack(
           fit: StackFit.expand,
           children: [
@@ -380,6 +407,7 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
                 key: ValueKey('odysee_${cleanName}_${cleanId}_$_webReloadNonce'),
                 src: embedUrl,
                 title: 'Odysee video player',
+                fit: widget.fit,
               ),
             if (!valid || _isRestricted)
               PlaybackRestrictionOverlay(
@@ -396,14 +424,15 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
     return Container(
       width: double.infinity,
       height: double.infinity,
-      color: Colors.black,
+      color: const Color(0xFF000000),
+      clipBehavior: Clip.hardEdge,
       child: Stack(
         fit: StackFit.expand,
         children: [
           if (_controller != null) WebViewWidget(controller: _controller!),
           if (_isLoading && !_isRestricted)
             Container(
-              color: Colors.black,
+              color: const Color(0xFF000000),
               alignment: Alignment.center,
               child: const CircularProgressIndicator(color: Colors.amber),
             ),

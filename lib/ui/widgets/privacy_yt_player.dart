@@ -9,10 +9,12 @@ import 'web_iframe_view.dart';
 
 class PrivacyYtPlayer extends StatefulWidget {
   final String videoId;
+  final BoxFit fit;
 
   const PrivacyYtPlayer({
     super.key,
     required this.videoId,
+    this.fit = BoxFit.contain,
   });
 
   @override
@@ -21,7 +23,7 @@ class PrivacyYtPlayer extends StatefulWidget {
 
 class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   static const String _appOrigin = 'https://usherplayer.app';
-  static const Duration _startupWatchdogTimeout = Duration(seconds: 5);
+  static const Duration _startupWatchdogTimeout = Duration(seconds: 15);
   static const Set<int> _restrictionErrorCodes = {100, 101, 150, 152, 153};
   static const String _chromeMobileUserAgent =
       'Mozilla/5.0 (Linux; Android 13; SM-N981U) AppleWebKit/537.36 '
@@ -30,9 +32,9 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   WebViewController? _controller;
   WebViewCookieManager? _cookieManager;
   Timer? _playbackWatchdog;
+  GlobalKey<WebIframeViewState> _webIframeKey = GlobalKey<WebIframeViewState>();
 
   int _loadGeneration = 0;
-  int _webReloadNonce = 0;
   bool _isChecking = true;
   bool _isRestricted = false;
   bool _isBuffering = false;
@@ -101,9 +103,19 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     if (kIsWeb) {
       if (!mounted) return;
       final cleanId = widget.videoId.trim();
+      if (cleanId.isEmpty) {
+        setState(() => _isRestricted = true);
+        return;
+      }
+      if (!_isRestricted && _webIframeKey.currentState != null) {
+        final sent = _webIframeKey.currentState!.postMessage(
+          '{"event":"command","func":"playVideo","args":""}',
+        );
+        if (sent) return;
+      }
       setState(() {
-        _isRestricted = cleanId.isEmpty;
-        _webReloadNonce++;
+        _isRestricted = false;
+        _webIframeKey = GlobalKey<WebIframeViewState>();
       });
       return;
     }
@@ -130,6 +142,35 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     }
   }
 
+  Future<void> _applyMobileFitMode() async {
+    if (kIsWeb || _controller == null) return;
+    final isCover = widget.fit == BoxFit.cover;
+    final js = isCover
+        ? r'''
+            (function() {
+              var f = document.getElementById('usher-yt-frame');
+              if (f) {
+                f.style.objectFit = 'cover';
+                f.style.transformOrigin = 'center center';
+                f.style.transform = 'scale(1.34)';
+              }
+            })();
+          '''
+        : r'''
+            (function() {
+              var f = document.getElementById('usher-yt-frame');
+              if (f) {
+                f.style.objectFit = 'contain';
+                f.style.transformOrigin = 'center center';
+                f.style.transform = 'none';
+              }
+            })();
+          ''';
+    try {
+      await _controller!.runJavaScript(js);
+    } catch (_) {}
+  }
+
   @override
   void didUpdateWidget(covariant PrivacyYtPlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -139,11 +180,13 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
         setState(() {
           _isChecking = false;
           _isRestricted = cleanId.isEmpty;
-          _webReloadNonce++;
+          _webIframeKey = GlobalKey<WebIframeViewState>();
         });
       } else {
         _verifyAndLoad(widget.videoId);
       }
+    } else if (oldWidget.fit != widget.fit && !kIsWeb) {
+      _applyMobileFitMode();
     }
   }
 
@@ -244,7 +287,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
         setState(() {
           _isChecking = false;
           _isRestricted = cleanId.isEmpty;
-          _webReloadNonce++;
+          _webIframeKey = GlobalKey<WebIframeViewState>();
         });
       }
       return;
@@ -284,6 +327,9 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
 
   String _buildEmbedHtml(String videoId) {
     final encodedId = Uri.encodeComponent(videoId.trim());
+    final initialFitCss = widget.fit == BoxFit.cover
+        ? 'object-fit: cover; transform-origin: center center; transform: scale(1.34);'
+        : 'object-fit: contain; transform-origin: center center; transform: none;';
     return '''
 <!DOCTYPE html>
 <html>
@@ -292,16 +338,16 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
-    html, body { width: 100%; height: 100%; background-color: #000; overflow: hidden; }
-    iframe { width: 100%; height: 100%; border: 0; display: block; }
+    html, body { width: 100%; height: 100%; background-color: #000000; overflow: hidden; }
+    iframe { width: 100%; height: 100%; border: 0; display: block; background-color: #000000; $initialFitCss }
   </style>
 </head>
 <body>
   <iframe
     id="usher-yt-frame"
-    src="https://www.youtube-nocookie.com/embed/$encodedId?autoplay=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1&origin=$_appOrigin"
+    src="https://www.youtube-nocookie.com/embed/$encodedId?autoplay=1&enablejsapi=1&playsinline=1&rel=0&modestbranding=1&origin=$_appOrigin"
     referrerpolicy="strict-origin-when-cross-origin"
-    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
     allowfullscreen>
   </iframe>
   <script>
@@ -387,20 +433,24 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
 
     if (kIsWeb) {
       final embedUrl =
-          'https://www.youtube-nocookie.com/embed/$encodedId?rel=0&enablejsapi=1&playsinline=1';
+          'https://www.youtube-nocookie.com/embed/$encodedId?autoplay=1&enablejsapi=1&playsinline=1&rel=0';
       return Container(
         width: double.infinity,
         height: double.infinity,
-        color: Colors.black,
+        color: const Color(0xFF000000),
+        clipBehavior: Clip.hardEdge,
         child: Stack(
           fit: StackFit.expand,
           children: [
             if (!_isRestricted && cleanId.isNotEmpty)
               WebIframeView(
-                key: ValueKey('yt_${cleanId}_$_webReloadNonce'),
+                key: _webIframeKey,
                 src: embedUrl,
                 title: 'YouTube video player',
+                allow:
+                    'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share',
                 referrerPolicy: 'strict-origin-when-cross-origin',
+                fit: widget.fit,
               ),
             if (_isRestricted || cleanId.isEmpty)
               PlaybackRestrictionOverlay(
@@ -417,14 +467,15 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     return Container(
       width: double.infinity,
       height: double.infinity,
-      color: Colors.black,
+      color: const Color(0xFF000000),
+      clipBehavior: Clip.hardEdge,
       child: Stack(
         fit: StackFit.expand,
         children: [
           if (_controller != null) WebViewWidget(controller: _controller!),
           if (_isChecking && !_isRestricted)
             Container(
-              color: Colors.black,
+              color: const Color(0xFF000000),
               alignment: Alignment.center,
               child: const CircularProgressIndicator(color: Colors.amber),
             ),

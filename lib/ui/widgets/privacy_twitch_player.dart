@@ -12,12 +12,14 @@ class PrivacyTwitchPlayer extends StatefulWidget {
   final TwitchRouteType routeType;
   final String mediaId;
   final String originalUrl;
+  final BoxFit fit;
 
   const PrivacyTwitchPlayer({
     super.key,
     required this.routeType,
     required this.mediaId,
     required this.originalUrl,
+    this.fit = BoxFit.contain,
   });
 
   @override
@@ -123,6 +125,35 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
     _loadEmbed();
   }
 
+  Future<void> _applyMobileFitMode() async {
+    if (kIsWeb || _controller == null) return;
+    final isCover = widget.fit == BoxFit.cover;
+    final js = isCover
+        ? r'''
+            (function() {
+              var f = document.getElementById('usher-twitch-frame');
+              if (f) {
+                f.style.objectFit = 'cover';
+                f.style.transformOrigin = 'center center';
+                f.style.transform = 'scale(1.34)';
+              }
+            })();
+          '''
+        : r'''
+            (function() {
+              var f = document.getElementById('usher-twitch-frame');
+              if (f) {
+                f.style.objectFit = 'contain';
+                f.style.transformOrigin = 'center center';
+                f.style.transform = 'none';
+              }
+            })();
+          ''';
+    try {
+      await _controller?.runJavaScript(js);
+    } catch (_) {}
+  }
+
   @override
   void didUpdateWidget(covariant PrivacyTwitchPlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -137,6 +168,8 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
       } else {
         _loadEmbed();
       }
+    } else if (oldWidget.fit != widget.fit && !kIsWeb) {
+      _applyMobileFitMode();
     }
   }
 
@@ -212,6 +245,9 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
         .replaceAll('"', '&quot;')
         .replaceAll('<', '&lt;')
         .replaceAll('>', '&gt;');
+    final initialFitCss = widget.fit == BoxFit.cover
+        ? 'object-fit: cover; transform-origin: center center; transform: scale(1.34);'
+        : 'object-fit: contain; transform-origin: center center; transform: none;';
     return '''
 <!DOCTYPE html>
 <html>
@@ -220,8 +256,8 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
-    html, body { width: 100%; height: 100%; background-color: #000; overflow: hidden; }
-    iframe { width: 100%; height: 100%; border: 0; display: block; }
+    html, body { width: 100%; height: 100%; background-color: #000000; overflow: hidden; }
+    iframe { width: 100%; height: 100%; border: 0; display: block; background-color: #000000; $initialFitCss }
   </style>
 </head>
 <body>
@@ -343,7 +379,8 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
       return Container(
         width: double.infinity,
         height: double.infinity,
-        color: Colors.black,
+        color: const Color(0xFF000000),
+        clipBehavior: Clip.hardEdge,
         child: Stack(
           fit: StackFit.expand,
           children: [
@@ -355,6 +392,7 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
                 src: iframeSrc,
                 title: 'Twitch video player',
                 allow: 'autoplay; fullscreen; picture-in-picture; encrypted-media',
+                fit: widget.fit,
               ),
             if (cleanId.isEmpty || _isRestricted)
               PlaybackRestrictionOverlay(
@@ -371,14 +409,15 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
     return Container(
       width: double.infinity,
       height: double.infinity,
-      color: Colors.black,
+      color: const Color(0xFF000000),
+      clipBehavior: Clip.hardEdge,
       child: Stack(
         fit: StackFit.expand,
         children: [
           if (_controller != null) WebViewWidget(controller: _controller!),
           if (_isLoading && !_isRestricted)
             Container(
-              color: Colors.black,
+              color: const Color(0xFF000000),
               alignment: Alignment.center,
               child: const CircularProgressIndicator(color: Colors.amber),
             ),

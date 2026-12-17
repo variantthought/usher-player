@@ -42,6 +42,7 @@ class UnifiedPlayerScreen extends StatefulWidget {
   final bool isActiveTab;
   final VoidCallback? onExitFullscreen;
   final ValueChanged<String>? onSearchQuery;
+  final ValueChanged<bool>? onExpandedChanged;
 
   const UnifiedPlayerScreen({
     super.key,
@@ -52,6 +53,7 @@ class UnifiedPlayerScreen extends StatefulWidget {
     this.isActiveTab = true,
     this.onExitFullscreen,
     this.onSearchQuery,
+    this.onExpandedChanged,
   });
 
   @override
@@ -68,9 +70,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   static const String _twitchGqlClientId = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
 
   static const List<String> _invidiousMetaMirrors = [
-    'https://inv.nadeko.net',
     'https://yewtu.be',
     'https://invidious.nerdvpn.de',
+    'https://inv.nadeko.net',
   ];
 
   static const List<String> _pipedMetaMirrors = [
@@ -115,7 +117,21 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   int _loadNonce = 0;
   bool? _isImmersiveUi;
   bool _isPipSupported = false;
+  bool _isFillMode = false;
+  bool _isExpandedStage = false;
   Timer? _orientationUnlockTimer;
+
+  BoxFit get _videoBoxFit => _isFillMode ? BoxFit.cover : BoxFit.contain;
+
+  void _toggleFitMode() {
+    setState(() => _isFillMode = !_isFillMode);
+  }
+
+  void _toggleExpandedStage() {
+    final next = !_isExpandedStage;
+    setState(() => _isExpandedStage = next);
+    widget.onExpandedChanged?.call(next);
+  }
 
   bool get _isTwitchDisabledForActiveRoute =>
       _activeRoute?.platform == VideoPlatform.twitch &&
@@ -2264,16 +2280,17 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     return Container(
       width: double.infinity,
       height: double.infinity,
-      color: const Color(0xFF0E0E0E),
+      color: const Color(0xFF000000),
+      clipBehavior: Clip.hardEdge,
       child: Stack(
         fit: StackFit.expand,
         children: [
           UsherNetworkThumbnail(
             thumbnailUrl: thumbUrl,
             originalUrl: route.originalUrl,
-            fit: BoxFit.cover,
+            fit: _videoBoxFit,
             placeholder: Container(
-              color: const Color(0xFF141414),
+              color: const Color(0xFF000000),
               alignment: Alignment.center,
               child: const Icon(
                 Icons.ondemand_video_rounded,
@@ -2486,7 +2503,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
 
     if (_isResolving) {
       return Container(
-        color: Colors.black,
+        color: const Color(0xFF000000),
         alignment: Alignment.center,
         child: const CircularProgressIndicator(color: Colors.amber),
       );
@@ -2495,7 +2512,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     final route = _activeRoute;
     if (route == null) {
       return Container(
-        color: const Color(0xFF0E0E0E),
+        color: const Color(0xFF000000),
         alignment: Alignment.center,
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
         child: const Text(
@@ -2518,6 +2535,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       return PrivacyYtPlayer(
         key: _ytPlayerKey,
         videoId: route.videoId,
+        fit: _videoBoxFit,
       );
     }
 
@@ -2529,6 +2547,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         claimName: route.claimName!,
         claimId: route.claimId!,
         originalUrl: route.originalUrl,
+        fit: _videoBoxFit,
       );
     }
 
@@ -2537,7 +2556,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         return Container(
           width: double.infinity,
           height: double.infinity,
-          color: const Color(0xFF101010),
+          color: const Color(0xFF000000),
           alignment: Alignment.center,
           child: SingleChildScrollView(
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
@@ -2606,6 +2625,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         routeType: route.twitchType ?? TwitchRouteType.channel,
         mediaId: route.videoId,
         originalUrl: route.originalUrl,
+        fit: _videoBoxFit,
       );
     }
 
@@ -2638,6 +2658,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         streamUrl: _resolvedStreamUrl!,
         originalUrl: route.originalUrl,
         onFallbackRequested: fallbackHandler,
+        fit: _videoBoxFit,
       );
     }
 
@@ -2649,6 +2670,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         embedUrl: _peerTubeEmbedUrl!,
         originalUrl: route.originalUrl,
         instanceHost: host,
+        fit: _videoBoxFit,
       );
     }
 
@@ -2657,6 +2679,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         key: ValueKey('ia_embed_${_archiveEmbedUrl}_$_loadNonce'),
         embedUrl: _archiveEmbedUrl!,
         originalUrl: route.originalUrl,
+        fit: _videoBoxFit,
       );
     }
 
@@ -2697,6 +2720,69 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     super.dispose();
   }
 
+  Widget _buildFitFillButton({bool compact = false}) {
+    final tooltip =
+        _isFillMode ? 'Fill mode — switch to Fit (black bars)' : 'Fit mode — switch to Fill (zoom)';
+    return Tooltip(
+      message: tooltip,
+      child: SizedBox(
+        height: compact ? 38 : 46,
+        width: compact ? 40 : 44,
+        child: OutlinedButton(
+          onPressed: _toggleFitMode,
+          style: OutlinedButton.styleFrom(
+            padding: EdgeInsets.zero,
+            backgroundColor: _isFillMode
+                ? Colors.amber.withValues(alpha: 0.16)
+                : const Color(0xFF141414),
+            side: BorderSide(
+              color: _isFillMode ? Colors.amber : Colors.white24,
+            ),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+            ),
+          ),
+          child: Icon(
+            _isFillMode ? Icons.crop_free : Icons.fit_screen,
+            color: _isFillMode ? Colors.amber : Colors.white70,
+            size: compact ? 19 : 21,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildExpandShrinkButton({bool compact = false}) {
+    final tooltip = _isExpandedStage ? 'Shrink player' : 'Expand player';
+    return Tooltip(
+      message: tooltip,
+      child: SizedBox(
+        height: compact ? 38 : 46,
+        width: compact ? 40 : 44,
+        child: OutlinedButton(
+          onPressed: _toggleExpandedStage,
+          style: OutlinedButton.styleFrom(
+            padding: EdgeInsets.zero,
+            backgroundColor: _isExpandedStage
+                ? Colors.amber.withValues(alpha: 0.16)
+                : const Color(0xFF141414),
+            side: BorderSide(
+              color: _isExpandedStage ? Colors.amber : Colors.white24,
+            ),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+            ),
+          ),
+          child: Icon(
+            _isExpandedStage ? Icons.close_fullscreen : Icons.open_in_full,
+            color: _isExpandedStage ? Colors.amber : Colors.white70,
+            size: compact ? 19 : 20,
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final orientation = MediaQuery.orientationOf(context);
@@ -2705,6 +2791,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         widget.isActiveTab &&
         orientation == Orientation.landscape;
     final isStageOnly = isLandscapeFullscreen || isInPipMode;
+    final isExpanded = !isStageOnly && _isExpandedStage;
     _syncSystemUiMode(isLandscapeFullscreen && !isInPipMode);
     PipController.instance.setAutoPipEnabled(
       widget.isActiveTab && _hasActivePlayback,
@@ -2737,18 +2824,24 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         );
 
     return PopScope(
-      canPop: !(widget.isActiveTab && isLandscapeFullscreen && !isInPipMode),
+      canPop: !(widget.isActiveTab &&
+          ((isLandscapeFullscreen && !isInPipMode) || isExpanded)),
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
+        if (widget.isActiveTab && isExpanded) {
+          _toggleExpandedStage();
+          return;
+        }
         if (widget.isActiveTab && isLandscapeFullscreen && !isInPipMode) {
           _exitLandscapeFullscreenFallback();
         }
       },
       child: Scaffold(
-        backgroundColor:
-            isStageOnly ? Colors.black : const Color(0xFF121212),
-        resizeToAvoidBottomInset: !isStageOnly,
-        appBar: isStageOnly
+        backgroundColor: (isStageOnly || isExpanded)
+            ? const Color(0xFF000000)
+            : const Color(0xFF121212),
+        resizeToAvoidBottomInset: !(isStageOnly || isExpanded),
+        appBar: (isStageOnly || isExpanded)
             ? null
             : AppBar(
                 title: const Text('Usher'),
@@ -2770,26 +2863,168 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
               ),
         body: LayoutBuilder(
           builder: (context, constraints) {
+            const double expandedBarHeight = 54.0;
             final double maxStageHeight = (kIsWeb && constraints.maxWidth > 600)
                 ? (constraints.maxHeight * 0.62)
                 : constraints.maxHeight;
             final double stageHeight = isStageOnly
                 ? constraints.maxHeight
-                : (constraints.maxWidth * 9 / 16).clamp(
-                    0.0,
-                    maxStageHeight,
-                  );
+                : (isExpanded
+                    ? (constraints.maxHeight - expandedBarHeight)
+                        .clamp(0.0, constraints.maxHeight)
+                    : (constraints.maxWidth * 9 / 16).clamp(
+                        0.0,
+                        maxStageHeight,
+                      ));
+            final bool showBookmarkLabel = constraints.maxWidth >= 480;
 
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                SizedBox(
+                Container(
                   width: constraints.maxWidth,
                   height: stageHeight,
+                  color: const Color(0xFF000000),
+                  clipBehavior: Clip.hardEdge,
                   child: _buildPlayerStage(),
                 ),
-                if (!isStageOnly && _isPossibleAi) _buildAiDisclosureBar(),
-                if (!isStageOnly)
+                if (isExpanded)
+                  Container(
+                    height: expandedBarHeight,
+                    color: const Color(0xFF000000),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    child: Row(
+                      children: [
+                        ElevatedButton.icon(
+                          onPressed: _handlePrimaryAction,
+                          icon: Icon(
+                            isLoaded
+                                ? Icons.play_arrow_rounded
+                                : Icons.download_rounded,
+                            color: Colors.black,
+                            size: 19,
+                          ),
+                          label: Text(
+                            isLoaded ? 'Play' : 'Load',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 13,
+                            ),
+                          ),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.amber,
+                            foregroundColor: Colors.black,
+                            minimumSize: const Size(0, 38),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        _buildFitFillButton(compact: true),
+                        const SizedBox(width: 6),
+                        _buildExpandShrinkButton(compact: true),
+                        const Spacer(),
+                        if (widget.library != null) ...[
+                          Tooltip(
+                            message: isFavoriteChannel
+                                ? 'Unstar Favorite Channel'
+                                : 'Favorite Channel',
+                            child: SizedBox(
+                              height: 38,
+                              width: 40,
+                              child: OutlinedButton(
+                                onPressed: (currentText.isEmpty ||
+                                        _isTogglingFavorite)
+                                    ? null
+                                    : _toggleFavoriteChannel,
+                                style: OutlinedButton.styleFrom(
+                                  padding: EdgeInsets.zero,
+                                  backgroundColor: isFavoriteChannel
+                                      ? Colors.amber.withValues(alpha: 0.14)
+                                      : const Color(0xFF141414),
+                                  side: BorderSide(
+                                    color: isFavoriteChannel
+                                        ? Colors.amber
+                                        : Colors.white24,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                ),
+                                child: _isTogglingFavorite
+                                    ? const SizedBox(
+                                        width: 14,
+                                        height: 14,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: Colors.amber,
+                                        ),
+                                      )
+                                    : Icon(
+                                        isFavoriteChannel
+                                            ? Icons.star_rounded
+                                            : Icons.star_border_rounded,
+                                        color: isFavoriteChannel
+                                            ? Colors.amber
+                                            : Colors.white70,
+                                        size: 20,
+                                      ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Tooltip(
+                            message: isBookmarked
+                                ? 'Remove bookmark'
+                                : 'Save bookmark',
+                            child: SizedBox(
+                              height: 38,
+                              width: 40,
+                              child: OutlinedButton(
+                                onPressed: currentText.isEmpty
+                                    ? null
+                                    : _toggleBookmark,
+                                style: OutlinedButton.styleFrom(
+                                  padding: EdgeInsets.zero,
+                                  backgroundColor: isBookmarked
+                                      ? Colors.amber.withValues(alpha: 0.14)
+                                      : const Color(0xFF141414),
+                                  side: BorderSide(
+                                    color: isBookmarked
+                                        ? Colors.amber
+                                        : Colors.white24,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                ),
+                                child: Icon(
+                                  isBookmarked
+                                      ? Icons.bookmark
+                                      : Icons.bookmark_border,
+                                  color: isBookmarked
+                                      ? Colors.amber
+                                      : Colors.white70,
+                                  size: 19,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                if (!isStageOnly && !isExpanded && _isPossibleAi)
+                  _buildAiDisclosureBar(),
+                if (!isStageOnly && !isExpanded)
                   Expanded(
                     child: SingleChildScrollView(
                       padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
@@ -2904,15 +3139,19 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                                   ),
                                 ),
                               ),
+                              const SizedBox(width: 6),
+                              _buildFitFillButton(),
+                              const SizedBox(width: 6),
+                              _buildExpandShrinkButton(),
                               if (widget.library != null) ...[
-                                const SizedBox(width: 8),
+                                const SizedBox(width: 6),
                                 Tooltip(
                                   message: isFavoriteChannel
                                       ? 'Unstar Favorite Channel'
                                       : 'Favorite Channel',
                                   child: SizedBox(
                                     height: 46,
-                                    width: 46,
+                                    width: 44,
                                     child: OutlinedButton(
                                       onPressed: (currentText.isEmpty ||
                                               _isTogglingFavorite)
@@ -2955,44 +3194,85 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                                     ),
                                   ),
                                 ),
-                                const SizedBox(width: 8),
-                                OutlinedButton.icon(
-                                  onPressed: currentText.isEmpty
-                                      ? null
-                                      : _toggleBookmark,
-                                  icon: Icon(
-                                    isBookmarked
-                                        ? Icons.bookmark
-                                        : Icons.bookmark_border,
-                                    color: isBookmarked
-                                        ? Colors.amber
-                                        : Colors.white70,
-                                    size: 20,
-                                  ),
-                                  label: Text(
-                                    isBookmarked ? 'Bookmarked' : 'Bookmark',
-                                    style: TextStyle(
+                                const SizedBox(width: 6),
+                                if (showBookmarkLabel)
+                                  OutlinedButton.icon(
+                                    onPressed: currentText.isEmpty
+                                        ? null
+                                        : _toggleBookmark,
+                                    icon: Icon(
+                                      isBookmarked
+                                          ? Icons.bookmark
+                                          : Icons.bookmark_border,
                                       color: isBookmarked
                                           ? Colors.amber
                                           : Colors.white70,
-                                      fontWeight: FontWeight.w600,
+                                      size: 20,
+                                    ),
+                                    label: Text(
+                                      isBookmarked ? 'Bookmarked' : 'Bookmark',
+                                      style: TextStyle(
+                                        color: isBookmarked
+                                            ? Colors.amber
+                                            : Colors.white70,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    style: OutlinedButton.styleFrom(
+                                      side: BorderSide(
+                                        color: isBookmarked
+                                            ? Colors.amber
+                                            : Colors.white24,
+                                      ),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 13,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                    ),
+                                  )
+                                else
+                                  Tooltip(
+                                    message: isBookmarked
+                                        ? 'Remove bookmark'
+                                        : 'Save bookmark',
+                                    child: SizedBox(
+                                      height: 46,
+                                      width: 44,
+                                      child: OutlinedButton(
+                                        onPressed: currentText.isEmpty
+                                            ? null
+                                            : _toggleBookmark,
+                                        style: OutlinedButton.styleFrom(
+                                          padding: EdgeInsets.zero,
+                                          backgroundColor: isBookmarked
+                                              ? Colors.amber
+                                                  .withValues(alpha: 0.14)
+                                              : null,
+                                          side: BorderSide(
+                                            color: isBookmarked
+                                                ? Colors.amber
+                                                : Colors.white24,
+                                          ),
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius:
+                                                BorderRadius.circular(10),
+                                          ),
+                                        ),
+                                        child: Icon(
+                                          isBookmarked
+                                              ? Icons.bookmark
+                                              : Icons.bookmark_border,
+                                          color: isBookmarked
+                                              ? Colors.amber
+                                              : Colors.white70,
+                                          size: 21,
+                                        ),
+                                      ),
                                     ),
                                   ),
-                                  style: OutlinedButton.styleFrom(
-                                    side: BorderSide(
-                                      color: isBookmarked
-                                          ? Colors.amber
-                                          : Colors.white24,
-                                    ),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 12,
-                                      vertical: 13,
-                                    ),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(10),
-                                    ),
-                                  ),
-                                ),
                               ],
                             ],
                           ),
@@ -3080,12 +3360,14 @@ class _IsolatedPeerTubeEmbedPlayer extends StatefulWidget {
   final String embedUrl;
   final String originalUrl;
   final String instanceHost;
+  final BoxFit fit;
 
   const _IsolatedPeerTubeEmbedPlayer({
     super.key,
     required this.embedUrl,
     required this.originalUrl,
     required this.instanceHost,
+    this.fit = BoxFit.contain,
   });
 
   @override
@@ -3184,6 +3466,27 @@ class _IsolatedPeerTubeEmbedPlayerState
     _loadEmbed();
   }
 
+  Future<void> _applyMobileFitStyle() async {
+    if (kIsWeb || _controller == null) return;
+    final fitValue = widget.fit == BoxFit.cover ? 'cover' : 'contain';
+    final js = '''
+      (function() {
+        try {
+          var style = document.getElementById('usher-fit-style');
+          if (!style) {
+            style = document.createElement('style');
+            style.id = 'usher-fit-style';
+            if (document.head) document.head.appendChild(style);
+          }
+          style.textContent = 'html, body { margin: 0 !important; padding: 0 !important; width: 100% !important; height: 100% !important; background: #000000 !important; overflow: hidden !important; } video { object-fit: $fitValue !important; background: #000000 !important; }';
+        } catch (_) {}
+      })();
+    ''';
+    try {
+      await _controller?.runJavaScript(js);
+    } catch (_) {}
+  }
+
   @override
   void didUpdateWidget(covariant _IsolatedPeerTubeEmbedPlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -3198,6 +3501,8 @@ class _IsolatedPeerTubeEmbedPlayerState
       } else {
         _loadEmbed();
       }
+    } else if (oldWidget.fit != widget.fit && !kIsWeb) {
+      _applyMobileFitStyle();
     }
   }
 
@@ -3322,6 +3627,7 @@ class _IsolatedPeerTubeEmbedPlayerState
     ''';
     try {
       await _controller?.runJavaScript(js);
+      await _applyMobileFitStyle();
     } catch (_) {}
   }
 
@@ -3381,7 +3687,8 @@ class _IsolatedPeerTubeEmbedPlayerState
       return Container(
         width: double.infinity,
         height: double.infinity,
-        color: Colors.black,
+        color: const Color(0xFF000000),
+        clipBehavior: Clip.hardEdge,
         child: Stack(
           fit: StackFit.expand,
           children: [
@@ -3390,6 +3697,7 @@ class _IsolatedPeerTubeEmbedPlayerState
                 key: ValueKey('pt_${widget.embedUrl}_$_webReloadNonce'),
                 src: widget.embedUrl,
                 title: 'PeerTube video player',
+                fit: widget.fit,
               ),
             if (!valid || _isRestricted)
               PlaybackRestrictionOverlay(
@@ -3406,14 +3714,15 @@ class _IsolatedPeerTubeEmbedPlayerState
     return Container(
       width: double.infinity,
       height: double.infinity,
-      color: Colors.black,
+      color: const Color(0xFF000000),
+      clipBehavior: Clip.hardEdge,
       child: Stack(
         fit: StackFit.expand,
         children: [
           if (_controller != null) WebViewWidget(controller: _controller!),
           if (_isLoading && !_isRestricted)
             Container(
-              color: Colors.black,
+              color: const Color(0xFF000000),
               alignment: Alignment.center,
               child: const CircularProgressIndicator(color: Colors.amber),
             ),
@@ -3433,11 +3742,13 @@ class _IsolatedPeerTubeEmbedPlayerState
 class _IsolatedArchiveEmbedPlayer extends StatefulWidget {
   final String embedUrl;
   final String originalUrl;
+  final BoxFit fit;
 
   const _IsolatedArchiveEmbedPlayer({
     super.key,
     required this.embedUrl,
     required this.originalUrl,
+    this.fit = BoxFit.contain,
   });
 
   @override
@@ -3533,6 +3844,27 @@ class _IsolatedArchiveEmbedPlayerState
     _loadEmbed();
   }
 
+  Future<void> _applyMobileFitStyle() async {
+    if (kIsWeb || _controller == null) return;
+    final fitValue = widget.fit == BoxFit.cover ? 'cover' : 'contain';
+    final js = '''
+      (function() {
+        try {
+          var style = document.getElementById('usher-fit-style');
+          if (!style) {
+            style = document.createElement('style');
+            style.id = 'usher-fit-style';
+            if (document.head) document.head.appendChild(style);
+          }
+          style.textContent = 'html, body { margin: 0 !important; padding: 0 !important; width: 100% !important; height: 100% !important; background: #000000 !important; overflow: hidden !important; } video { object-fit: $fitValue !important; background: #000000 !important; }';
+        } catch (_) {}
+      })();
+    ''';
+    try {
+      await _controller?.runJavaScript(js);
+    } catch (_) {}
+  }
+
   @override
   void didUpdateWidget(covariant _IsolatedArchiveEmbedPlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -3547,6 +3879,8 @@ class _IsolatedArchiveEmbedPlayerState
       } else {
         _loadEmbed();
       }
+    } else if (oldWidget.fit != widget.fit && !kIsWeb) {
+      _applyMobileFitStyle();
     }
   }
 
@@ -3671,6 +4005,7 @@ class _IsolatedArchiveEmbedPlayerState
     ''';
     try {
       await _controller?.runJavaScript(js);
+      await _applyMobileFitStyle();
     } catch (_) {}
   }
 
@@ -3730,7 +4065,8 @@ class _IsolatedArchiveEmbedPlayerState
       return Container(
         width: double.infinity,
         height: double.infinity,
-        color: Colors.black,
+        color: const Color(0xFF000000),
+        clipBehavior: Clip.hardEdge,
         child: Stack(
           fit: StackFit.expand,
           children: [
@@ -3739,6 +4075,7 @@ class _IsolatedArchiveEmbedPlayerState
                 key: ValueKey('archive_${widget.embedUrl}_$_webReloadNonce'),
                 src: widget.embedUrl,
                 title: 'Internet Archive video player',
+                fit: widget.fit,
               ),
             if (!valid || _isRestricted)
               PlaybackRestrictionOverlay(
@@ -3755,14 +4092,15 @@ class _IsolatedArchiveEmbedPlayerState
     return Container(
       width: double.infinity,
       height: double.infinity,
-      color: Colors.black,
+      color: const Color(0xFF000000),
+      clipBehavior: Clip.hardEdge,
       child: Stack(
         fit: StackFit.expand,
         children: [
           if (_controller != null) WebViewWidget(controller: _controller!),
           if (_isLoading && !_isRestricted)
             Container(
-              color: Colors.black,
+              color: const Color(0xFF000000),
               alignment: Alignment.center,
               child: const CircularProgressIndicator(color: Colors.amber),
             ),

@@ -9,12 +9,14 @@ class NativeStreamPlayer extends StatefulWidget {
   final String streamUrl;
   final String? originalUrl;
   final VoidCallback? onFallbackRequested;
+  final BoxFit fit;
 
   const NativeStreamPlayer({
     super.key,
     required this.streamUrl,
     this.originalUrl,
     this.onFallbackRequested,
+    this.fit = BoxFit.contain,
   });
 
   @override
@@ -133,12 +135,21 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
           ? widget.originalUrl!.trim()
           : widget.streamUrl.trim();
 
+      final videoSize = activeCtrl.value.size;
+      final naturalAspectRatio = (videoSize.width > 0 && videoSize.height > 0)
+          ? (videoSize.width / videoSize.height)
+          : (activeCtrl.value.aspectRatio > 0
+              ? activeCtrl.value.aspectRatio
+              : (16 / 9));
+
       final chewieCtrl = ChewieController(
         videoPlayerController: activeCtrl,
+        aspectRatio: naturalAspectRatio,
         autoPlay: true,
         looping: false,
         allowFullScreen: true,
         allowMuting: true,
+        placeholder: const ColoredBox(color: Color(0xFF000000)),
         materialProgressColors: ChewieProgressColors(
           playedColor: Colors.amber,
           handleColor: Colors.amberAccent,
@@ -206,6 +217,116 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
     super.dispose();
   }
 
+  Widget _buildCoverModePlayer(VideoPlayerController controller) {
+    final size = controller.value.size;
+    final videoW = size.width > 0 ? size.width : 16.0;
+    final videoH = size.height > 0 ? size.height : 9.0;
+
+    return ValueListenableBuilder<VideoPlayerValue>(
+      valueListenable: controller,
+      builder: (context, value, _) {
+        final isPlaying = value.isPlaying;
+        final isMuted = value.volume == 0.0;
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            const ColoredBox(color: Color(0xFF000000)),
+            ClipRect(
+              child: FittedBox(
+                fit: BoxFit.cover,
+                alignment: Alignment.center,
+                child: SizedBox(
+                  width: videoW,
+                  height: videoH,
+                  child: VideoPlayer(controller),
+                ),
+              ),
+            ),
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: () {
+                  if (controller.value.isPlaying) {
+                    controller.pause();
+                  } else {
+                    controller.play();
+                  }
+                },
+              ),
+            ),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(8, 12, 8, 6),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.transparent,
+                      Colors.black.withValues(alpha: 0.78),
+                    ],
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(
+                        isPlaying
+                            ? Icons.pause_rounded
+                            : Icons.play_arrow_rounded,
+                        color: Colors.white,
+                        size: 22,
+                      ),
+                      onPressed: () {
+                        if (isPlaying) {
+                          controller.pause();
+                        } else {
+                          controller.play();
+                        }
+                      },
+                    ),
+                    Expanded(
+                      child: VideoProgressIndicator(
+                        controller,
+                        allowScrubbing: true,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 8,
+                        ),
+                        colors: const VideoProgressColors(
+                          playedColor: Colors.amber,
+                          bufferedColor: Colors.white24,
+                          backgroundColor: Colors.white12,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(
+                        isMuted
+                            ? Icons.volume_off_rounded
+                            : Icons.volume_up_rounded,
+                        color: Colors.white,
+                        size: 20,
+                      ),
+                      onPressed: () {
+                        controller.setVolume(isMuted ? 1.0 : 0.0);
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final fallbackUrl = (widget.originalUrl != null &&
@@ -216,7 +337,8 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
     return Container(
       width: double.infinity,
       height: double.infinity,
-      color: Colors.black,
+      color: const Color(0xFF000000),
+      clipBehavior: Clip.hardEdge,
       child: Stack(
         alignment: Alignment.center,
         children: [
@@ -225,7 +347,12 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
               _videoController!.value.isInitialized &&
               !_isRestricted)
             Positioned.fill(
-              child: Chewie(controller: _chewieController!),
+              child: widget.fit == BoxFit.cover
+                  ? _buildCoverModePlayer(_videoController!)
+                  : ColoredBox(
+                      color: const Color(0xFF000000),
+                      child: Chewie(controller: _chewieController!),
+                    ),
             )
           else if (!_isRestricted)
             const CircularProgressIndicator(color: Colors.amber),

@@ -44,6 +44,7 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
   String? _pendingFeedQuery;
   int _feedSearchNonce = 0;
   bool _hasUserNavigated = false;
+  bool _isPlayerExpanded = false;
   bool? _isImmersiveUi;
   Timer? _orientationUnlockTimer;
 
@@ -199,7 +200,9 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
     final isPlayerLandscape = !kIsWeb &&
         _currentIndex == _playerTabIndex &&
         orientation == Orientation.landscape;
-    final hideChrome = isPlayerLandscape || isInPipMode;
+    final isPlayerExpanded =
+        _currentIndex == _playerTabIndex && _isPlayerExpanded;
+    final hideChrome = isPlayerLandscape || isInPipMode || isPlayerExpanded;
     _syncSystemUiMode(isPlayerLandscape && !isInPipMode);
 
     final pages = <Widget>[
@@ -211,6 +214,11 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
         isActiveTab: _currentIndex == _playerTabIndex,
         onExitFullscreen: _exitLandscapeFullscreen,
         onSearchQuery: _handleSearchFromPlayer,
+        onExpandedChanged: (expanded) {
+          if (mounted && _isPlayerExpanded != expanded) {
+            setState(() => _isPlayerExpanded = expanded);
+          }
+        },
       ),
       SubscriptionsFeedScreen(
         library: _library,
