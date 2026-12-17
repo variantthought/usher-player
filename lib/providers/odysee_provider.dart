@@ -22,6 +22,27 @@ class OdyseeProvider {
         'User-Agent': _browserUserAgent,
       };
 
+  /// Fetches recent ongoing video uploads across Odysee, sorted newest-first
+  /// by release_time, paginated by [page].
+  Future<List<VideoItem>> fetchRecentVideos({
+    int limit = 10,
+    int page = 1,
+  }) async {
+    if (limit <= 0) return const [];
+    final safePage = page < 1 ? 1 : page;
+    final params = <String, dynamic>{
+      'page': safePage,
+      'page_size': limit,
+      'claim_type': const ['stream'],
+      'stream_types': const ['video'],
+      'order_by': const ['release_time'],
+      'has_source': true,
+      'no_totals': true,
+    };
+
+    return _executeClaimSearch(params, maxItems: limit);
+  }
+
   /// Searches Odysee videos by keyword, sorted newest-first by release_time.
   Future<List<VideoItem>> searchVideos(
     String query, {
@@ -29,7 +50,9 @@ class OdyseeProvider {
     int page = 1,
   }) async {
     final trimmed = query.trim();
-    if (trimmed.isEmpty) return const [];
+    if (trimmed.isEmpty) {
+      return fetchRecentVideos(limit: limit, page: page);
+    }
 
     final safePage = page < 1 ? 1 : page;
     final params = <String, dynamic>{

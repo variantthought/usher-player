@@ -298,6 +298,175 @@ void main() {
       ]);
     });
 
+    test(
+        'interleaveProviderBuckets places provider favorites at top of own bucket and skips dry providers seamlessly',
+        () {
+      final favorites = [
+        FavoriteChannel(
+          id: FavoriteChannel.buildId(
+            platform: VideoPlatform.youtube,
+            channelId: 'UC_FAV_YT',
+          ),
+          name: 'Fav YT',
+          channelId: 'UC_FAV_YT',
+          platform: VideoPlatform.youtube,
+        ),
+        FavoriteChannel(
+          id: FavoriteChannel.buildId(
+            platform: VideoPlatform.odysee,
+            channelId: 'od_fav_claim',
+          ),
+          name: 'Fav Odysee',
+          channelId: 'od_fav_claim',
+          platform: VideoPlatform.odysee,
+        ),
+      ];
+
+      final items = [
+        // Newer non-favorite YouTube videos
+        VideoItem(
+          id: 'yt_new',
+          title: 'YT Non-Fav Newest',
+          channelName: 'Random YT',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=yt_new',
+          publishedAt: DateTime.utc(2026, 12, 16, 12),
+        ),
+        // Older ★ Favorite YouTube uploads (should sit at top of YouTube bucket)
+        VideoItem(
+          id: 'yt_fav_2',
+          title: 'YT Fav Older',
+          channelName: 'Fav YT',
+          channelId: 'UC_FAV_YT',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=yt_fav_2',
+          publishedAt: DateTime.utc(2026, 12, 14, 10),
+        ),
+        VideoItem(
+          id: 'yt_fav_1',
+          title: 'YT Fav Newer',
+          channelName: 'Fav YT',
+          channelId: 'UC_FAV_YT',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=yt_fav_1',
+          publishedAt: DateTime.utc(2026, 12, 15, 10),
+        ),
+        // PeerTube has only 1 item (should emit 1 and move straight to Odysee)
+        VideoItem(
+          id: 'pt_only',
+          title: 'PT Only',
+          channelName: 'PT Ch',
+          source: VideoPlatform.peertube,
+          originalUrl: 'https://peertube.tv/w/pt_only',
+          publishedAt: DateTime.utc(2026, 12, 16, 11),
+        ),
+        // Odysee has 1 favorite + 2 non-favorites
+        VideoItem(
+          id: 'od_new',
+          title: 'OD Non-Fav Newest',
+          channelName: 'Random OD',
+          source: VideoPlatform.odysee,
+          originalUrl: 'https://odysee.com/od_new:1',
+          publishedAt: DateTime.utc(2026, 12, 16, 10),
+        ),
+        VideoItem(
+          id: 'od_fav_1',
+          title: 'OD Fav',
+          channelName: 'Fav Odysee',
+          channelId: 'od_fav_claim',
+          source: VideoPlatform.odysee,
+          originalUrl: 'https://odysee.com/od_fav_1:1',
+          publishedAt: DateTime.utc(2026, 12, 10, 10),
+        ),
+        VideoItem(
+          id: 'od_old',
+          title: 'OD Non-Fav Older',
+          channelName: 'Random OD 2',
+          source: VideoPlatform.odysee,
+          originalUrl: 'https://odysee.com/od_old:2',
+          publishedAt: DateTime.utc(2026, 12, 9, 10),
+        ),
+        // Archive has 0 items (dry provider — skipped seamlessly)
+      ];
+
+      final mixed = LocalRecommendationService.interleaveProviderBuckets(
+        items,
+        maxConsecutivePerProvider: 2,
+        favorites: favorites,
+      );
+
+      expect(mixed.map((v) => v.id).toList(), [
+        'yt_fav_1',
+        'yt_fav_2',
+        'pt_only',
+        'od_fav_1',
+        'od_new',
+        'yt_new',
+        'od_old',
+      ]);
+    });
+
+    test('capPerChannelItems respects existingItems across Load More pages',
+        () {
+      final favorites = [
+        FavoriteChannel(
+          id: FavoriteChannel.buildId(
+            platform: VideoPlatform.youtube,
+            channelId: 'UC_FAV',
+          ),
+          name: 'Fav Channel',
+          channelId: 'UC_FAV',
+          platform: VideoPlatform.youtube,
+        ),
+      ];
+
+      const page1 = [
+        VideoItem(
+          id: '1',
+          title: 'Fav Upload 1',
+          channelName: 'Fav Channel',
+          channelId: 'UC_FAV',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=1',
+        ),
+        VideoItem(
+          id: '2',
+          title: 'Fav Upload 2',
+          channelName: 'Fav Channel',
+          channelId: 'UC_FAV',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=2',
+        ),
+      ];
+
+      const page2 = [
+        VideoItem(
+          id: '3',
+          title: 'Fav Search Hit 3 (must be capped)',
+          channelName: 'Fav Channel',
+          channelId: 'UC_FAV',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=3',
+        ),
+        VideoItem(
+          id: '4',
+          title: 'Other Creator Page 2',
+          channelName: 'Other Creator',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=4',
+        ),
+      ];
+
+      final cappedPage2 = LocalRecommendationService.capPerChannelItems(
+        page2,
+        favorites,
+        maxPerChannel: 2,
+        existingItems: page1,
+      );
+
+      expect(cappedPage2.map((v) => v.id).toList(), ['4']);
+    });
+
     test('BlockedChannel round-trips through JSON cleanly', () {
       final blocked = BlockedChannel(
         id: BlockedChannel.buildId(

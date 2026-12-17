@@ -18,7 +18,11 @@
     "*://*.youtube-nocookie.com/*",
     "*://*.youtube.com/*",
     "https://archive.org/*",
-    "https://*.archive.org/*"
+    "https://*.archive.org/*",
+    "https://pipedapi.kavin.rocks/*",
+    "https://api.na-backend.odysee.com/*",
+    "https://yewtu.be/*",
+    "https://invidious.nerdvpn.de/*"
   ],
   "declarative_net_request": {
     "rule_resources": [

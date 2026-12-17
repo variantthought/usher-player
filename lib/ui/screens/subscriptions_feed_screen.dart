@@ -47,6 +47,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   String _selectedPlatform = 'all';
   String _activeTopicLabel = '';
   String _activeSearchQuery = '';
+  bool _isFreshBrowseFeed = false;
 
   @override
   void initState() {
@@ -154,9 +155,13 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
 
     try {
       final queryText = (explicitQuery ?? _searchController.text).trim();
-      final topic = _recommendationService.deriveQueryFromHistory(
-        explicitQuery: queryText,
-      );
+      final isFreshBrowse =
+          queryText.isEmpty && !_recommendationService.hasLocalTasteSignals;
+      final topic = isFreshBrowse
+          ? 'Fresh uploads from enabled providers'
+          : _recommendationService.deriveQueryFromHistory(
+              explicitQuery: queryText,
+            );
       final connectedHosts = await _getConnectedPeerTubeHosts();
 
       final results = await _recommendationService.fetchFeed(
@@ -200,7 +205,8 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       }
 
       // Enforce newest-first per channel cap (max 2 per channel globally) and
-      // provider-balanced interleaving (max 2 consecutive cards per provider).
+      // provider-balanced 2-by-2 interleaving with ★ Favorites at top of each
+      // provider's own bucket.
       LocalRecommendationService.sortNewestFirst(combined);
       final cappedCombined = LocalRecommendationService.capPerChannelItems(
         combined,
@@ -212,6 +218,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         cappedCombined,
         maxConsecutivePerProvider: 2,
         dislikedTopics: widget.library.dislikedTopics,
+        favorites: widget.library.favoriteChannels,
       );
 
       if (!mounted || generation != _loadGeneration) return;
@@ -219,6 +226,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         _items = balancedCombined;
         _activeTopicLabel = topic;
         _activeSearchQuery = queryText;
+        _isFreshBrowseFeed = isFreshBrowse;
         _currentPage = 1;
         _hasMoreResults =
             _selectedPlatform != 'twitch' && balancedCombined.isNotEmpty;
@@ -282,10 +290,30 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         return;
       }
 
-      final balancedPage = LocalRecommendationService.interleaveProviderBuckets(
+      // Enforce global max-2-per-channel across ALL loaded pages so Load More
+      // keyword results never append a 3rd or 4th video from any favorite or
+      // already-capped channel.
+      LocalRecommendationService.sortNewestFirst(freshItems);
+      final cappedFresh = LocalRecommendationService.capPerChannelItems(
         freshItems,
+        widget.library.favoriteChannels,
+        maxPerChannel: LocalRecommendationService.favoriteChannelUploadLimit,
+        existingItems: _items,
+      );
+
+      if (cappedFresh.isEmpty) {
+        setState(() {
+          _isLoadingMore = false;
+          _hasMoreResults = false;
+        });
+        return;
+      }
+
+      final balancedPage = LocalRecommendationService.interleaveProviderBuckets(
+        cappedFresh,
         maxConsecutivePerProvider: 2,
         dislikedTopics: widget.library.dislikedTopics,
+        favorites: widget.library.favoriteChannels,
       );
 
       setState(() {
@@ -737,8 +765,10 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      _searchController.text.trim().isEmpty
-                          ? 'Suggested from local history: "$_activeTopicLabel"'
+                      _activeSearchQuery.isEmpty
+                          ? (_isFreshBrowseFeed
+                              ? _activeTopicLabel
+                              : 'Suggested from local history: "$_activeTopicLabel"')
                           : 'Results for: $_activeTopicLabel',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,

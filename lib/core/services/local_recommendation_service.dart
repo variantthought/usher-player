@@ -20,9 +20,9 @@ class LocalRecommendationService {
   static const String _defaultFallbackQuery = 'open source documentary';
 
   static const List<String> _invidiousInstances = [
-    'https://inv.nadeko.net',
     'https://yewtu.be',
     'https://invidious.nerdvpn.de',
+    'https://inv.nadeko.net',
     'https://inv.perditum.com',
     'https://iv.datura.network',
   ];
@@ -249,15 +249,22 @@ class LocalRecommendationService {
   }
 
   /// Enforces a strict global per-channel counter across the entire merged Feed
-  /// so no channel (starred ★ Favorite or general search) exceeds maxPerChannel.
+  /// (including previously loaded pages via [existingItems]) so no channel
+  /// (starred ★ Favorite or general search) exceeds [maxPerChannel].
   static List<VideoItem> capPerChannelItems(
     List<VideoItem> items,
     List<FavoriteChannel> favorites, {
     int maxPerChannel = favoriteChannelUploadLimit,
+    Iterable<VideoItem> existingItems = const [],
   }) {
     if (items.isEmpty || maxPerChannel <= 0) return const [];
 
     final channelCounts = <String, int>{};
+    for (final existing in existingItems) {
+      final key = _canonicalChannelKey(existing, favorites);
+      channelCounts[key] = (channelCounts[key] ?? 0) + 1;
+    }
+
     final capped = <VideoItem>[];
 
     for (final item in items) {
@@ -387,13 +394,17 @@ class LocalRecommendationService {
   }
 
   /// Sorts each active provider bucket (YouTube, PeerTube, Odysee, Archive,
-  /// etc.) newest-first (publishedAt descending) independently, downranking
-  /// disliked topics, then applies strict 2-by-2 round-robin rotation across
-  /// enabled providers (`2 YouTube -> 2 PeerTube -> 2 Odysee -> 2 Archive -> repeat`).
+  /// etc.) newest-first (publishedAt descending) independently — placing that
+  /// provider's ★ Favorite channel uploads at the top of its own bucket and
+  /// downranking disliked topics below — then applies fair 2-by-2 round-robin
+  /// rotation across enabled providers
+  /// (`2 YouTube -> 2 PeerTube -> 2 Odysee -> 2 Archive -> repeat`), skipping
+  /// dry providers seamlessly without dropping any remaining items.
   static List<VideoItem> interleaveProviderBuckets(
     List<VideoItem> items, {
     int maxConsecutivePerProvider = 2,
     Iterable<String> dislikedTopics = const [],
+    List<FavoriteChannel> favorites = const [],
   }) {
     if (items.length <= 1) return List<VideoItem>.from(items);
 
@@ -408,10 +419,28 @@ class LocalRecommendationService {
       buckets.putIfAbsent(key, () => <VideoItem>[]).add(item);
     }
 
-    // Sort each provider bucket independently: non-disliked before disliked,
-    // and strictly newest-first (publishedAt descending) within each tier.
+    // Sort each provider bucket independently:
+    // 1. That provider's ★ Favorite channel uploads at the top (newest-first).
+    // 2. Non-favorite items below (non-disliked before disliked, newest-first).
     for (final list in buckets.values) {
       list.sort((a, b) {
+        if (favorites.isNotEmpty) {
+          final aFav = _findMatchingFavoriteChannel(a, favorites) != null;
+          final bFav = _findMatchingFavoriteChannel(b, favorites) != null;
+          if (aFav != bFav) {
+            return aFav ? -1 : 1;
+          }
+          if (aFav && bFav) {
+            final aTime = a.publishedAt;
+            final bTime = b.publishedAt;
+            if (aTime != null && bTime != null) {
+              return bTime.compareTo(aTime);
+            }
+            if (bTime != null) return 1;
+            if (aTime != null) return -1;
+            return 0;
+          }
+        }
         final aDisliked = _matchesAnyDislikedTopic(a, dislikedSet);
         final bDisliked = _matchesAnyDislikedTopic(b, dislikedSet);
         if (aDisliked != bDisliked) {
@@ -702,6 +731,12 @@ class LocalRecommendationService {
   static const int providerPageLimit = 25;
 
   final Map<String, String> _pipedNextPageTokens = <String, String>{};
+  bool _lastBrowseUsedYouTubeTrending = false;
+
+  bool get hasLocalTasteSignals =>
+      library.history.isNotEmpty ||
+      library.bookmarks.isNotEmpty ||
+      library.boostedTopics.isNotEmpty;
 
   Future<List<VideoItem>> fetchFeed({
     String? query,
@@ -710,7 +745,13 @@ class LocalRecommendationService {
     int page = 1,
   }) async {
     final safePage = page < 1 ? 1 : page;
+    if (safePage == 1) {
+      _pipedNextPageTokens.clear();
+      _lastBrowseUsedYouTubeTrending = false;
+    }
+
     final hasExplicitQuery = query != null && query.trim().isNotEmpty;
+    final isFreshGlobalBrowse = !hasExplicitQuery && !hasLocalTasteSignals;
     final effectiveQuery = deriveQueryFromHistory(explicitQuery: query);
     final quotedPhrases = hasExplicitQuery
         ? extractQuotedPhrases(effectiveQuery)
@@ -724,13 +765,23 @@ class LocalRecommendationService {
 
     if ((normalizedFilter == 'all' || normalizedFilter == 'youtube') &&
         library.isProviderEnabled('youtube')) {
-      topicFutures.add(
-        _searchYouTubeMirrors(
-          upstreamQuery,
-          limit: providerPageLimit,
-          page: safePage,
-        ),
-      );
+      if (isFreshGlobalBrowse) {
+        topicFutures.add(
+          _fetchYouTubeFreshBrowse(
+            fallbackQuery: upstreamQuery,
+            limit: providerPageLimit,
+            page: safePage,
+          ),
+        );
+      } else {
+        topicFutures.add(
+          _searchYouTubeMirrors(
+            upstreamQuery,
+            limit: providerPageLimit,
+            page: safePage,
+          ),
+        );
+      }
     }
     if ((normalizedFilter == 'all' || normalizedFilter == 'peertube') &&
         library.isProviderEnabled('peertube')) {
@@ -739,7 +790,7 @@ class LocalRecommendationService {
           : _defaultPeerTubeHosts;
       topicFutures.add(
         _searchPeerTube(
-          upstreamQuery,
+          isFreshGlobalBrowse ? '' : upstreamQuery,
           hosts,
           limit: providerPageLimit,
           page: safePage,
@@ -749,22 +800,37 @@ class LocalRecommendationService {
     if ((normalizedFilter == 'all' || normalizedFilter == 'odysee') &&
         library.isProviderEnabled('odysee')) {
       topicFutures.add(
-        _odyseeProvider.searchVideos(
-          upstreamQuery,
-          limit: providerPageLimit,
-          page: safePage,
-        ),
+        isFreshGlobalBrowse
+            ? _odyseeProvider
+                .fetchRecentVideos(
+                  limit: providerPageLimit,
+                  page: safePage,
+                )
+                .then((items) async {
+                  if (items.isNotEmpty) return items;
+                  return _odyseeProvider.searchVideos(
+                    upstreamQuery,
+                    limit: providerPageLimit,
+                    page: safePage,
+                  );
+                })
+            : _odyseeProvider.searchVideos(
+                upstreamQuery,
+                limit: providerPageLimit,
+                page: safePage,
+              ),
       );
     }
-    // Query Internet Archive in both default "All" browse and active "All"
-    // searches (as well as the dedicated "Archive" chip) whenever enabled.
+    // Always include Internet Archive in both default "All" browse and active
+    // "All" searches (as well as the dedicated "Archive" chip) whenever enabled.
     if ((normalizedFilter == 'all' || normalizedFilter == 'archive') &&
         library.isProviderEnabled('archive')) {
       topicFutures.add(
         _searchInternetArchive(
-          effectiveQuery,
+          isFreshGlobalBrowse ? '' : effectiveQuery,
           rows: providerPageLimit,
           page: safePage,
+          sortByNewest: !hasExplicitQuery,
         ),
       );
     }
@@ -825,7 +891,7 @@ class LocalRecommendationService {
     }
 
     // Sort newest-first before applying the strict global max-2-per-channel cap
-    // so each channel retains its 2 freshest uploads across the entire Feed.
+    // so each channel (favorite or general) retains strictly its 2 freshest uploads.
     sortNewestFirst(filtered);
     final capped = capPerChannelItems(
       filtered,
@@ -833,13 +899,15 @@ class LocalRecommendationService {
       maxPerChannel: favoriteChannelUploadLimit,
     );
 
-    // Sort each provider bucket newest-first independently and apply strict
-    // 2-by-2 round-robin rotation across enabled providers
+    // Sort each provider bucket newest-first independently (with that provider's
+    // ★ Favorite uploads at the top of its own bucket) and apply fair 2-by-2
+    // round-robin rotation across enabled providers
     // (2 YouTube -> 2 PeerTube -> 2 Odysee -> 2 Archive -> repeat).
     return interleaveProviderBuckets(
       capped,
       maxConsecutivePerProvider: 2,
       dislikedTopics: library.dislikedTopics,
+      favorites: library.favoriteChannels,
     );
   }
 
@@ -898,7 +966,6 @@ class LocalRecommendationService {
         if (slug.isEmpty || !seenTwitchSlugs.add(slug)) continue;
       }
       favorites.add(channel);
-      if (favorites.length >= 12) break;
     }
     if (favorites.isEmpty) return const [];
 
@@ -909,9 +976,10 @@ class LocalRecommendationService {
     final allUploads = <VideoItem>[];
     final seenUrls = <String>{};
     for (final list in perChannelLists) {
-      final eligible = library.includeShorts
-          ? list
-          : list.where((item) => !isShortVideo(item));
+      final eligible = (library.includeShorts
+              ? List<VideoItem>.from(list)
+              : list.where((item) => !isShortVideo(item)).toList());
+      sortNewestFirst(eligible);
       for (final item in eligible.take(favoriteChannelUploadLimit)) {
         if (seenUrls.add(item.originalUrl)) {
           allUploads.add(item);
@@ -1394,11 +1462,12 @@ class LocalRecommendationService {
               isPossibleAi: possibleAi,
             ),
           );
-          if (results.length >= favoriteChannelUploadLimit) break;
         }
 
         if (results.isNotEmpty) {
-          return await _backfillYouTubeRssDurations(results, channelId);
+          sortNewestFirst(results);
+          final latestTwo = results.take(favoriteChannelUploadLimit).toList();
+          return await _backfillYouTubeRssDurations(latestTwo, channelId);
         }
       }
     } catch (_) {}
@@ -1442,25 +1511,25 @@ class LocalRecommendationService {
             description: description,
             tags: tags,
           );
-          results.add(
-            VideoItem(
-              id: 'yt_$videoId',
-              title: title,
-              channelName: author,
-              channelId: channelId,
-              thumbnailUrl: thumb,
-              originalUrl: 'https://www.youtube.com/watch?v=$videoId',
-              duration: duration,
-              publishedAt: publishedAt,
-              description: description,
-              tags: tags,
-              source: VideoPlatform.youtube,
-              isPossibleAi: possibleAi,
-            ),
+          final candidate = VideoItem(
+            id: 'yt_$videoId',
+            title: title,
+            channelName: author,
+            channelId: channelId,
+            thumbnailUrl: thumb,
+            originalUrl: 'https://www.youtube.com/watch?v=$videoId',
+            duration: duration,
+            publishedAt: publishedAt,
+            description: description,
+            tags: tags,
+            source: VideoPlatform.youtube,
+            isPossibleAi: possibleAi,
           );
-          if (results.length >= favoriteChannelUploadLimit) break;
+          if (!library.includeShorts && isShortVideo(candidate)) continue;
+          results.add(candidate);
         }
-        return results;
+        sortNewestFirst(results);
+        return results.take(favoriteChannelUploadLimit).toList();
       } catch (_) {
         return const <VideoItem>[];
       }
@@ -1797,11 +1866,12 @@ class LocalRecommendationService {
     if (host.isEmpty || handle.isEmpty) return const [];
 
     try {
+      final fetchCount = library.includeShorts ? favoriteChannelUploadLimit : 8;
       final uri = Uri.https(
         host,
         '/api/v1/video-channels/$handle/videos',
         {
-          'count': '$favoriteChannelUploadLimit',
+          'count': '$fetchCount',
           'sort': '-publishedAt',
         },
       );
@@ -1817,16 +1887,16 @@ class LocalRecommendationService {
       for (final raw in data) {
         final parsed = _parsePeerTubeSearchItem(raw, fallbackHost: host);
         if (parsed != null) {
-          results.add(
-            parsed.copyWith(
-              channelId: parsed.channelId ?? handle,
-              instanceHost: parsed.instanceHost ?? host,
-            ),
+          final enriched = parsed.copyWith(
+            channelId: parsed.channelId ?? handle,
+            instanceHost: parsed.instanceHost ?? host,
           );
+          if (!library.includeShorts && isShortVideo(enriched)) continue;
+          results.add(enriched);
         }
-        if (results.length >= favoriteChannelUploadLimit) break;
       }
-      return results;
+      sortNewestFirst(results);
+      return results.take(favoriteChannelUploadLimit).toList();
     } catch (_) {
       return const [];
     }
@@ -1834,15 +1904,21 @@ class LocalRecommendationService {
 
   Future<List<VideoItem>> _fetchOdyseeChannelUploads(
     FavoriteChannel channel,
-  ) {
+  ) async {
     final target = channel.channelId.trim().isNotEmpty
         ? channel.channelId.trim()
         : channel.name.trim();
-    if (target.isEmpty) return Future.value(const []);
-    return _odyseeProvider.fetchLatestForChannel(
+    if (target.isEmpty) return const [];
+    final fetchCount = library.includeShorts ? favoriteChannelUploadLimit : 8;
+    final items = await _odyseeProvider.fetchLatestForChannel(
       target,
-      limit: favoriteChannelUploadLimit,
+      limit: fetchCount,
     );
+    final eligible = library.includeShorts
+        ? List<VideoItem>.from(items)
+        : items.where((item) => !isShortVideo(item)).toList();
+    sortNewestFirst(eligible);
+    return eligible.take(favoriteChannelUploadLimit).toList();
   }
 
   Future<List<VideoItem>> _fetchArchiveOrgCreatorUploads(
@@ -1855,6 +1931,7 @@ class LocalRecommendationService {
     if (sanitized.isEmpty) return const [];
 
     try {
+      final fetchCount = library.includeShorts ? favoriteChannelUploadLimit : 8;
       final uri = Uri.https(
         'archive.org',
         '/advancedsearch.php',
@@ -1873,7 +1950,7 @@ class LocalRecommendationService {
             'subject',
           ],
           'sort[]': 'addeddate desc',
-          'rows': '$favoriteChannelUploadLimit',
+          'rows': '$fetchCount',
           'page': '1',
           'output': 'json',
         },
@@ -1910,26 +1987,26 @@ class LocalRecommendationService {
           tags: tags,
         );
 
-        results.add(
-          VideoItem(
-            id: 'ia_$identifier',
-            title: title,
-            channelName: creator,
-            channelId: channel.channelId,
-            thumbnailUrl: 'https://archive.org/services/img/$identifier',
-            originalUrl: 'https://archive.org/details/$identifier',
-            instanceHost: 'archive.org',
-            duration: duration,
-            publishedAt: _parseFlexibleDate(rawDate),
-            description: description,
-            tags: tags,
-            source: VideoPlatform.directStream,
-            isPossibleAi: possibleAi,
-          ),
+        final candidate = VideoItem(
+          id: 'ia_$identifier',
+          title: title,
+          channelName: creator,
+          channelId: channel.channelId,
+          thumbnailUrl: 'https://archive.org/services/img/$identifier',
+          originalUrl: 'https://archive.org/details/$identifier',
+          instanceHost: 'archive.org',
+          duration: duration,
+          publishedAt: _parseFlexibleDate(rawDate),
+          description: description,
+          tags: tags,
+          source: VideoPlatform.directStream,
+          isPossibleAi: possibleAi,
         );
-        if (results.length >= favoriteChannelUploadLimit) break;
+        if (!library.includeShorts && isShortVideo(candidate)) continue;
+        results.add(candidate);
       }
-      return results;
+      sortNewestFirst(results);
+      return results.take(favoriteChannelUploadLimit).toList();
     } catch (_) {
       return const [];
     }
@@ -2012,15 +2089,102 @@ class LocalRecommendationService {
     }
   }
 
+  Future<List<VideoItem>> _fetchYouTubeFreshBrowse({
+    required String fallbackQuery,
+    int limit = 25,
+    int page = 1,
+  }) async {
+    final safePage = page < 1 ? 1 : page;
+    if (safePage == 1) {
+      final trending = await _fetchYouTubeTrendingMirrors(limit: limit);
+      if (trending.isNotEmpty) {
+        _lastBrowseUsedYouTubeTrending = true;
+        return trending;
+      }
+      _lastBrowseUsedYouTubeTrending = false;
+      return _searchYouTubeMirrors(
+        fallbackQuery,
+        limit: limit,
+        page: 1,
+        sortByDate: true,
+      );
+    }
+
+    final searchPage = _lastBrowseUsedYouTubeTrending ? safePage - 1 : safePage;
+    return _searchYouTubeMirrors(
+      fallbackQuery,
+      limit: limit,
+      page: searchPage < 1 ? 1 : searchPage,
+      sortByDate: true,
+    );
+  }
+
+  Future<List<VideoItem>> _fetchYouTubeTrendingMirrors({
+    int limit = 25,
+  }) async {
+    final batch = <Future<List<VideoItem>>>[
+      ..._invidiousInstances.take(3).map(
+            (b) => _queryInvidiousTrending(b, limit: limit),
+          ),
+      ..._pipedInstances.take(3).map(
+            (b) => _queryPipedTrending(b, limit: limit),
+          ),
+    ];
+    return _firstNonEmpty(batch);
+  }
+
+  Future<List<VideoItem>> _queryInvidiousTrending(
+    String base, {
+    int limit = 25,
+  }) async {
+    try {
+      final uri = Uri.parse('$base/api/v1/trending');
+      final res = await http
+          .get(uri, headers: _headers)
+          .timeout(const Duration(seconds: 5));
+      if (res.statusCode != 200) return const [];
+      final items = jsonDecode(res.body);
+      if (items is! List) return const [];
+      return _parseInvidiousVideoList(items, limit: limit);
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<List<VideoItem>> _queryPipedTrending(
+    String base, {
+    int limit = 25,
+  }) async {
+    try {
+      final uri = Uri.parse('$base/trending?region=US');
+      final res = await http
+          .get(uri, headers: _headers)
+          .timeout(const Duration(seconds: 5));
+      if (res.statusCode != 200) return const [];
+      final items = jsonDecode(res.body);
+      if (items is! List) return const [];
+      return _parsePipedVideoList(items, limit: limit);
+    } catch (_) {
+      return const [];
+    }
+  }
+
   Future<List<VideoItem>> _searchYouTubeMirrors(
     String query, {
     int limit = 10,
     int page = 1,
+    bool sortByDate = false,
   }) async {
     // 1. Race primary healthy Invidious and Piped mirrors in parallel
     final primaryBatch = <Future<List<VideoItem>>>[
       ..._invidiousInstances.take(3).map(
-            (b) => _queryInvidiousMirror(b, query, limit: limit, page: page),
+            (b) => _queryInvidiousMirror(
+              b,
+              query,
+              limit: limit,
+              page: page,
+              sortByDate: sortByDate,
+            ),
           ),
       ..._pipedInstances.take(3).map(
             (b) => _queryPipedMirror(b, query, limit: limit, page: page),
@@ -2033,13 +2197,25 @@ class LocalRecommendationService {
     final dynamicInvidious = await _fetchHealthyInvidiousMirrors();
     final fallbackBatch = <Future<List<VideoItem>>>[
       ..._invidiousInstances.skip(3).map(
-            (b) => _queryInvidiousMirror(b, query, limit: limit, page: page),
+            (b) => _queryInvidiousMirror(
+              b,
+              query,
+              limit: limit,
+              page: page,
+              sortByDate: sortByDate,
+            ),
           ),
       ..._pipedInstances.skip(3).map(
             (b) => _queryPipedMirror(b, query, limit: limit, page: page),
           ),
       ...dynamicInvidious.map(
-            (b) => _queryInvidiousMirror(b, query, limit: limit, page: page),
+            (b) => _queryInvidiousMirror(
+              b,
+              query,
+              limit: limit,
+              page: page,
+              sortByDate: sortByDate,
+            ),
           ),
     ];
     return _firstNonEmpty(fallbackBatch);
@@ -2047,6 +2223,65 @@ class LocalRecommendationService {
 
   String _pipedTokenKey(String base, String query, int page) =>
       '$base|${query.trim().toLowerCase()}|$page';
+
+  List<VideoItem> _parsePipedVideoList(
+    List<dynamic> items, {
+    required int limit,
+  }) {
+    final results = <VideoItem>[];
+    for (final raw in items) {
+      if (raw is! Map<String, dynamic>) continue;
+      final urlPath = raw['url']?.toString() ?? '';
+      final match = RegExp(r'[?&]v=([a-zA-Z0-9_-]{11})').firstMatch(urlPath);
+      final videoId = match?.group(1);
+      if (videoId == null || videoId.isEmpty) continue;
+
+      final title = raw['title']?.toString().trim() ?? 'YouTube Video';
+      final uploader = raw['uploaderName']?.toString().trim() ?? 'YouTube';
+      final uploaderUrl = raw['uploaderUrl']?.toString().trim() ?? '';
+      final channelMatch =
+          RegExp(r'/channel/(UC[a-zA-Z0-9_-]{22})').firstMatch(uploaderUrl);
+      final channelId = channelMatch?.group(1);
+      final rawThumb = raw['thumbnail']?.toString().trim() ?? '';
+      final thumb = rawThumb.startsWith('http')
+          ? rawThumb
+          : 'https://i.ytimg.com/vi/$videoId/hqdefault.jpg';
+
+      final duration = _parseFlexibleDuration(raw['duration']);
+      final uploadedRaw = raw['uploaded'];
+      final publishedAt = (uploadedRaw is num && uploadedRaw > 0)
+          ? DateTime.fromMillisecondsSinceEpoch(
+              uploadedRaw < 100000000000
+                  ? uploadedRaw.round() * 1000
+                  : uploadedRaw.round(),
+              isUtc: true,
+            )
+          : _parseRelativeDateText(raw['uploadedDate']?.toString());
+      final description = raw['shortDescription']?.toString().trim();
+      final possibleAi = AiContentDetector.isPossibleAiMetadata(
+        title: title,
+        description: description,
+      );
+
+      results.add(
+        VideoItem(
+          id: 'yt_$videoId',
+          title: title,
+          channelName: uploader,
+          channelId: channelId,
+          thumbnailUrl: thumb,
+          originalUrl: 'https://www.youtube.com/watch?v=$videoId',
+          duration: duration,
+          publishedAt: publishedAt,
+          description: description,
+          source: VideoPlatform.youtube,
+          isPossibleAi: possibleAi,
+        ),
+      );
+      if (results.length >= limit) break;
+    }
+    return results;
+  }
 
   Future<List<VideoItem>> _queryPipedMirror(
     String base,
@@ -2085,62 +2320,62 @@ class LocalRecommendationService {
           ? (decoded['items'] as List<dynamic>? ?? const [])
           : const [];
 
-      final results = <VideoItem>[];
-      for (final raw in items) {
-        if (raw is! Map<String, dynamic>) continue;
-        final urlPath = raw['url']?.toString() ?? '';
-        final match = RegExp(r'[?&]v=([a-zA-Z0-9_-]{11})').firstMatch(urlPath);
-        final videoId = match?.group(1);
-        if (videoId == null || videoId.isEmpty) continue;
-
-        final title = raw['title']?.toString().trim() ?? 'YouTube Video';
-        final uploader = raw['uploaderName']?.toString().trim() ?? 'YouTube';
-        final uploaderUrl = raw['uploaderUrl']?.toString().trim() ?? '';
-        final channelMatch =
-            RegExp(r'/channel/(UC[a-zA-Z0-9_-]{22})').firstMatch(uploaderUrl);
-        final channelId = channelMatch?.group(1);
-        final rawThumb = raw['thumbnail']?.toString().trim() ?? '';
-        final thumb = rawThumb.startsWith('http')
-            ? rawThumb
-            : 'https://i.ytimg.com/vi/$videoId/hqdefault.jpg';
-
-        final duration = _parseFlexibleDuration(raw['duration']);
-        final uploadedRaw = raw['uploaded'];
-        final publishedAt = (uploadedRaw is num && uploadedRaw > 0)
-            ? DateTime.fromMillisecondsSinceEpoch(
-                uploadedRaw < 100000000000
-                    ? uploadedRaw.round() * 1000
-                    : uploadedRaw.round(),
-                isUtc: true,
-              )
-            : _parseRelativeDateText(raw['uploadedDate']?.toString());
-        final description = raw['shortDescription']?.toString().trim();
-        final possibleAi = AiContentDetector.isPossibleAiMetadata(
-          title: title,
-          description: description,
-        );
-
-        results.add(
-          VideoItem(
-            id: 'yt_$videoId',
-            title: title,
-            channelName: uploader,
-            channelId: channelId,
-            thumbnailUrl: thumb,
-            originalUrl: 'https://www.youtube.com/watch?v=$videoId',
-            duration: duration,
-            publishedAt: publishedAt,
-            description: description,
-            source: VideoPlatform.youtube,
-            isPossibleAi: possibleAi,
-          ),
-        );
-        if (results.length >= limit) break;
-      }
-      return results;
+      return _parsePipedVideoList(items, limit: limit);
     } catch (_) {
       return const [];
     }
+  }
+
+  List<VideoItem> _parseInvidiousVideoList(
+    List<dynamic> items, {
+    required int limit,
+  }) {
+    final results = <VideoItem>[];
+    for (final raw in items) {
+      if (raw is! Map<String, dynamic>) continue;
+      final videoId = raw['videoId']?.toString().trim() ?? '';
+      if (videoId.isEmpty) continue;
+
+      final title = raw['title']?.toString().trim() ?? 'YouTube Video';
+      final author = raw['author']?.toString().trim() ?? 'YouTube';
+      final authorId = raw['authorId']?.toString().trim();
+      final thumb = _extractInvidiousThumb(raw, videoId);
+      final duration = _parseFlexibleDuration(raw['lengthSeconds']);
+      final publishedSec = raw['published'];
+      final publishedAt = (publishedSec is num && publishedSec > 0)
+          ? DateTime.fromMillisecondsSinceEpoch(
+              publishedSec.round() * 1000,
+              isUtc: true,
+            )
+          : _parseRelativeDateText(raw['publishedText']?.toString());
+      final description = raw['description']?.toString().trim();
+      final tags = _parseStringList(raw['keywords']);
+      final possibleAi = AiContentDetector.isPossibleAiMetadata(
+        title: title,
+        description: description,
+        tags: tags,
+      );
+
+      results.add(
+        VideoItem(
+          id: 'yt_$videoId',
+          title: title,
+          channelName: author,
+          channelId:
+              (authorId != null && authorId.isNotEmpty) ? authorId : null,
+          thumbnailUrl: thumb,
+          originalUrl: 'https://www.youtube.com/watch?v=$videoId',
+          duration: duration,
+          publishedAt: publishedAt,
+          description: description,
+          tags: tags,
+          source: VideoPlatform.youtube,
+          isPossibleAi: possibleAi,
+        ),
+      );
+      if (results.length >= limit) break;
+    }
+    return results;
   }
 
   Future<List<VideoItem>> _queryInvidiousMirror(
@@ -2148,12 +2383,14 @@ class LocalRecommendationService {
     String query, {
     int limit = 10,
     int page = 1,
+    bool sortByDate = false,
   }) async {
     final encoded = Uri.encodeQueryComponent(query);
     final safePage = page < 1 ? 1 : page;
+    final sortSuffix = sortByDate ? '&sort_by=upload_date' : '';
     try {
       final uri = Uri.parse(
-        '$base/api/v1/search?q=$encoded&type=video&page=$safePage',
+        '$base/api/v1/search?q=$encoded&type=video$sortSuffix&page=$safePage',
       );
       final res = await http
           .get(uri, headers: _headers)
@@ -2163,53 +2400,7 @@ class LocalRecommendationService {
       final items = jsonDecode(res.body);
       if (items is! List) return const [];
 
-      final results = <VideoItem>[];
-      for (final raw in items) {
-        if (raw is! Map<String, dynamic>) continue;
-        final videoId = raw['videoId']?.toString().trim() ?? '';
-        if (videoId.isEmpty) continue;
-
-        final title = raw['title']?.toString().trim() ?? 'YouTube Video';
-        final author = raw['author']?.toString().trim() ?? 'YouTube';
-        final authorId = raw['authorId']?.toString().trim();
-        final thumb = _extractInvidiousThumb(raw, videoId);
-        final duration = _parseFlexibleDuration(raw['lengthSeconds']);
-        final publishedSec = raw['published'];
-        final publishedAt = (publishedSec is num && publishedSec > 0)
-            ? DateTime.fromMillisecondsSinceEpoch(
-                publishedSec.round() * 1000,
-                isUtc: true,
-              )
-            : _parseRelativeDateText(raw['publishedText']?.toString());
-        final description = raw['description']?.toString().trim();
-        final tags = _parseStringList(raw['keywords']);
-        final possibleAi = AiContentDetector.isPossibleAiMetadata(
-          title: title,
-          description: description,
-          tags: tags,
-        );
-
-        results.add(
-          VideoItem(
-            id: 'yt_$videoId',
-            title: title,
-            channelName: author,
-            channelId: (authorId != null && authorId.isNotEmpty)
-                ? authorId
-                : null,
-            thumbnailUrl: thumb,
-            originalUrl: 'https://www.youtube.com/watch?v=$videoId',
-            duration: duration,
-            publishedAt: publishedAt,
-            description: description,
-            tags: tags,
-            source: VideoPlatform.youtube,
-            isPossibleAi: possibleAi,
-          ),
-        );
-        if (results.length >= limit) break;
-      }
-      return results;
+      return _parseInvidiousVideoList(items, limit: limit);
     } catch (_) {
       return const [];
     }
@@ -2241,18 +2432,20 @@ class LocalRecommendationService {
     final seenUrls = <String>{};
     final safePage = page < 1 ? 1 : page;
     final startOffset = (safePage - 1) * limit;
+    final trimmedQuery = query.trim();
 
     // 1. Query federated SepiaSearch index newest-first for full Fediverse coverage
     try {
+      final sepiaParams = <String, String>{
+        if (trimmedQuery.isNotEmpty) 'search': trimmedQuery,
+        'sort': '-publishedAt',
+        'count': '$limit',
+        'start': '$startOffset',
+      };
       final sepiaUri = Uri.https(
         'sepiasearch.org',
         '/api/v1/search/videos',
-        {
-          'search': query.trim(),
-          'sort': '-publishedAt',
-          'count': '$limit',
-          'start': '$startOffset',
-        },
+        sepiaParams,
       );
       final res = await http
           .get(sepiaUri, headers: _headers)
@@ -2281,16 +2474,26 @@ class LocalRecommendationService {
       if (host.isEmpty) continue;
 
       try {
-        final uri = Uri.https(
-          host,
-          '/api/v1/search/videos',
-          {
-            'search': query.trim(),
-            'sort': '-publishedAt',
-            'count': '$limit',
-            'start': '$startOffset',
-          },
-        );
+        final uri = trimmedQuery.isNotEmpty
+            ? Uri.https(
+                host,
+                '/api/v1/search/videos',
+                {
+                  'search': trimmedQuery,
+                  'sort': '-publishedAt',
+                  'count': '$limit',
+                  'start': '$startOffset',
+                },
+              )
+            : Uri.https(
+                host,
+                '/api/v1/videos',
+                {
+                  'sort': '-publishedAt',
+                  'count': '$limit',
+                  'start': '$startOffset',
+                },
+              );
         final res = await http
             .get(uri, headers: _headers)
             .timeout(const Duration(seconds: 6));
@@ -2393,10 +2596,13 @@ class LocalRecommendationService {
     String query, {
     int rows = 10,
     int page = 1,
+    bool sortByNewest = false,
   }) async {
     final safePage = page < 1 ? 1 : page;
-    final quotedPhrases = extractQuotedPhrases(query);
-    final withoutQuotes = query.replaceAll(_quotedPhraseRegex, ' ');
+    final trimmed = query.trim();
+    final quotedPhrases =
+        trimmed.isNotEmpty ? extractQuotedPhrases(trimmed) : const <String>[];
+    final withoutQuotes = trimmed.replaceAll(_quotedPhraseRegex, ' ');
     final sanitizedRemainder = withoutQuotes
         .replaceAll(RegExp(r'[+\-&|!(){}\[\]^"“”~*?:\\/]'), ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
@@ -2415,9 +2621,13 @@ class LocalRecommendationService {
     if (sanitizedRemainder.isNotEmpty) {
       clauses.add('($sanitizedRemainder)');
     }
-    if (clauses.isEmpty) return const [];
 
-    final luceneQuery = '${clauses.join(' AND ')} AND mediatype:(movies)';
+    final luceneQuery = clauses.isEmpty
+        ? 'mediatype:(movies)'
+        : '${clauses.join(' AND ')} AND mediatype:(movies)';
+
+    final sortField =
+        (sortByNewest || clauses.isEmpty) ? 'addeddate desc' : 'downloads desc';
 
     try {
       final uri = Uri.https(
@@ -2437,7 +2647,7 @@ class LocalRecommendationService {
             'description',
             'subject',
           ],
-          'sort[]': 'downloads desc',
+          'sort[]': sortField,
           'rows': '$rows',
           'page': '$safePage',
           'output': 'json',
