@@ -1695,7 +1695,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         trimmed == _loadedUrl;
 
     if (!isLoadedMatch) {
-      _loadUrl(trimmed, autoPlay: false);
+      // Odysee embeds autoplay inside their own iframe, so one tap loads and plays.
+      final isOdysee =
+          PlayerRouter.parseUrl(trimmed).platform == VideoPlatform.odysee;
+      _loadUrl(trimmed, autoPlay: isOdysee);
       return;
     }
 
@@ -2804,6 +2807,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         _restrictionUrl == null &&
         _loadedUrl.isNotEmpty &&
         currentText == _loadedUrl;
+    final showPlayLabel = isLoaded &&
+        !(_isPlaying && _activeRoute?.platform == VideoPlatform.odysee);
     final parsedCurrent =
         currentText.isNotEmpty ? PlayerRouter.parseUrl(currentText) : null;
     final checkUrl = parsedCurrent?.originalUrl ?? '';
@@ -2903,14 +2908,14 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                         ElevatedButton.icon(
                           onPressed: _handlePrimaryAction,
                           icon: Icon(
-                            isLoaded
+                            showPlayLabel
                                 ? Icons.play_arrow_rounded
                                 : Icons.download_rounded,
                             color: Colors.black,
                             size: 19,
                           ),
                           label: Text(
-                            isLoaded ? 'Play' : 'Load',
+                            showPlayLabel ? 'Play' : 'Load',
                             style: const TextStyle(
                               fontWeight: FontWeight.w700,
                               fontSize: 13,
@@ -3116,14 +3121,14 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                                 child: ElevatedButton.icon(
                                   onPressed: _handlePrimaryAction,
                                   icon: Icon(
-                                    isLoaded
+                                    showPlayLabel
                                         ? Icons.play_arrow_rounded
                                         : Icons.download_rounded,
                                     color: Colors.black,
                                     size: isLoaded ? 22 : 20,
                                   ),
                                   label: Text(
-                                    isLoaded ? 'Play' : 'Load',
+                                    showPlayLabel ? 'Play' : 'Load',
                                     style: const TextStyle(
                                       fontWeight: FontWeight.w700,
                                     ),

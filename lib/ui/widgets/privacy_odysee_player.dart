@@ -317,6 +317,16 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
     } catch (_) {}
   }
 
+  /// Appends `autoplay=1` to the embed URL when missing.
+  static String _withAutoplay(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.queryParameters.containsKey('autoplay')) return url;
+    return uri.replace(queryParameters: {
+      ...uri.queryParameters,
+      'autoplay': '1',
+    }).toString();
+  }
+
   Future<void> _loadEmbed() async {
     if (kIsWeb) {
       if (mounted) {
@@ -353,7 +363,9 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
       return;
     }
 
-    final embedUrl = PlayerRouter.buildOdyseeEmbedUrl(cleanName, cleanId);
+    final embedUrl = _withAutoplay(
+      PlayerRouter.buildOdyseeEmbedUrl(cleanName, cleanId),
+    );
     final uri = Uri.tryParse(embedUrl);
     if (uri == null || !uri.hasScheme) {
       _triggerRestriction(
@@ -393,7 +405,7 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
       final cleanId = widget.claimId.trim();
       final valid = cleanName.isNotEmpty && cleanId.isNotEmpty;
       final embedUrl =
-          valid ? PlayerRouter.buildOdyseeEmbedUrl(cleanName, cleanId) : '';
+          valid ? _withAutoplay(PlayerRouter.buildOdyseeEmbedUrl(cleanName, cleanId)) : '';
       return Container(
         width: double.infinity,
         height: double.infinity,
