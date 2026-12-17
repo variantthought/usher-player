@@ -337,7 +337,7 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
     return Container(
       width: double.infinity,
       height: double.infinity,
-      color: const Color(0xFF000000),
+      decoration: const BoxDecoration(color: Color(0xFF000000)),
       clipBehavior: Clip.hardEdge,
       child: Stack(
         alignment: Alignment.center,

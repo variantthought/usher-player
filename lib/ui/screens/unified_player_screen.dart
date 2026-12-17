@@ -2280,7 +2280,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     return Container(
       width: double.infinity,
       height: double.infinity,
-      color: const Color(0xFF000000),
+      decoration: const BoxDecoration(color: Color(0xFF000000)),
       clipBehavior: Clip.hardEdge,
       child: Stack(
         fit: StackFit.expand,
@@ -2884,7 +2884,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                 Container(
                   width: constraints.maxWidth,
                   height: stageHeight,
-                  color: const Color(0xFF000000),
+                  decoration: const BoxDecoration(color: Color(0xFF000000)),
                   clipBehavior: Clip.hardEdge,
                   child: _buildPlayerStage(),
                 ),
@@ -3687,7 +3687,7 @@ class _IsolatedPeerTubeEmbedPlayerState
       return Container(
         width: double.infinity,
         height: double.infinity,
-        color: const Color(0xFF000000),
+        decoration: const BoxDecoration(color: Color(0xFF000000)),
         clipBehavior: Clip.hardEdge,
         child: Stack(
           fit: StackFit.expand,
@@ -3714,7 +3714,7 @@ class _IsolatedPeerTubeEmbedPlayerState
     return Container(
       width: double.infinity,
       height: double.infinity,
-      color: const Color(0xFF000000),
+      decoration: const BoxDecoration(color: Color(0xFF000000)),
       clipBehavior: Clip.hardEdge,
       child: Stack(
         fit: StackFit.expand,
@@ -4065,7 +4065,7 @@ class _IsolatedArchiveEmbedPlayerState
       return Container(
         width: double.infinity,
         height: double.infinity,
-        color: const Color(0xFF000000),
+        decoration: const BoxDecoration(color: Color(0xFF000000)),
         clipBehavior: Clip.hardEdge,
         child: Stack(
           fit: StackFit.expand,
@@ -4092,7 +4092,7 @@ class _IsolatedArchiveEmbedPlayerState
     return Container(
       width: double.infinity,
       height: double.infinity,
-      color: const Color(0xFF000000),
+      decoration: const BoxDecoration(color: Color(0xFF000000)),
       clipBehavior: Clip.hardEdge,
       child: Stack(
         fit: StackFit.expand,

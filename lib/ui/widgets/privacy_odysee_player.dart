@@ -397,7 +397,7 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
       return Container(
         width: double.infinity,
         height: double.infinity,
-        color: const Color(0xFF000000),
+        decoration: const BoxDecoration(color: Color(0xFF000000)),
         clipBehavior: Clip.hardEdge,
         child: Stack(
           fit: StackFit.expand,
@@ -424,7 +424,7 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
     return Container(
       width: double.infinity,
       height: double.infinity,
-      color: const Color(0xFF000000),
+      decoration: const BoxDecoration(color: Color(0xFF000000)),
       clipBehavior: Clip.hardEdge,
       child: Stack(
         fit: StackFit.expand,
