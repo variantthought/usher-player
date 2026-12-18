@@ -114,10 +114,16 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     }
   }
 
-  bool _isItemAllowedByProviderSettings(VideoItem item) {
+  bool _isItemAllowedByProviderSettings(
+    VideoItem item, {
+    bool? hasExplicitSearch,
+  }) {
     if (item.instanceHost == 'archive.org' ||
         item.originalUrl.contains('archive.org/')) {
-      return widget.library.isProviderEnabled('archive');
+      if (!widget.library.isProviderEnabled('archive')) return false;
+      final hasSearch =
+          hasExplicitSearch ?? _activeSearchQuery.trim().isNotEmpty;
+      return _selectedPlatform == 'archive' || hasSearch;
     }
     switch (item.source) {
       case VideoPlatform.youtube:
@@ -177,13 +183,23 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         if ((_selectedPlatform == 'all' || _selectedPlatform == 'peertube') &&
             widget.library.isProviderEnabled('peertube')) {
           final ptProvider = PeerTubeProvider(vault: widget.vault);
-          for (final host in connectedHosts.take(2)) {
-            try {
-              final subItems = await ptProvider.fetchSubscriptionsFeed(
-                instanceHost: host,
-              );
-              extraItems.addAll(subItems.take(5));
-            } catch (_) {}
+          final subGroups = await Future.wait(
+            connectedHosts.take(2).map((host) async {
+              try {
+                final subItems = await ptProvider
+                    .fetchSubscriptionsFeed(instanceHost: host)
+                    .timeout(
+                      const Duration(seconds: 7),
+                      onTimeout: () => const <VideoItem>[],
+                    );
+                return subItems.take(5).toList();
+              } catch (_) {
+                return const <VideoItem>[];
+              }
+            }),
+          );
+          for (final group in subGroups) {
+            extraItems.addAll(group);
           }
         }
       }
@@ -192,7 +208,12 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       final combined = <VideoItem>[];
       final seenUrls = <String>{};
       for (final item in [...extraItems, ...results]) {
-        if (!_isItemAllowedByProviderSettings(item)) continue;
+        if (!_isItemAllowedByProviderSettings(
+          item,
+          hasExplicitSearch: queryText.isNotEmpty,
+        )) {
+          continue;
+        }
         if (widget.library.isBlockedVideo(item)) continue;
         if (!widget.library.includeShorts &&
             LocalRecommendationService.isShortVideo(item)) {

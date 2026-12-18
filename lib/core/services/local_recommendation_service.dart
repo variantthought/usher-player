@@ -890,8 +890,12 @@ class LocalRecommendationService {
         continue;
       }
 
+      final combinedText = [
+        rawTitle,
+        if (item.tags.isNotEmpty) item.tags.join(' '),
+      ].join(' ');
       final subjectTokens = _extractSubjectTokens(
-        title: rawTitle,
+        title: combinedText,
         channelName: item.channelName,
         globalChannelTokens: channelTokens,
       )
@@ -1063,7 +1067,7 @@ class LocalRecommendationService {
     return false;
   }
 
-  static const int providerPageLimit = 25;
+  static const int providerPageLimit = 30;
 
   final Map<String, String> _pipedNextPageTokens = <String, String>{};
   bool _lastBrowseUsedYouTubeTrending = false;
@@ -1072,7 +1076,8 @@ class LocalRecommendationService {
       library.history.isNotEmpty ||
       library.bookmarks.isNotEmpty ||
       library.favoriteChannels.isNotEmpty ||
-      library.boostedTopics.isNotEmpty;
+      library.boostedTopics.isNotEmpty ||
+      library.effectiveInteractionCount >= 3;
 
   static String resolvedDeviceLanguage() {
     final code = PlatformDispatcher.instance.locale.languageCode
@@ -1109,118 +1114,74 @@ class LocalRecommendationService {
       }
     }
 
-    final effectiveQuery = deriveQueryFromHistory(explicitQuery: query);
-    final quotedPhrases = hasExplicitQuery
-        ? extractQuotedPhrases(effectiveQuery)
-        : const <String>[];
-    final upstreamQuery = hasExplicitQuery && quotedPhrases.isNotEmpty
-        ? stripQuotesForUpstream(effectiveQuery)
-        : effectiveQuery;
-
-    final topicFutures = <Future<List<VideoItem>>>[];
-
-    if ((normalizedFilter == 'all' || normalizedFilter == 'youtube') &&
-        library.isProviderEnabled('youtube')) {
-      topicFutures.add(
-        _youTubeWithRssFallback(
-          isFreshGlobalBrowse
-              ? () => _fetchYouTubeFreshBrowse(
-                    fallbackQuery: upstreamQuery,
-                    limit: providerPageLimit,
-                    page: safePage,
-                  )
-              : () => _searchYouTubeMirrors(
-                    upstreamQuery,
-                    limit: providerPageLimit,
-                    page: safePage,
-                  ),
-          query: hasExplicitQuery ? upstreamQuery : '',
-          page: safePage,
-        ),
-      );
-    }
-    if ((normalizedFilter == 'all' || normalizedFilter == 'peertube') &&
-        library.isProviderEnabled('peertube')) {
-      final hosts = connectedPeerTubeHosts.isNotEmpty
-          ? connectedPeerTubeHosts
-          : _defaultPeerTubeHosts;
-      topicFutures.add(
-        _searchPeerTube(
-          isFreshGlobalBrowse ? '' : upstreamQuery,
-          hosts,
-          limit: providerPageLimit,
-          page: safePage,
-        ),
-      );
-    }
-    if ((normalizedFilter == 'all' || normalizedFilter == 'odysee') &&
-        library.isProviderEnabled('odysee')) {
-      topicFutures.add(
-        isFreshGlobalBrowse
-            ? _odyseeProvider
-                .fetchRecentVideos(
-                  limit: providerPageLimit,
-                  page: safePage,
-                )
-                .then((items) async {
-                  if (items.isNotEmpty) return items;
-                  return _odyseeProvider.searchVideos(
-                    upstreamQuery,
-                    limit: providerPageLimit,
-                    page: safePage,
-                  );
-                })
-            : _odyseeProvider.searchVideos(
-                upstreamQuery,
-                limit: providerPageLimit,
-                page: safePage,
-              ),
-      );
-    }
-    // Always include Internet Archive in both default "All" browse and active
-    // "All" searches (as well as the dedicated "Archive" chip) whenever enabled.
-    if ((normalizedFilter == 'all' || normalizedFilter == 'archive') &&
-        library.isProviderEnabled('archive')) {
-      topicFutures.add(
-        _searchInternetArchive(
-          isFreshGlobalBrowse ? '' : effectiveQuery,
-          rows: providerPageLimit,
-          page: safePage,
-          sortByNewest: !hasExplicitQuery,
-        ),
+    if (hasExplicitQuery) {
+      return _fetchExplicitSearchFeed(
+        query: query.trim(),
+        normalizedFilter: normalizedFilter,
+        connectedPeerTubeHosts: connectedPeerTubeHosts,
+        page: safePage,
       );
     }
 
-    final favoriteFuture =
-        (safePage == 1 && (!hasExplicitQuery || normalizedFilter == 'twitch'))
-            ? _fetchFavoriteChannelUploads(normalizedFilter)
-            : Future.value(const <VideoItem>[]);
+    if (safePage == 1) {
+      return _fetchFiveTierBrowsePage1(
+        normalizedFilter: normalizedFilter,
+        connectedPeerTubeHosts: connectedPeerTubeHosts,
+      );
+    }
 
-    final results = await Future.wait<dynamic>([
-      _guardProvider(() => favoriteFuture),
-      Future.wait(
-        topicFutures.map((f) => _guardProvider(() => f)),
-      ),
+    // Page > 1 (Load More): fetch deeper Tier 5 Fresh Propositions across all
+    // enabled providers so Load More keeps appending new unique videos.
+    final tier5Items = await _fetchTier5Fresh(
+      normalizedFilter: normalizedFilter,
+      connectedPeerTubeHosts: connectedPeerTubeHosts,
+      page: safePage,
+      limit: providerPageLimit,
+    );
+    return capPerChannelItems(
+      tier5Items,
+      library.favoriteChannels,
+      maxPerChannel: favoriteChannelUploadLimit,
+    );
+  }
+
+  /// Explicit manual search across all enabled providers + Twitch favorites.
+  Future<List<VideoItem>> _fetchExplicitSearchFeed({
+    required String query,
+    required String normalizedFilter,
+    required List<String> connectedPeerTubeHosts,
+    required int page,
+  }) async {
+    final quotedPhrases = extractQuotedPhrases(query);
+    final upstreamQuery =
+        quotedPhrases.isNotEmpty ? stripQuotesForUpstream(query) : query;
+
+    final providerFuture = normalizedFilter == 'twitch'
+        ? Future.value(const <VideoItem>[])
+        : _searchEnabledProvidersForQuery(
+            upstreamQuery: upstreamQuery,
+            rawQuery: query,
+            normalizedFilter: normalizedFilter,
+            connectedPeerTubeHosts: connectedPeerTubeHosts,
+            limit: providerPageLimit,
+            page: page,
+            recentOnly: false,
+            allowArchiveInAll: true,
+          );
+
+    final favoriteFuture = (page == 1 && normalizedFilter == 'twitch')
+        ? _guardProvider(() => _fetchFavoriteChannelUploads(normalizedFilter))
+        : Future.value(const <VideoItem>[]);
+
+    final results = await Future.wait<List<VideoItem>>([
+      favoriteFuture,
+      providerFuture,
     ]);
-
-    final favoriteItems = results[0] as List<VideoItem>;
-    final groups = results[1] as List<List<VideoItem>>;
 
     final merged = <VideoItem>[];
     final seenUrls = <String>{};
-
-    for (final item in favoriteItems) {
-      if (library.isBlockedVideo(item)) continue;
-      if (!library.includeShorts && isShortVideo(item)) continue;
-      if (seenUrls.add(item.originalUrl)) {
-        merged.add(item);
-      }
-    }
-
-    for (final group in groups) {
-      final candidateHits =
-          hasExplicitQuery ? group : filterRecentUploads(group);
-      for (final item in candidateHits) {
+    for (final list in results) {
+      for (final item in list) {
         if (library.isBlockedVideo(item)) continue;
         if (!library.includeShorts && isShortVideo(item)) continue;
         if (seenUrls.add(item.originalUrl)) {
@@ -1233,9 +1194,7 @@ class LocalRecommendationService {
         ? filterByQuotedPhrases(merged, quotedPhrases)
         : merged;
 
-    if (hasExplicitQuery &&
-        normalizedFilter == 'twitch' &&
-        quotedPhrases.isEmpty) {
+    if (normalizedFilter == 'twitch' && quotedPhrases.isEmpty) {
       final queryTerms = _tokenizeRaw(upstreamQuery);
       if (queryTerms.isNotEmpty) {
         filtered = filtered.where((item) {
@@ -1250,18 +1209,6 @@ class LocalRecommendationService {
       }
     }
 
-    if (safePage == 1 && !hasExplicitQuery) {
-      return mergeInitialFeed(
-        filtered,
-        favorites: library.favoriteChannels,
-        dislikedTopics: library.dislikedTopics,
-        maxPerChannel: favoriteChannelUploadLimit,
-        maxConsecutivePerProvider: 2,
-      );
-    }
-
-    // Sort newest-first before applying the strict global max-2-per-channel cap
-    // so each channel (favorite or general) retains strictly its 2 freshest uploads.
     sortNewestFirst(filtered);
     final capped = capPerChannelItems(
       filtered,
@@ -1269,16 +1216,528 @@ class LocalRecommendationService {
       maxPerChannel: favoriteChannelUploadLimit,
     );
 
-    // Sort each provider bucket newest-first independently (with that provider's
-    // ★ Favorite uploads at the top of its own bucket) and apply fair 2-by-2
-    // round-robin rotation across enabled providers
-    // (2 YouTube -> 2 PeerTube -> 2 Odysee -> 2 Archive -> repeat).
     return interleaveProviderBuckets(
       capped,
       maxConsecutivePerProvider: 2,
       dislikedTopics: library.dislikedTopics,
       favorites: library.favoriteChannels,
     );
+  }
+
+  /// Executes Tiers 2, 3, 4, and 5 in parallel and merges them in strict
+  /// 5-tier order with a global max-2-per-channel cap across all tiers.
+  Future<List<VideoItem>> _fetchFiveTierBrowsePage1({
+    required String normalizedFilter,
+    required List<String> connectedPeerTubeHosts,
+  }) async {
+    final likesQueries = deriveLikesQueries();
+    final habitQueries = deriveHabitQueries();
+
+    final tier2Future = _fetchFavoriteChannelUploads(normalizedFilter);
+    final tier3Future = (normalizedFilter == 'twitch' || likesQueries.isEmpty)
+        ? Future.value(const <VideoItem>[])
+        : _fetchTier3Likes(
+            queries: likesQueries,
+            normalizedFilter: normalizedFilter,
+            connectedPeerTubeHosts: connectedPeerTubeHosts,
+          );
+    final tier4Future = (normalizedFilter == 'twitch' || habitQueries.isEmpty)
+        ? Future.value(const <VideoItem>[])
+        : _fetchTier4Habits(
+            queries: habitQueries,
+            normalizedFilter: normalizedFilter,
+            connectedPeerTubeHosts: connectedPeerTubeHosts,
+          );
+    final tier5Future = normalizedFilter == 'twitch'
+        ? Future.value(const <VideoItem>[])
+        : _fetchTier5Fresh(
+            normalizedFilter: normalizedFilter,
+            connectedPeerTubeHosts: connectedPeerTubeHosts,
+            page: 1,
+            limit: providerPageLimit,
+          );
+
+    final results = await Future.wait<List<VideoItem>>([
+      tier2Future,
+      tier3Future,
+      tier4Future,
+      tier5Future,
+    ]);
+
+    return assembleFiveTierFeed(
+      tier2Favorites: results[0],
+      tier3Likes: results[1],
+      tier4Habits: results[2],
+      tier5Fresh: results[3],
+      favorites: library.favoriteChannels,
+      maxPerChannel: favoriteChannelUploadLimit,
+    );
+  }
+
+  /// Assembles Tiers 2 -> 3 -> 4 -> 5 in strict tier order, deduplicating URLs
+  /// and enforcing the global per-channel cap across ALL tiers.
+  static List<VideoItem> assembleFiveTierFeed({
+    required List<VideoItem> tier2Favorites,
+    required List<VideoItem> tier3Likes,
+    required List<VideoItem> tier4Habits,
+    required List<VideoItem> tier5Fresh,
+    List<FavoriteChannel> favorites = const [],
+    int maxPerChannel = favoriteChannelUploadLimit,
+  }) {
+    final ordered = <VideoItem>[];
+    final seenUrls = <String>{};
+
+    for (final tier in [tier2Favorites, tier3Likes, tier4Habits, tier5Fresh]) {
+      for (final item in tier) {
+        if (seenUrls.add(item.originalUrl)) {
+          ordered.add(item);
+        }
+      }
+    }
+
+    return capPerChannelItems(
+      ordered,
+      favorites,
+      maxPerChannel: maxPerChannel,
+    );
+  }
+
+  Set<String> _dislikedSet() {
+    return library.dislikedTopics
+        .map((t) => t.trim().toLowerCase())
+        .where((t) => t.length >= 2)
+        .toSet();
+  }
+
+  /// Tier 3: Derives clean topic queries from explicit `boostedTopics` and
+  /// saved `bookmarks`, suppressing any overlap with `dislikedTopics` or `blockedChannels`.
+  List<String> deriveLikesQueries() {
+    final suppression = _collectTasteSuppressionSets();
+    final channelTokens = <String>{
+      ...suppression.blockedChannelTokens,
+      for (final b in library.bookmarks.take(12)) ..._tokenizeRaw(b.channelName),
+      for (final fav in library.favoriteChannels) ...{
+        ..._tokenizeRaw(fav.name),
+        ..._tokenizeRaw(fav.channelId),
+      },
+    };
+
+    final queries = <String>[];
+    final seenQueries = <String>{};
+
+    // 1. Explicit boostedTopics ("👍 More My Kind")
+    final boostedTokens = <String>[];
+    for (final rawTopic in library.boostedTopics.take(12)) {
+      final clean = rawTopic.trim().toLowerCase();
+      if (_isSuppressedTopicPhrase(
+        clean,
+        dislikedPhrases: suppression.dislikedPhrases,
+        blockedChannelNames: suppression.blockedChannelNames,
+      )) {
+        continue;
+      }
+      final words = _tokenizeRaw(clean)
+          .where((w) =>
+              w.length >= 3 &&
+              !_stopWords.contains(w) &&
+              !channelTokens.contains(w) &&
+              !suppression.dislikedPhrases.contains(w) &&
+              !suppression.dislikedTokens.contains(w) &&
+              !suppression.blockedChannelNames.contains(w) &&
+              !_isNoiseToken(w))
+          .toList();
+      for (final w in words) {
+        if (!boostedTokens.contains(w)) boostedTokens.add(w);
+      }
+    }
+    if (boostedTokens.isNotEmpty) {
+      final q = boostedTokens.take(3).join(' ');
+      if (seenQueries.add(q)) queries.add(q);
+    }
+
+    // 2. Saved bookmarks
+    final bookmarkScores = <String, int>{};
+    for (final item in library.bookmarks.take(12)) {
+      if (library.isBlockedVideo(item)) continue;
+      final combinedText = [
+        item.title,
+        if (item.tags.isNotEmpty) item.tags.join(' '),
+      ].join(' ');
+      final tokens = _extractSubjectTokens(
+        title: combinedText,
+        channelName: item.channelName,
+        globalChannelTokens: channelTokens,
+      ).where((t) =>
+          !suppression.dislikedPhrases.contains(t) &&
+          !suppression.dislikedTokens.contains(t) &&
+          !suppression.blockedChannelNames.contains(t));
+      for (final t in tokens) {
+        bookmarkScores[t] = (bookmarkScores[t] ?? 0) + 1;
+      }
+    }
+    if (bookmarkScores.isNotEmpty) {
+      final sorted = bookmarkScores.entries.toList()
+        ..sort((a, b) => b.value.compareTo(a.value));
+      final q = sorted.take(3).map((e) => e.key).join(' ');
+      if (q.isNotEmpty && seenQueries.add(q)) {
+        queries.add(q);
+      }
+    }
+
+    return queries;
+  }
+
+  /// Tier 4: Extracts recurring subject keywords from recent `watchHistory`
+  /// titles and tags, stripping channel names, fragments, and broadcast stop-words.
+  List<String> deriveHabitQueries() {
+    if (library.history.isEmpty) return const [];
+
+    final suppression = _collectTasteSuppressionSets();
+    final channelTokens = <String>{
+      ...suppression.blockedChannelTokens,
+      for (final h in library.history.take(15)) ...{
+        ..._tokenizeRaw(h.channelName),
+        if (h.channelId != null) ..._tokenizeRaw(h.channelId!),
+      },
+      for (final fav in library.favoriteChannels) ...{
+        ..._tokenizeRaw(fav.name),
+        ..._tokenizeRaw(fav.channelId),
+      },
+    };
+
+    final unigramScores = <String, int>{};
+    final bigramScores = <String, int>{};
+
+    for (int i = 0; i < library.history.length && i < 15; i++) {
+      final item = library.history[i];
+      if (library.isBlockedVideo(item)) continue;
+      final rawTitle = item.title.trim();
+      if (rawTitle.isEmpty ||
+          rawTitle.startsWith('http://') ||
+          rawTitle.startsWith('https://') ||
+          _placeholderTitleRegex.hasMatch(rawTitle)) {
+        continue;
+      }
+
+      final weight = i == 0 ? 4 : (i < 4 ? 3 : (i < 8 ? 2 : 1));
+      final combinedText = [
+        rawTitle,
+        if (item.tags.isNotEmpty) item.tags.join(' '),
+      ].join(' ');
+      final tokens = _extractSubjectTokens(
+        title: combinedText,
+        channelName: item.channelName,
+        globalChannelTokens: channelTokens,
+      )
+          .where((t) =>
+              !suppression.dislikedPhrases.contains(t) &&
+              !suppression.dislikedTokens.contains(t) &&
+              !suppression.blockedChannelNames.contains(t))
+          .toList();
+
+      final seenInItem = <String>{};
+      for (final t in tokens) {
+        if (seenInItem.add(t)) {
+          unigramScores[t] = (unigramScores[t] ?? 0) + weight;
+        }
+      }
+      final seenBigrams = <String>{};
+      for (int j = 0; j < tokens.length - 1; j++) {
+        if (tokens[j] == tokens[j + 1]) continue;
+        final phrase = '${tokens[j]} ${tokens[j + 1]}';
+        if (seenBigrams.add(phrase)) {
+          bigramScores[phrase] = (bigramScores[phrase] ?? 0) + weight;
+        }
+      }
+    }
+
+    if (unigramScores.isEmpty) return const [];
+
+    final sortedUnigrams = unigramScores.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final queries = <String>[];
+    final usedWords = <String>{};
+
+    if (bigramScores.isNotEmpty) {
+      final sortedBigrams = bigramScores.entries.toList()
+        ..sort((a, b) => b.value.compareTo(a.value));
+      final topBigram = sortedBigrams.first;
+      if (topBigram.value >= 3) {
+        queries.add(topBigram.key);
+        usedWords.addAll(topBigram.key.split(' '));
+      }
+    }
+
+    if (queries.isEmpty) {
+      final primary = sortedUnigrams.take(3).map((e) => e.key).toList();
+      queries.add(primary.join(' '));
+      usedWords.addAll(primary);
+    }
+
+    final secondary = sortedUnigrams
+        .where((e) => !usedWords.contains(e.key) && e.value >= 2)
+        .take(2)
+        .map((e) => e.key)
+        .toList();
+    if (secondary.isNotEmpty) {
+      queries.add(secondary.join(' '));
+    }
+
+    return queries;
+  }
+
+  Future<List<VideoItem>> _fetchTier3Likes({
+    required List<String> queries,
+    required String normalizedFilter,
+    required List<String> connectedPeerTubeHosts,
+  }) async {
+    final groups = await Future.wait(
+      queries.take(2).map(
+            (q) => _searchEnabledProvidersForQuery(
+              upstreamQuery: q,
+              rawQuery: q,
+              normalizedFilter: normalizedFilter,
+              connectedPeerTubeHosts: connectedPeerTubeHosts,
+              limit: 12,
+              page: 1,
+              recentOnly: true,
+            ),
+          ),
+    );
+
+    final terms = queries.expand(_tokenizeRaw).toSet();
+    final combined = <VideoItem>[];
+    final seen = <String>{};
+    for (final group in groups) {
+      for (final item in group) {
+        if (seen.add(item.originalUrl)) {
+          combined.add(item);
+        }
+      }
+    }
+
+    // Rank by number of matching liked terms, then newest-first.
+    combined.sort((a, b) {
+      final aHay = '${a.title} ${a.tags.join(' ')}'.toLowerCase();
+      final bHay = '${b.title} ${b.tags.join(' ')}'.toLowerCase();
+      final aHits = terms.where(aHay.contains).length;
+      final bHits = terms.where(bHay.contains).length;
+      if (aHits != bHits) return bHits.compareTo(aHits);
+      final aTime = a.publishedAt;
+      final bTime = b.publishedAt;
+      if (aTime != null && bTime != null) return bTime.compareTo(aTime);
+      if (bTime != null) return 1;
+      if (aTime != null) return -1;
+      return 0;
+    });
+
+    return interleaveProviderBuckets(
+      combined,
+      maxConsecutivePerProvider: 2,
+      dislikedTopics: library.dislikedTopics,
+      favorites: library.favoriteChannels,
+    );
+  }
+
+  Future<List<VideoItem>> _fetchTier4Habits({
+    required List<String> queries,
+    required String normalizedFilter,
+    required List<String> connectedPeerTubeHosts,
+  }) async {
+    final groups = await Future.wait(
+      queries.take(2).map(
+            (q) => _searchEnabledProvidersForQuery(
+              upstreamQuery: q,
+              rawQuery: q,
+              normalizedFilter: normalizedFilter,
+              connectedPeerTubeHosts: connectedPeerTubeHosts,
+              limit: 12,
+              page: 1,
+              recentOnly: true,
+            ),
+          ),
+    );
+
+    final combined = <VideoItem>[];
+    final seen = <String>{};
+    for (final group in groups) {
+      for (final item in group) {
+        if (seen.add(item.originalUrl)) {
+          combined.add(item);
+        }
+      }
+    }
+
+    sortNewestFirst(combined);
+    return interleaveProviderBuckets(
+      combined,
+      maxConsecutivePerProvider: 2,
+      dislikedTopics: library.dislikedTopics,
+      favorites: library.favoriteChannels,
+    );
+  }
+
+  Future<List<VideoItem>> _fetchTier5Fresh({
+    required String normalizedFilter,
+    required List<String> connectedPeerTubeHosts,
+    required int page,
+    required int limit,
+  }) async {
+    final futures = <Future<List<VideoItem>>>[];
+
+    if ((normalizedFilter == 'all' || normalizedFilter == 'youtube') &&
+        library.isProviderEnabled('youtube')) {
+      futures.add(
+        _youTubeWithRssFallback(
+          () => _fetchYouTubeFreshBrowse(
+            fallbackQuery: _defaultFallbackQuery,
+            limit: limit,
+            page: page,
+          ),
+          query: '',
+          page: page,
+        ),
+      );
+    }
+    if ((normalizedFilter == 'all' || normalizedFilter == 'peertube') &&
+        library.isProviderEnabled('peertube')) {
+      final hosts = connectedPeerTubeHosts.isNotEmpty
+          ? connectedPeerTubeHosts
+          : _defaultPeerTubeHosts;
+      futures.add(
+        _searchPeerTube('', hosts, limit: limit, page: page),
+      );
+    }
+    if ((normalizedFilter == 'all' || normalizedFilter == 'odysee') &&
+        library.isProviderEnabled('odysee')) {
+      futures.add(
+        _odyseeProvider.fetchRecentVideos(limit: limit, page: page),
+      );
+    }
+    if (normalizedFilter == 'archive' &&
+        library.isProviderEnabled('archive')) {
+      futures.add(
+        _searchInternetArchive(
+          '',
+          rows: limit,
+          page: page,
+          sortByNewest: true,
+        ),
+      );
+    }
+
+    if (futures.isEmpty) return const [];
+
+    final groups = await Future.wait(
+      futures.map((f) => _guardProvider(() => f)),
+    );
+
+    final disliked = _dislikedSet();
+    final items = <VideoItem>[];
+    final seen = <String>{};
+    for (final group in groups) {
+      for (final item in filterRecentUploads(group)) {
+        if (library.isBlockedVideo(item)) continue;
+        if (_matchesAnyDislikedTopic(item, disliked)) continue;
+        if (!library.includeShorts && isShortVideo(item)) continue;
+        if (seen.add(item.originalUrl)) {
+          items.add(item);
+        }
+      }
+    }
+
+    return interleaveProviderBuckets(
+      items,
+      maxConsecutivePerProvider: 2,
+      dislikedTopics: library.dislikedTopics,
+      favorites: library.favoriteChannels,
+    );
+  }
+
+  Future<List<VideoItem>> _searchEnabledProvidersForQuery({
+    required String upstreamQuery,
+    required String rawQuery,
+    required String normalizedFilter,
+    required List<String> connectedPeerTubeHosts,
+    required int limit,
+    required int page,
+    required bool recentOnly,
+    bool allowArchiveInAll = false,
+  }) async {
+    final futures = <Future<List<VideoItem>>>[];
+
+    if ((normalizedFilter == 'all' || normalizedFilter == 'youtube') &&
+        library.isProviderEnabled('youtube')) {
+      futures.add(
+        _youTubeWithRssFallback(
+          () => _searchYouTubeMirrors(
+            upstreamQuery,
+            limit: limit,
+            page: page,
+          ),
+          query: upstreamQuery,
+          page: page,
+        ),
+      );
+    }
+    if ((normalizedFilter == 'all' || normalizedFilter == 'peertube') &&
+        library.isProviderEnabled('peertube')) {
+      final hosts = connectedPeerTubeHosts.isNotEmpty
+          ? connectedPeerTubeHosts
+          : _defaultPeerTubeHosts;
+      futures.add(
+        _searchPeerTube(
+          upstreamQuery,
+          hosts,
+          limit: limit,
+          page: page,
+        ),
+      );
+    }
+    if ((normalizedFilter == 'all' || normalizedFilter == 'odysee') &&
+        library.isProviderEnabled('odysee')) {
+      futures.add(
+        _odyseeProvider.searchVideos(
+          upstreamQuery,
+          limit: limit,
+          page: page,
+        ),
+      );
+    }
+    if (((allowArchiveInAll && normalizedFilter == 'all') ||
+            normalizedFilter == 'archive') &&
+        library.isProviderEnabled('archive')) {
+      futures.add(
+        _searchInternetArchive(
+          rawQuery,
+          rows: limit,
+          page: page,
+          sortByNewest: recentOnly,
+        ),
+      );
+    }
+
+    if (futures.isEmpty) return const [];
+
+    final groups = await Future.wait(
+      futures.map((f) => _guardProvider(() => f)),
+    );
+
+    final disliked = _dislikedSet();
+    final items = <VideoItem>[];
+    final seen = <String>{};
+    for (final group in groups) {
+      final candidates = recentOnly ? filterRecentUploads(group) : group;
+      for (final item in candidates) {
+        if (library.isBlockedVideo(item)) continue;
+        if (recentOnly && _matchesAnyDislikedTopic(item, disliked)) continue;
+        if (!library.includeShorts && isShortVideo(item)) continue;
+        if (seen.add(item.originalUrl)) {
+          items.add(item);
+        }
+      }
+    }
+    return items;
   }
 
   /// Runs a provider fetch so a slow, failing, or rate-limited source can never
@@ -1354,9 +1813,8 @@ class LocalRecommendationService {
     String normalizedFilter,
   ) {
     if (normalizedFilter == 'all') {
-      return (channel.instanceHost == 'archive.org' &&
-              library.isProviderEnabled('archive')) ||
-          (channel.platform == VideoPlatform.youtube &&
+      return (channel.platform == VideoPlatform.youtube &&
+              channel.instanceHost != 'archive.org' &&
               library.isProviderEnabled('youtube')) ||
           (channel.platform == VideoPlatform.peertube &&
               library.isProviderEnabled('peertube')) ||
@@ -1404,15 +1862,22 @@ class LocalRecommendationService {
     if (favorites.isEmpty) return const [];
 
     final perChannelLists = await Future.wait(
-      favorites.map(_fetchUploadsForChannel),
+      favorites.map(
+        (c) => _guardProvider(
+          () => _fetchUploadsForChannel(c),
+          timeout: const Duration(seconds: 10),
+        ),
+      ),
     );
 
     final allUploads = <VideoItem>[];
     final seenUrls = <String>{};
     for (final list in perChannelLists) {
-      final eligible = (library.includeShorts
-              ? List<VideoItem>.from(list)
-              : list.where((item) => !isShortVideo(item)).toList());
+      final eligible = list.where((item) {
+        if (library.isBlockedVideo(item)) return false;
+        if (!library.includeShorts && isShortVideo(item)) return false;
+        return true;
+      }).toList();
       final selected = selectChannelUploadsWithQuietFallback(eligible);
       for (final item in selected) {
         if (seenUrls.add(item.originalUrl)) {
@@ -1900,8 +2365,11 @@ class LocalRecommendationService {
 
         if (results.isNotEmpty) {
           sortNewestFirst(results);
-          final latestTwo = results.take(favoriteChannelUploadLimit).toList();
-          return await _backfillYouTubeRssDurations(latestTwo, channelId);
+          final candidateCount = library.includeShorts
+              ? favoriteChannelUploadLimit
+              : favoriteChannelUploadLimit * 2;
+          final candidates = results.take(candidateCount).toList();
+          return await _backfillYouTubeRssDurations(candidates, channelId);
         }
       }
     } catch (_) {}
@@ -2903,51 +3371,66 @@ class LocalRecommendationService {
 
     if (results.isNotEmpty) return results;
 
-    // 2. Fallback to connected or default PeerTube instances
-    for (final rawHost in hosts.take(3)) {
-      final host = rawHost
-          .replaceFirst(RegExp(r'^https?://'), '')
-          .replaceAll('/', '')
-          .trim();
-      if (host.isEmpty) continue;
+    // 2. Fallback to connected or default PeerTube instances in parallel
+    final fallbackGroups = await Future.wait(
+      hosts.take(3).map((rawHost) async {
+        final host = rawHost
+            .replaceFirst(RegExp(r'^https?://'), '')
+            .replaceAll('/', '')
+            .trim();
+        if (host.isEmpty) return const <VideoItem>[];
 
-      try {
-        final uri = trimmedQuery.isNotEmpty
-            ? Uri.https(
-                host,
-                '/api/v1/search/videos',
-                {
-                  'search': trimmedQuery,
-                  'sort': '-publishedAt',
-                  'count': '$limit',
-                  'start': '$startOffset',
-                },
-              )
-            : Uri.https(
-                host,
-                '/api/v1/videos',
-                {
-                  'sort': '-publishedAt',
-                  'count': '$limit',
-                  'start': '$startOffset',
-                },
-              );
-        final res = await http
-            .get(uri, headers: _headers)
-            .timeout(const Duration(seconds: 6));
-        if (res.statusCode != 200) continue;
+        try {
+          final uri = trimmedQuery.isNotEmpty
+              ? Uri.https(
+                  host,
+                  '/api/v1/search/videos',
+                  {
+                    'search': trimmedQuery,
+                    'sort': '-publishedAt',
+                    'count': '$limit',
+                    'start': '$startOffset',
+                  },
+                )
+              : Uri.https(
+                  host,
+                  '/api/v1/videos',
+                  {
+                    'sort': '-publishedAt',
+                    'count': '$limit',
+                    'start': '$startOffset',
+                  },
+                );
+          final res = await http
+              .get(uri, headers: _headers)
+              .timeout(const Duration(seconds: 6));
+          if (res.statusCode != 200) return const <VideoItem>[];
 
-        final decoded = jsonDecode(res.body) as Map<String, dynamic>;
-        final data = decoded['data'] as List<dynamic>? ?? const [];
+          final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+          final data = decoded['data'] as List<dynamic>? ?? const [];
 
-        for (final raw in data) {
-          final item = _parsePeerTubeSearchItem(raw, fallbackHost: host);
-          if (item != null && seenUrls.add(item.originalUrl)) {
-            results.add(item);
+          final hostItems = <VideoItem>[];
+          for (final raw in data) {
+            final item = _parsePeerTubeSearchItem(raw, fallbackHost: host);
+            if (item != null) {
+              hostItems.add(item);
+            }
+            if (hostItems.length >= limit) break;
           }
-          if (results.length >= limit) return results;
+          return hostItems;
+        } catch (_) {
+          return const <VideoItem>[];
         }
-      } catch (_) {}
+      }),
+    );
+
+    for (final group in fallbackGroups) {
+      for (final item in group) {
+        if (seenUrls.add(item.originalUrl)) {
+          results.add(item);
+        }
+        if (results.length >= limit) return results;
+      }
     }
 
     return results;
@@ -3380,7 +3863,7 @@ class LocalRecommendationService {
         ),
       );
     }
-    if ((platformFilter == 'all' || platformFilter == 'archive') &&
+    if (platformFilter == 'archive' &&
         library.isProviderEnabled('archive')) {
       futures.add(
         _searchInternetArchive(
@@ -3400,11 +3883,13 @@ class LocalRecommendationService {
       ),
     );
 
+    final disliked = _dislikedSet();
     final items = <VideoItem>[];
     final seen = <String>{};
     for (final group in groups) {
       for (final item in group) {
         if (library.isBlockedVideo(item)) continue;
+        if (_matchesAnyDislikedTopic(item, disliked)) continue;
         if (!library.includeShorts && isShortVideo(item)) continue;
         if (seen.add(item.originalUrl)) {
           items.add(item);
