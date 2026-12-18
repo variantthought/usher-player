@@ -53,7 +53,8 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
   @override
   void didUpdateWidget(covariant NativeStreamPlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.streamUrl.trim() != widget.streamUrl.trim()) {
+    if (oldWidget.streamUrl.trim() != widget.streamUrl.trim() ||
+        oldWidget.autoCaptions != widget.autoCaptions) {
       _disposeControllers();
       _initPlayer();
     }
@@ -260,8 +261,10 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
   ) async {
     if (!widget.autoCaptions) return null;
     try {
-      final lang =
-          PlatformDispatcher.instance.locale.languageCode.toLowerCase();
+      var lang = PlatformDispatcher.instance.locale.languageCode
+          .trim()
+          .toLowerCase();
+      if (lang.isEmpty || lang == 'und') lang = 'en';
       final candidates = await _findSubtitleUrls(streamUri);
       if (candidates.isEmpty) return null;
 

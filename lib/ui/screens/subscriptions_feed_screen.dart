@@ -158,7 +158,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       final isFreshBrowse =
           queryText.isEmpty && !_recommendationService.hasLocalTasteSignals;
       final topic = isFreshBrowse
-          ? 'Fresh uploads from enabled providers'
+          ? 'Starter vibe: News, Sports, Science & Trailers'
           : _recommendationService.deriveQueryFromHistory(
               explicitQuery: queryText,
             );
@@ -752,34 +752,86 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
               ],
             ),
           ),
-          if (_activeTopicLabel.isNotEmpty && !_isLoading)
+          if (_activeTopicLabel.isNotEmpty &&
+              !_isLoading &&
+              (!_isFreshBrowseFeed ||
+                  (!widget.library.starterBannerDismissed &&
+                      widget.library.effectiveInteractionCount < 3)))
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 4, 14, 4),
-              child: Row(
-                children: [
-                  const Icon(
-                    Icons.auto_awesome,
-                    size: 14,
-                    color: Colors.amber,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      _activeSearchQuery.isEmpty
-                          ? (_isFreshBrowseFeed
-                              ? _activeTopicLabel
-                              : 'Suggested from local history: "$_activeTopicLabel"')
-                          : 'Results for: $_activeTopicLabel',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white54,
-                        fontSize: 12,
+              child: _isFreshBrowseFeed && _activeSearchQuery.isEmpty
+                  ? Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
                       ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1F1B12),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: Colors.amber.withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.auto_awesome,
+                            size: 14,
+                            color: Colors.amber,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              '$_activeTopicLabel • Tap 👍/👎 to tune your feed',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                          InkWell(
+                            onTap: () async {
+                              await widget.library.dismissStarterBanner();
+                              if (mounted) setState(() {});
+                            },
+                            borderRadius: BorderRadius.circular(12),
+                            child: const Padding(
+                              padding: EdgeInsets.all(2),
+                              child: Icon(
+                                Icons.close,
+                                size: 15,
+                                color: Colors.white54,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  : Row(
+                      children: [
+                        const Icon(
+                          Icons.auto_awesome,
+                          size: 14,
+                          color: Colors.amber,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            _activeSearchQuery.isEmpty
+                                ? 'Suggested from local history: "$_activeTopicLabel"'
+                                : 'Results for: $_activeTopicLabel',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white54,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                  ),
-                ],
-              ),
             ),
 
           // Thumbnail Card Feed

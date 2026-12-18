@@ -172,6 +172,23 @@ class _LibraryScreenState extends State<LibraryScreen>
     );
   }
 
+  Future<void> _setBuzzSeedEnabled(bool enabled) async {
+    await widget.library.setBuzzSeedEnabled(enabled);
+    if (!mounted) return;
+    setState(() {});
+    widget.onPreferencesChanged?.call();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          enabled
+              ? 'Cold-start buzz topic seeding enabled.'
+              : 'Cold-start buzz topic seeding turned off (using local presets).',
+        ),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
   Future<void> _setIncludeShorts(bool include) async {
     await widget.library.setIncludeShorts(include);
     if (!mounted) return;
@@ -628,6 +645,25 @@ class _LibraryScreenState extends State<LibraryScreen>
                 ),
                 value: widget.library.autoCaptionsEnabled,
                 onChanged: _setAutoCaptions,
+              ),
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                activeThumbColor: Colors.amber,
+                title: const Text(
+                  'Auto-Seed Buzz Topics (Cold Start)',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                subtitle: const Text(
+                  'Use public RSS news keywords to seed an empty Feed; turn off for local preset topics.',
+                  style: TextStyle(color: Colors.white54, fontSize: 11.5),
+                ),
+                value: widget.library.buzzSeedEnabled,
+                onChanged: _setBuzzSeedEnabled,
               ),
             ],
           ),

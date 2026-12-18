@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' show PlatformDispatcher;
 import 'package:http/http.dart' as http;
 import '../../providers/odysee_provider.dart';
 import '../../router/player_router.dart';
@@ -540,19 +541,22 @@ class LocalRecommendationService {
     final trimmed = explicitQuery?.trim() ?? '';
     if (trimmed.isNotEmpty) return trimmed;
 
+    final isEarlyTastePhase = library.effectiveInteractionCount <= 5;
     final weightedEntries = <({VideoItem item, int weight})>[];
     final seenUrls = <String>{};
 
     for (int i = 0; i < library.history.length && i < 15; i++) {
       final item = library.history[i];
       if (!seenUrls.add(item.originalUrl.trim())) continue;
-      final weight = i == 0 ? 4 : (i < 4 ? 3 : (i < 8 ? 2 : 1));
+      final weight = isEarlyTastePhase
+          ? (i == 0 ? 10 : (i < 5 ? 8 : 3))
+          : (i == 0 ? 4 : (i < 4 ? 3 : (i < 8 ? 2 : 1)));
       weightedEntries.add((item: item, weight: weight));
     }
 
     for (final item in library.bookmarks.take(10)) {
       if (!seenUrls.add(item.originalUrl.trim())) continue;
-      weightedEntries.add((item: item, weight: 2));
+      weightedEntries.add((item: item, weight: isEarlyTastePhase ? 8 : 2));
     }
 
     if (weightedEntries.isEmpty && library.boostedTopics.isEmpty) {
@@ -583,7 +587,9 @@ class LocalRecommendationService {
     for (int i = 0; i < library.boostedTopics.length && i < 12; i++) {
       final rawTopic = library.boostedTopics[i].trim().toLowerCase();
       if (rawTopic.isEmpty || dislikedSet.contains(rawTopic)) continue;
-      final boostWeight = i < 4 ? 6 : 4;
+      final boostWeight = isEarlyTastePhase
+          ? (i < 5 ? 12 : 6)
+          : (i < 4 ? 6 : 4);
       final words = _tokenizeRaw(rawTopic)
           .where((w) =>
               w.length >= 3 &&
@@ -786,7 +792,16 @@ class LocalRecommendationService {
   bool get hasLocalTasteSignals =>
       library.history.isNotEmpty ||
       library.bookmarks.isNotEmpty ||
+      library.favoriteChannels.isNotEmpty ||
       library.boostedTopics.isNotEmpty;
+
+  static String resolvedDeviceLanguage() {
+    final code = PlatformDispatcher.instance.locale.languageCode
+        .trim()
+        .toLowerCase();
+    if (code.isEmpty || code == 'und') return 'en';
+    return code;
+  }
 
   Future<List<VideoItem>> fetchFeed({
     String? query,
@@ -802,6 +817,19 @@ class LocalRecommendationService {
 
     final hasExplicitQuery = query != null && query.trim().isNotEmpty;
     final isFreshGlobalBrowse = !hasExplicitQuery && !hasLocalTasteSignals;
+    final normalizedFilter = platformFilter.toLowerCase().trim();
+
+    if (isFreshGlobalBrowse && normalizedFilter != 'twitch') {
+      final seeded = await _fetchColdStartSeedFeed(
+        platformFilter: normalizedFilter,
+        connectedPeerTubeHosts: connectedPeerTubeHosts,
+        page: safePage,
+      );
+      if (seeded.isNotEmpty) {
+        return seeded;
+      }
+    }
+
     final effectiveQuery = deriveQueryFromHistory(explicitQuery: query);
     final quotedPhrases = hasExplicitQuery
         ? extractQuotedPhrases(effectiveQuery)
@@ -809,7 +837,6 @@ class LocalRecommendationService {
     final upstreamQuery = hasExplicitQuery && quotedPhrases.isNotEmpty
         ? stripQuotesForUpstream(effectiveQuery)
         : effectiveQuery;
-    final normalizedFilter = platformFilter.toLowerCase().trim();
 
     final topicFutures = <Future<List<VideoItem>>>[];
 
@@ -2846,5 +2873,303 @@ class LocalRecommendationService {
       return _firstString(value.first);
     }
     return null;
+  }
+
+  static const Map<String, String> _newsPresetsByLang = {
+    'en': 'CNN International BBC PBS world news',
+    'fr': 'France 24 Arte Euronews actualités',
+    'es': 'DW Español France 24 Español Euronews noticias',
+    'de': 'DW Deutsch Tagesschau Arte Nachrichten',
+    'pt': 'DW Brasil Euronews Português notícias',
+    'it': 'Rai News Euronews Italiano notizie',
+    'ja': 'NHK WORLD-JAPAN ANNnewsCH ニュース',
+    'ko': 'Arirang News KBS News 뉴스',
+    'ar': 'Al Jazeera France 24 Arabic أخبار',
+    'hi': 'DD News WION समाचार',
+    'zh': 'CNA DW Chinese 新闻',
+  };
+
+  static const Map<String, String> _newsBroadcastersByLang = {
+    'en': 'CNN International BBC PBS',
+    'fr': 'France 24 Arte Euronews',
+    'es': 'DW Español France 24 Español',
+    'de': 'DW Deutsch Tagesschau',
+    'pt': 'DW Brasil Euronews Português',
+    'it': 'Rai News Euronews Italiano',
+    'ja': 'NHK WORLD-JAPAN',
+    'ko': 'Arirang News KBS News',
+    'ar': 'Al Jazeera France 24 Arabic',
+    'hi': 'DD News WION',
+    'zh': 'CNA DW Chinese',
+  };
+
+  static const Map<String, String> _sportsPresetsByLang = {
+    'en': 'sports highlights',
+    'fr': 'sport résumé',
+    'es': 'deportes resumen',
+    'de': 'sport highlights',
+    'pt': 'esportes melhores momentos',
+    'it': 'sport highlights',
+    'ja': 'スポーツ ハイライト',
+    'ko': '스포츠 하이라이트',
+  };
+
+  static const Map<String, String> _sciencePresetsByLang = {
+    'en': 'science documentary',
+    'fr': 'documentaire science',
+    'es': 'documental ciencia',
+    'de': 'wissenschaft dokumentation',
+    'pt': 'documentário ciência',
+    'it': 'documentario scienza',
+    'ja': '科学 ドキュメンタリー',
+    'ko': '과학 다큐멘터리',
+  };
+
+  static const Map<String, String> _trailerQueryByLang = {
+    'en': 'official trailer 2026',
+    'fr': 'bande annonce officielle 2026',
+    'es': 'tráiler oficial 2026',
+    'de': 'offizieller trailer 2026',
+    'pt': 'trailer oficial 2026',
+    'it': 'trailer ufficiale 2026',
+    'ja': '公式トレーラー 2026',
+    'ko': '공식 예고편 2026',
+    'ar': 'إعلان رسمي 2026',
+    'hi': 'आधिकारिक ट्रेलर 2026',
+    'zh': '官方预告片 2026',
+  };
+
+  static const Map<String, List<String>> _rssFeedsByLang = {
+    'fr': [
+      'https://www.france24.com/fr/rss',
+      'https://feeds.bbci.co.uk/news/world/rss.xml',
+    ],
+    'es': [
+      'https://www.france24.com/es/rss',
+      'https://feeds.bbci.co.uk/mundo/rss.xml',
+    ],
+    'de': [
+      'https://rss.dw.com/xml/rss-de-all',
+      'https://feeds.bbci.co.uk/news/world/rss.xml',
+    ],
+    'pt': [
+      'https://feeds.bbci.co.uk/portuguese/rss.xml',
+      'https://feeds.bbci.co.uk/news/world/rss.xml',
+    ],
+    'ar': [
+      'https://www.france24.com/ar/rss',
+      'https://feeds.bbci.co.uk/arabic/rss.xml',
+    ],
+    'en': [
+      'https://feeds.bbci.co.uk/news/world/rss.xml',
+      'https://rss.nytimes.com/services/xml/rss/nyt/World.xml',
+    ],
+  };
+
+  Future<List<String>> _fetchRssBuzzKeywords(String lang) async {
+    final feeds = _rssFeedsByLang[lang] ?? _rssFeedsByLang['en']!;
+    final counts = <String, int>{};
+
+    for (final feedUrl in feeds) {
+      try {
+        final res = await http
+            .get(
+              Uri.parse(feedUrl),
+              headers: const {
+                'User-Agent': _browserUserAgent,
+                'Accept': 'application/rss+xml, application/xml, text/xml',
+              },
+            )
+            .timeout(const Duration(seconds: 4));
+        if (res.statusCode != 200 || res.body.trim().isEmpty) continue;
+
+        final itemMatches = RegExp(
+          r'<item[^>]*>([\s\S]*?)</item>',
+          caseSensitive: false,
+        ).allMatches(res.body);
+
+        for (final itemMatch in itemMatches.take(15)) {
+          final block = itemMatch.group(1) ?? '';
+          final titleMatch = RegExp(
+            r'<title[^>]*>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?</title>',
+            caseSensitive: false,
+          ).firstMatch(block);
+          final rawTitle = _unescapeXml(titleMatch?.group(1) ?? '');
+          if (rawTitle.isEmpty) continue;
+          for (final token in _tokenizeRaw(rawTitle)) {
+            if (token.length < 4 ||
+                _stopWords.contains(token) ||
+                _channelHintWords.contains(token) ||
+                _isNoiseToken(token)) {
+              continue;
+            }
+            counts[token] = (counts[token] ?? 0) + 1;
+          }
+        }
+        if (counts.isNotEmpty) break;
+      } catch (_) {}
+    }
+
+    if (counts.isEmpty) return const [];
+    final sorted = counts.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    return sorted.take(2).map((e) => e.key).toList();
+  }
+
+  Future<List<({String query, bool sortByDate})>> _buildColdStartQueries(
+    String lang,
+  ) async {
+    final newsPreset =
+        _newsPresetsByLang[lang] ?? _newsPresetsByLang['en']!;
+    String newsQuery = newsPreset;
+    if (library.buzzSeedEnabled) {
+      final buzz = await _fetchRssBuzzKeywords(lang);
+      if (buzz.isNotEmpty) {
+        final broadcasters =
+            _newsBroadcastersByLang[lang] ?? _newsBroadcastersByLang['en']!;
+        newsQuery = '$broadcasters ${buzz.join(' ')}';
+      }
+    }
+
+    final sportsQuery =
+        _sportsPresetsByLang[lang] ?? _sportsPresetsByLang['en']!;
+    final scienceQuery =
+        _sciencePresetsByLang[lang] ?? _sciencePresetsByLang['en']!;
+    final trailerQuery =
+        _trailerQueryByLang[lang] ?? _trailerQueryByLang['en']!;
+
+    return [
+      (query: newsQuery, sortByDate: true),
+      (query: sportsQuery, sortByDate: false),
+      (query: scienceQuery, sortByDate: false),
+      (query: trailerQuery, sortByDate: true),
+    ];
+  }
+
+  Future<List<VideoItem>> _fetchCategoryAcrossEnabledProviders({
+    required String query,
+    required String platformFilter,
+    required List<String> connectedPeerTubeHosts,
+    required int perProviderLimit,
+    required int page,
+    required bool sortByDate,
+  }) async {
+    final futures = <Future<List<VideoItem>>>[];
+
+    if ((platformFilter == 'all' || platformFilter == 'youtube') &&
+        library.isProviderEnabled('youtube')) {
+      futures.add(
+        _searchYouTubeMirrors(
+          query,
+          limit: perProviderLimit,
+          page: page,
+          sortByDate: sortByDate,
+        ),
+      );
+    }
+    if ((platformFilter == 'all' || platformFilter == 'peertube') &&
+        library.isProviderEnabled('peertube')) {
+      final hosts = connectedPeerTubeHosts.isNotEmpty
+          ? connectedPeerTubeHosts
+          : _defaultPeerTubeHosts;
+      futures.add(
+        _searchPeerTube(
+          query,
+          hosts,
+          limit: perProviderLimit,
+          page: page,
+        ),
+      );
+    }
+    if ((platformFilter == 'all' || platformFilter == 'odysee') &&
+        library.isProviderEnabled('odysee')) {
+      futures.add(
+        _odyseeProvider.searchVideos(
+          query,
+          limit: perProviderLimit,
+          page: page,
+        ),
+      );
+    }
+    if ((platformFilter == 'all' || platformFilter == 'archive') &&
+        library.isProviderEnabled('archive')) {
+      futures.add(
+        _searchInternetArchive(
+          query,
+          rows: perProviderLimit,
+          page: page,
+          sortByNewest: sortByDate,
+        ),
+      );
+    }
+
+    if (futures.isEmpty) return const [];
+
+    final groups = await Future.wait(
+      futures.map(
+        (f) => _guardProvider(() => f, timeout: const Duration(seconds: 10)),
+      ),
+    );
+
+    final items = <VideoItem>[];
+    final seen = <String>{};
+    for (final group in groups) {
+      for (final item in group) {
+        if (library.isBlockedVideo(item)) continue;
+        if (!library.includeShorts && isShortVideo(item)) continue;
+        if (seen.add(item.originalUrl)) {
+          items.add(item);
+        }
+      }
+    }
+
+    sortNewestFirst(items);
+    final capped = capPerChannelItems(
+      items,
+      library.favoriteChannels,
+      maxPerChannel: favoriteChannelUploadLimit,
+    );
+
+    return interleaveProviderBuckets(
+      capped,
+      maxConsecutivePerProvider: 2,
+      dislikedTopics: library.dislikedTopics,
+      favorites: library.favoriteChannels,
+    );
+  }
+
+  /// Cold-start seed feed in strict category order:
+  /// (a) News & World Events -> (b) Sports -> (c) Science / Docs -> (d) Trailers (LAST).
+  Future<List<VideoItem>> _fetchColdStartSeedFeed({
+    required String platformFilter,
+    required List<String> connectedPeerTubeHosts,
+    int page = 1,
+  }) async {
+    final lang = resolvedDeviceLanguage();
+    final categories = await _buildColdStartQueries(lang);
+
+    final categoryResults = await Future.wait(
+      categories.map(
+        (cat) => _fetchCategoryAcrossEnabledProviders(
+          query: cat.query,
+          platformFilter: platformFilter,
+          connectedPeerTubeHosts: connectedPeerTubeHosts,
+          perProviderLimit: 8,
+          page: page,
+          sortByDate: cat.sortByDate,
+        ),
+      ),
+    );
+
+    final combined = <VideoItem>[];
+    final seenUrls = <String>{};
+    for (final group in categoryResults) {
+      for (final item in group) {
+        if (seenUrls.add(item.originalUrl)) {
+          combined.add(item);
+        }
+      }
+    }
+    return combined;
   }
 }

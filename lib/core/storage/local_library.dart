@@ -167,6 +167,9 @@ class LocalLibrary {
   String _defaultStartTab = startTabFeed;
   bool _includeShorts = true;
   bool _autoCaptionsEnabled = true;
+  bool _buzzSeedEnabled = true;
+  bool _starterBannerDismissed = false;
+  int _explicitInteractionCount = 0;
   bool _loaded = false;
 
   List<VideoItem> get bookmarks => List.unmodifiable(_bookmarks);
@@ -182,11 +185,42 @@ class LocalLibrary {
   String get defaultStartTab => _defaultStartTab;
   bool get includeShorts => _includeShorts;
   bool get autoCaptionsEnabled => _autoCaptionsEnabled;
+  bool get buzzSeedEnabled => _buzzSeedEnabled;
+  bool get starterBannerDismissed => _starterBannerDismissed;
+  int get explicitInteractionCount => _explicitInteractionCount;
+
+  /// Returns total explicit taste/playback interactions, falling back to
+  /// existing library counts for profiles created before this counter existed.
+  int get effectiveInteractionCount {
+    final derived = _history.length +
+        _bookmarks.length +
+        _favoriteChannels.length +
+        _blockedChannels.length +
+        (_boostedTopics.isNotEmpty ? 1 : 0) +
+        (_dislikedTopics.isNotEmpty ? 1 : 0);
+    return _explicitInteractionCount > derived
+        ? _explicitInteractionCount
+        : derived;
+  }
 
   Future<void> setAutoCaptionsEnabled(bool enabled) async {
     await init();
     if (_autoCaptionsEnabled == enabled) return;
     _autoCaptionsEnabled = enabled;
+    await _persist();
+  }
+
+  Future<void> setBuzzSeedEnabled(bool enabled) async {
+    await init();
+    if (_buzzSeedEnabled == enabled) return;
+    _buzzSeedEnabled = enabled;
+    await _persist();
+  }
+
+  Future<void> dismissStarterBanner() async {
+    await init();
+    if (_starterBannerDismissed) return;
+    _starterBannerDismissed = true;
     await _persist();
   }
 
@@ -233,6 +267,9 @@ class LocalLibrary {
       _defaultStartTab = startTabFeed;
       _includeShorts = true;
       _autoCaptionsEnabled = true;
+      _buzzSeedEnabled = true;
+      _starterBannerDismissed = false;
+      _explicitInteractionCount = 0;
     } finally {
       _loaded = true;
     }
@@ -309,6 +346,13 @@ class LocalLibrary {
     _defaultStartTab = _normalizeStartTab(decoded['defaultStartTab']?.toString());
     _includeShorts = decoded['includeShorts'] as bool? ?? true;
     _autoCaptionsEnabled = decoded['autoCaptionsEnabled'] as bool? ?? true;
+    _buzzSeedEnabled = decoded['buzzSeedEnabled'] as bool? ?? true;
+    _starterBannerDismissed =
+        decoded['starterBannerDismissed'] as bool? ?? false;
+    final rawInteractionCount = decoded['explicitInteractionCount'];
+    _explicitInteractionCount = rawInteractionCount is num
+        ? rawInteractionCount.toInt().clamp(0, 1000000)
+        : 0;
   }
 
   Future<void> _persist() async {
@@ -342,6 +386,7 @@ class LocalLibrary {
     _bookmarks
         .removeWhere((v) => v.originalUrl.trim() == item.originalUrl.trim());
     _bookmarks.insert(0, item.copyWith(isBookmarked: true));
+    _explicitInteractionCount++;
     await _persist();
   }
 
@@ -550,6 +595,7 @@ class LocalLibrary {
       ),
     );
 
+    _explicitInteractionCount++;
     await _persist();
   }
 
@@ -593,6 +639,7 @@ class LocalLibrary {
     if (_boostedTopics.length > _maxTopicEntries) {
       _boostedTopics = _boostedTopics.sublist(0, _maxTopicEntries);
     }
+    _explicitInteractionCount++;
     await _persist();
   }
 
@@ -619,6 +666,7 @@ class LocalLibrary {
     if (_dislikedTopics.length > _maxTopicEntries) {
       _dislikedTopics = _dislikedTopics.sublist(0, _maxTopicEntries);
     }
+    _explicitInteractionCount++;
     await _persist();
   }
 
@@ -641,6 +689,7 @@ class LocalLibrary {
     if (_history.length > _maxHistoryEntries) {
       _history = _history.sublist(0, _maxHistoryEntries);
     }
+    _explicitInteractionCount++;
     await _persist();
   }
 
@@ -658,6 +707,9 @@ class LocalLibrary {
       'defaultStartTab': _defaultStartTab,
       'includeShorts': _includeShorts,
       'autoCaptionsEnabled': _autoCaptionsEnabled,
+      'buzzSeedEnabled': _buzzSeedEnabled,
+      'starterBannerDismissed': _starterBannerDismissed,
+      'explicitInteractionCount': _explicitInteractionCount,
       'enabledProviders': _enabledProviders,
       'bookmarks': _bookmarks.map((v) => v.toJson()).toList(),
       'history': _history.map((v) => v.toJson()).toList(),
@@ -715,6 +767,34 @@ class LocalLibrary {
       _autoCaptionsEnabled = incomingAutoCaptions;
     } else if (!merge) {
       _autoCaptionsEnabled = true;
+    }
+
+    final incomingBuzzSeed = decoded['buzzSeedEnabled'];
+    if (incomingBuzzSeed is bool) {
+      _buzzSeedEnabled = incomingBuzzSeed;
+    } else if (!merge) {
+      _buzzSeedEnabled = true;
+    }
+
+    final incomingBannerDismissed = decoded['starterBannerDismissed'];
+    if (incomingBannerDismissed is bool) {
+      _starterBannerDismissed = merge
+          ? (_starterBannerDismissed || incomingBannerDismissed)
+          : incomingBannerDismissed;
+    } else if (!merge) {
+      _starterBannerDismissed = false;
+    }
+
+    final incomingInteractionCount = decoded['explicitInteractionCount'];
+    if (incomingInteractionCount is num) {
+      final count = incomingInteractionCount.toInt().clamp(0, 1000000);
+      _explicitInteractionCount = merge
+          ? (_explicitInteractionCount > count
+              ? _explicitInteractionCount
+              : count)
+          : count;
+    } else if (!merge) {
+      _explicitInteractionCount = 0;
     }
 
     final rawIncomingProviders = decoded['enabledProviders'];

@@ -177,7 +177,8 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   @override
   void didUpdateWidget(covariant PrivacyYtPlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.videoId.trim() != widget.videoId.trim()) {
+    if (oldWidget.videoId.trim() != widget.videoId.trim() ||
+        oldWidget.autoCaptions != widget.autoCaptions) {
       if (kIsWeb) {
         final cleanId = widget.videoId.trim();
         setState(() {
