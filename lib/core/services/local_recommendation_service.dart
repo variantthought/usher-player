@@ -66,33 +66,45 @@ class LocalRecommendationService {
   };
 
   static const Set<String> _stopWords = {
-    // Common English function/filler words
-    'the', 'and', 'for', 'with', 'from', 'that', 'this', 'what', 'when',
-    'where', 'how', 'why', 'who', 'whom', 'whose', 'which', 'you', 'your',
-    'yours', 'are', 'was', 'were', 'been', 'being', 'have', 'has', 'had',
-    'does', 'did', 'doing', 'done', 'will', 'would', 'could', 'should',
-    'might', 'must', 'shall', 'can', 'not', 'but', 'out', 'off', 'our',
-    'ours', 'their', 'theirs', 'them', 'they', 'there', 'here', 'then',
-    'than', 'too', 'very', 'just', 'now', 'only', 'also', 'into', 'onto',
-    'over', 'under', 'after', 'before', 'between', 'about', 'against',
-    'through', 'during', 'without', 'within', 'along', 'around', 'because',
-    'while', 'again', 'further', 'once', 'all', 'any', 'both', 'each',
-    'few', 'more', 'most', 'other', 'some', 'such', 'own', 'same', 'still',
-    'ever', 'never', 'always', 'every', 'everything', 'nothing', 'something',
-    'someone', 'everyone', 'anything', 'anyone', 'really', 'actually',
-    'literally', 'maybe', 'probably', 'almost', 'already', 'back',
-    'down', 'away', 'like', 'make', 'made', 'making', 'get', 'gets', 'got',
-    'getting', 'know', 'knows', 'knew', 'think', 'take', 'takes', 'took',
-    'see', 'seen', 'come', 'came', 'want', 'wants', 'use', 'using', 'used',
-    'need', 'needs', 'try', 'tried', 'trying', 'say', 'says', 'said',
-    'tell', 'told', 'look', 'looks', 'give', 'gave', 'find', 'found',
-    'things', 'thing', 'stuff', 'way', 'ways', 'time', 'times', 'year',
-    'years', 'day', 'days', 'today', 'tonight', 'week', 'month', 'new',
-    'old', 'good', 'great', 'best', 'worst', 'top', 'big', 'real', 'true',
-    'first', 'last', 'next', 'one', 'two', 'three', 'four', 'five', 'six',
-    'seven', 'eight', 'nine', 'ten', 'hundred', 'thousand', 'million',
-    'people', 'person', 'man', 'men', 'woman', 'women', 'guy', 'guys',
-    'world', 'life', 'story',
+    // Common English function/filler words & pronouns
+    'the', 'and', 'for', 'with', 'from', 'that', 'this', 'these', 'those',
+    'what', 'when', 'where', 'how', 'why', 'who', 'whom', 'whose', 'which',
+    'you', 'your', 'yours', 'yourself', 'yourselves', 'me', 'my', 'mine',
+    'myself', 'we', 'us', 'our', 'ours', 'ourselves', 'he', 'him', 'his',
+    'himself', 'she', 'her', 'hers', 'herself', 'it', 'its', 'itself',
+    'they', 'them', 'their', 'theirs', 'themselves', 'somebody', 'nobody',
+    'everybody', 'anybody', 'are', 'was', 'were', 'been', 'being', 'have',
+    'has', 'had', 'does', 'did', 'doing', 'done', 'will', 'would', 'could',
+    'should', 'might', 'must', 'shall', 'can', 'not', 'but', 'out', 'off',
+    'there', 'here', 'then', 'than', 'too', 'very', 'just', 'now', 'only',
+    'also', 'into', 'onto', 'over', 'under', 'after', 'before', 'between',
+    'about', 'against', 'through', 'during', 'without', 'within', 'along',
+    'around', 'because', 'while', 'again', 'further', 'once', 'all', 'any',
+    'both', 'each', 'few', 'more', 'most', 'other', 'some', 'such', 'own',
+    'same', 'still', 'ever', 'never', 'always', 'every', 'everything',
+    'nothing', 'something', 'someone', 'everyone', 'anything', 'anyone',
+    'really', 'actually', 'literally', 'maybe', 'probably', 'almost',
+    'already', 'back', 'down', 'away', 'like', 'make', 'made', 'making',
+    'get', 'gets', 'got', 'getting', 'know', 'knows', 'knew', 'think',
+    'take', 'takes', 'took', 'see', 'seen', 'come', 'came', 'want',
+    'wants', 'use', 'using', 'used', 'need', 'needs', 'try', 'tried',
+    'trying', 'say', 'says', 'said', 'tell', 'told', 'look', 'looks',
+    'give', 'gave', 'find', 'found', 'things', 'thing', 'stuff', 'way',
+    'ways', 'time', 'times', 'year', 'years', 'day', 'days', 'today',
+    'tonight', 'week', 'month', 'new', 'old', 'good', 'great', 'best',
+    'worst', 'top', 'big', 'real', 'true', 'first', 'last', 'next', 'one',
+    'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten',
+    'hundred', 'thousand', 'million', 'people', 'person', 'man', 'men',
+    'woman', 'women', 'guy', 'guys', 'world', 'life', 'story',
+
+    // Contraction fragments & short conversational filler
+    'don', 'didn', 'doesn', 'isn', 'aren', 'wasn', 'weren', 'haven', 'hasn',
+    'hadn', 'won', 'wouldn', 'couldn', 'shouldn', 'mustn', 'mightn', 'shan',
+    'needn', 'cant', 'wont', 'dont', 'didnt', 'doesnt', 'isnt', 'arent',
+    'wasnt', 'werent', 'havent', 'hasnt', 'hadnt', 'wouldnt', 'couldnt',
+    'shouldnt', 'let', 'ive', 'youre', 'theyre', 'youve', 'theyve',
+    'youll', 'theyll', 'youd', 'theyd', 'hes', 'shes', 'thats', 'whats',
+    'whos', 'heres', 'theres',
 
     // Video / platform / broadcast / clickbait / format filler words
     'official', 'video', 'videos', 'audio', 'full', 'live', 'watch',
@@ -254,18 +266,36 @@ class LocalRecommendationService {
     });
   }
 
+  static String _normalizeChannelName(String raw) {
+    var s = raw.trim().toLowerCase();
+    if (s.startsWith('@')) s = s.substring(1);
+    return s.replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
+  static String _normalizeChannelId(String? raw) {
+    var s = (raw ?? '').trim().toLowerCase();
+    if (s.startsWith('@')) s = s.substring(1);
+    return s.replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
   static FavoriteChannel? _findMatchingFavoriteChannel(
     VideoItem item,
     List<FavoriteChannel> favorites,
   ) {
     final itemHost = item.instanceHost?.trim().toLowerCase() ?? '';
-    final itemChannelId = item.channelId?.trim().toLowerCase() ?? '';
-    final itemChannelName = item.channelName.trim().toLowerCase();
+    final isArchive =
+        itemHost == 'archive.org' || item.originalUrl.contains('archive.org/');
+    final itemChannelId = _normalizeChannelId(item.channelId);
+    final itemChannelName = _normalizeChannelName(item.channelName);
 
     for (final fav in favorites) {
-      if (fav.platform != item.source) continue;
-
       final favHost = fav.instanceHost?.trim().toLowerCase() ?? '';
+      if (isArchive) {
+        if (favHost != 'archive.org') continue;
+      } else if (fav.platform != item.source) {
+        continue;
+      }
+
       if (item.source == VideoPlatform.peertube &&
           itemHost.isNotEmpty &&
           favHost.isNotEmpty &&
@@ -273,30 +303,56 @@ class LocalRecommendationService {
         continue;
       }
 
-      if (itemChannelId.isNotEmpty &&
-          fav.channelId.trim().toLowerCase() == itemChannelId) {
+      final favId = _normalizeChannelId(fav.channelId);
+      final favName = _normalizeChannelName(fav.name);
+
+      if (itemChannelId.isNotEmpty && favId.isNotEmpty && favId == itemChannelId) {
         return fav;
       }
       if (itemChannelName.isNotEmpty &&
-          fav.name.trim().toLowerCase() == itemChannelName) {
+          favName.isNotEmpty &&
+          favName == itemChannelName) {
         return fav;
       }
     }
     return null;
   }
 
-  static String _canonicalChannelKey(
+  static List<String> _normalizedChannelKeys(
     VideoItem item,
     List<FavoriteChannel> favorites,
   ) {
     final matchedFav = _findMatchingFavoriteChannel(item, favorites);
-    if (matchedFav != null) return 'fav:${matchedFav.id}';
-    final host = item.instanceHost?.trim().toLowerCase() ?? '';
-    final chId = item.channelId?.trim().toLowerCase() ?? '';
-    final chName = item.channelName.trim().toLowerCase();
-    final identity = chId.isNotEmpty ? chId : chName;
-    if (identity.isEmpty) return 'url:${item.originalUrl.trim()}';
-    return '${item.source.name}|$host|$identity';
+    if (matchedFav != null) return ['fav:${matchedFav.id}'];
+
+    final platformKey = _providerBucketKey(item);
+    final hostPart = item.source == VideoPlatform.peertube
+        ? (item.instanceHost?.trim().toLowerCase() ?? '')
+        : '';
+    final chId = _normalizeChannelId(item.channelId);
+    final chName = _normalizeChannelName(item.channelName);
+
+    final keys = <String>[];
+    if (chId.isNotEmpty) {
+      keys.add('$platformKey|$hostPart|id:$chId');
+    }
+    if (chName.isNotEmpty) {
+      final nameKey = '$platformKey|$hostPart|name:$chName';
+      if (!keys.contains(nameKey)) {
+        keys.add(nameKey);
+      }
+    }
+    if (keys.isEmpty) {
+      keys.add('url:${item.originalUrl.trim()}');
+    }
+    return keys;
+  }
+
+  static String _canonicalChannelKey(
+    VideoItem item,
+    List<FavoriteChannel> favorites,
+  ) {
+    return _normalizedChannelKeys(item, favorites).first;
   }
 
   /// Enforces a strict global per-channel counter across the entire merged Feed
@@ -312,19 +368,21 @@ class LocalRecommendationService {
 
     final channelCounts = <String, int>{};
     for (final existing in existingItems) {
-      final key = _canonicalChannelKey(existing, favorites);
-      channelCounts[key] = (channelCounts[key] ?? 0) + 1;
+      for (final key in _normalizedChannelKeys(existing, favorites)) {
+        channelCounts[key] = (channelCounts[key] ?? 0) + 1;
+      }
     }
 
     final capped = <VideoItem>[];
 
     for (final item in items) {
-      final key = _canonicalChannelKey(item, favorites);
-      final currentCount = channelCounts[key] ?? 0;
-      if (currentCount >= maxPerChannel) {
+      final keys = _normalizedChannelKeys(item, favorites);
+      if (keys.any((k) => (channelCounts[k] ?? 0) >= maxPerChannel)) {
         continue;
       }
-      channelCounts[key] = currentCount + 1;
+      for (final k in keys) {
+        channelCounts[k] = (channelCounts[k] ?? 0) + 1;
+      }
       capped.add(item);
     }
 
@@ -444,13 +502,142 @@ class LocalRecommendationService {
     return result;
   }
 
+  static List<VideoItem> _roundRobinFavoriteChannels(
+    List<VideoItem> favItems,
+    List<FavoriteChannel> favorites,
+  ) {
+    if (favItems.length <= 1) return List<VideoItem>.from(favItems);
+
+    final byChannel = <String, List<VideoItem>>{};
+    for (final item in favItems) {
+      final key = _canonicalChannelKey(item, favorites);
+      byChannel.putIfAbsent(key, () => <VideoItem>[]).add(item);
+    }
+
+    for (final group in byChannel.values) {
+      sortNewestFirst(group);
+    }
+
+    final orderedGroups = byChannel.values.toList()
+      ..sort((a, b) {
+        final aTime = a.first.publishedAt;
+        final bTime = b.first.publishedAt;
+        if (aTime != null && bTime != null) return bTime.compareTo(aTime);
+        if (bTime != null) return 1;
+        if (aTime != null) return -1;
+        return 0;
+      });
+
+    final result = <VideoItem>[];
+    var pass = 0;
+    while (true) {
+      var emitted = false;
+      for (final group in orderedGroups) {
+        if (pass < group.length) {
+          result.add(group[pass]);
+          emitted = true;
+        }
+      }
+      if (!emitted) break;
+      pass++;
+    }
+    return result;
+  }
+
+  /// Balances the initial Feed merge so starred ★ Favorite channels are
+  /// round-robined (1 per channel on pass 1) and interleaved with
+  /// watch-history/boosted-topic discovery buckets after enforcing a strict
+  /// global max-2 per-channel cap.
+  static List<VideoItem> mergeInitialFeed(
+    List<VideoItem> items, {
+    List<FavoriteChannel> favorites = const [],
+    Iterable<String> dislikedTopics = const [],
+    int maxPerChannel = favoriteChannelUploadLimit,
+    int maxConsecutivePerProvider = 2,
+  }) {
+    if (items.isEmpty) return const [];
+
+    final sorted = List<VideoItem>.from(items);
+    sortNewestFirst(sorted);
+    final capped = capPerChannelItems(
+      sorted,
+      favorites,
+      maxPerChannel: maxPerChannel,
+    );
+
+    if (favorites.isEmpty) {
+      return interleaveProviderBuckets(
+        capped,
+        maxConsecutivePerProvider: maxConsecutivePerProvider,
+        dislikedTopics: dislikedTopics,
+        favorites: favorites,
+      );
+    }
+
+    final favItems = <VideoItem>[];
+    final discoveryItems = <VideoItem>[];
+    for (final item in capped) {
+      if (_findMatchingFavoriteChannel(item, favorites) != null) {
+        favItems.add(item);
+      } else {
+        discoveryItems.add(item);
+      }
+    }
+
+    if (favItems.isEmpty) {
+      return interleaveProviderBuckets(
+        discoveryItems,
+        maxConsecutivePerProvider: maxConsecutivePerProvider,
+        dislikedTopics: dislikedTopics,
+      );
+    }
+
+    final roundRobinFavs = _roundRobinFavoriteChannels(favItems, favorites);
+    final balancedDiscovery = interleaveProviderBuckets(
+      discoveryItems,
+      maxConsecutivePerProvider: maxConsecutivePerProvider,
+      dislikedTopics: dislikedTopics,
+    );
+
+    if (balancedDiscovery.isEmpty) return roundRobinFavs;
+
+    final merged = <VideoItem>[];
+    var favIdx = 0;
+    var discIdx = 0;
+
+    while (favIdx < roundRobinFavs.length || discIdx < balancedDiscovery.length) {
+      String? lastFavKey;
+      var favTaken = 0;
+      while (favIdx < roundRobinFavs.length && favTaken < 2) {
+        final candidate = roundRobinFavs[favIdx];
+        final key = _canonicalChannelKey(candidate, favorites);
+        if (lastFavKey != null && key == lastFavKey) {
+          break;
+        }
+        merged.add(candidate);
+        lastFavKey = key;
+        favIdx++;
+        favTaken++;
+      }
+
+      var discTaken = 0;
+      while (discIdx < balancedDiscovery.length && discTaken < 2) {
+        merged.add(balancedDiscovery[discIdx]);
+        discIdx++;
+        discTaken++;
+      }
+    }
+
+    return merged;
+  }
+
   /// Sorts each active provider bucket (YouTube, PeerTube, Odysee, Archive,
   /// etc.) newest-first (publishedAt descending) independently — placing that
-  /// provider's ★ Favorite channel uploads at the top of its own bucket and
-  /// downranking disliked topics below — then applies fair 2-by-2 round-robin
-  /// rotation across enabled providers
-  /// (`2 YouTube -> 2 PeerTube -> 2 Odysee -> 2 Archive -> repeat`), skipping
-  /// dry providers seamlessly without dropping any remaining items.
+  /// provider's ★ Favorite channel uploads at the top of its own bucket
+  /// round-robined across distinct favorite channels and downranking disliked
+  /// topics below — then applies fair 2-by-2 round-robin rotation across enabled
+  /// providers (`2 YouTube -> 2 PeerTube -> 2 Odysee -> 2 Archive -> repeat`),
+  /// skipping dry providers seamlessly without dropping any remaining items.
   static List<VideoItem> interleaveProviderBuckets(
     List<VideoItem> items, {
     int maxConsecutivePerProvider = 2,
@@ -471,27 +658,23 @@ class LocalRecommendationService {
     }
 
     // Sort each provider bucket independently:
-    // 1. That provider's ★ Favorite channel uploads at the top (newest-first).
+    // 1. That provider's ★ Favorite channel uploads at the top (round-robined
+    //    across distinct favorite channels, newest-first per channel).
     // 2. Non-favorite items below (non-disliked before disliked, newest-first).
-    for (final list in buckets.values) {
-      list.sort((a, b) {
-        if (favorites.isNotEmpty) {
-          final aFav = _findMatchingFavoriteChannel(a, favorites) != null;
-          final bFav = _findMatchingFavoriteChannel(b, favorites) != null;
-          if (aFav != bFav) {
-            return aFav ? -1 : 1;
-          }
-          if (aFav && bFav) {
-            final aTime = a.publishedAt;
-            final bTime = b.publishedAt;
-            if (aTime != null && bTime != null) {
-              return bTime.compareTo(aTime);
-            }
-            if (bTime != null) return 1;
-            if (aTime != null) return -1;
-            return 0;
-          }
+    for (final entry in buckets.entries) {
+      final list = entry.value;
+      final favItems = <VideoItem>[];
+      final nonFavItems = <VideoItem>[];
+      for (final item in list) {
+        if (favorites.isNotEmpty &&
+            _findMatchingFavoriteChannel(item, favorites) != null) {
+          favItems.add(item);
+        } else {
+          nonFavItems.add(item);
         }
+      }
+
+      nonFavItems.sort((a, b) {
         final aDisliked = _matchesAnyDislikedTopic(a, dislikedSet);
         final bDisliked = _matchesAnyDislikedTopic(b, dislikedSet);
         if (aDisliked != bDisliked) {
@@ -506,6 +689,12 @@ class LocalRecommendationService {
         if (aTime != null) return -1;
         return 0;
       });
+
+      final orderedFavs = favItems.isEmpty
+          ? const <VideoItem>[]
+          : _roundRobinFavoriteChannels(favItems, favorites);
+
+      buckets[entry.key] = [...orderedFavs, ...nonFavItems];
     }
 
     return _interleaveBucketsCore(
@@ -514,12 +703,78 @@ class LocalRecommendationService {
     );
   }
 
+  ({
+    Set<String> dislikedPhrases,
+    Set<String> dislikedTokens,
+    Set<String> blockedChannelTokens,
+    Set<String> blockedChannelNames,
+  }) _collectTasteSuppressionSets() {
+    final dislikedPhrases = library.dislikedTopics
+        .map((t) => t.trim().toLowerCase())
+        .where((t) => t.isNotEmpty)
+        .toSet();
+
+    final dislikedTokens = <String>{};
+    for (final phrase in dislikedPhrases) {
+      for (final tok in _tokenizeRaw(phrase)) {
+        if (tok.length >= 3) dislikedTokens.add(tok);
+      }
+    }
+
+    final blockedChannelTokens = <String>{};
+    final blockedChannelNames = <String>{};
+    for (final blocked in library.blockedChannels) {
+      final normName = _normalizeChannelName(blocked.name);
+      if (normName.isNotEmpty) blockedChannelNames.add(normName);
+      final normId = _normalizeChannelId(blocked.channelId);
+      if (normId.isNotEmpty) blockedChannelNames.add(normId);
+      blockedChannelTokens.addAll(_tokenizeRaw(blocked.name));
+      if (blocked.channelId != null) {
+        blockedChannelTokens.addAll(_tokenizeRaw(blocked.channelId!));
+      }
+    }
+
+    return (
+      dislikedPhrases: dislikedPhrases,
+      dislikedTokens: dislikedTokens,
+      blockedChannelTokens: blockedChannelTokens,
+      blockedChannelNames: blockedChannelNames,
+    );
+  }
+
+  bool _isSuppressedTopicPhrase(
+    String rawTopic, {
+    required Set<String> dislikedPhrases,
+    required Set<String> blockedChannelNames,
+  }) {
+    final clean = rawTopic.trim().toLowerCase();
+    if (clean.isEmpty) return true;
+    if (dislikedPhrases.contains(clean)) return true;
+    if (blockedChannelNames.contains(_normalizeChannelName(clean))) return true;
+    for (final d in dislikedPhrases) {
+      if (d.length >= 3 &&
+          RegExp('\\b${RegExp.escape(d)}\\b', caseSensitive: false)
+              .hasMatch(clean)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// Extracts clean subject topic keywords from a single video (used by
   /// "👍 More My Kind" and "👎 Don't Like" taste buttons).
   List<String> extractTopicKeywordsForVideo(VideoItem item) {
+    final suppression = _collectTasteSuppressionSets();
     final globalChannelTokens = <String>{
       ..._tokenizeRaw(item.channelName),
-      for (final fav in library.favoriteChannels) ..._tokenizeRaw(fav.name),
+      if (item.channelId != null) ..._tokenizeRaw(item.channelId!),
+      for (final fav in library.favoriteChannels) ...{
+        ..._tokenizeRaw(fav.name),
+        ..._tokenizeRaw(fav.channelId),
+      },
+      for (final h in library.history.take(15)) ..._tokenizeRaw(h.channelName),
+      for (final b in library.bookmarks.take(10)) ..._tokenizeRaw(b.channelName),
+      ...suppression.blockedChannelTokens,
     };
     final tokens = _extractSubjectTokens(
       title: item.title,
@@ -529,6 +784,11 @@ class LocalRecommendationService {
     final unique = <String>[];
     final seen = <String>{};
     for (final t in tokens) {
+      if (suppression.dislikedPhrases.contains(t) ||
+          suppression.dislikedTokens.contains(t) ||
+          suppression.blockedChannelNames.contains(t)) {
+        continue;
+      }
       if (seen.add(t)) unique.add(t);
       if (unique.length >= 4) break;
     }
@@ -563,30 +823,40 @@ class LocalRecommendationService {
       return _defaultFallbackQuery;
     }
 
-    // Collect channel-name tokens across all history/bookmark items AND
-    // starred ★ Favorite channels so creator/channel names are excluded from
-    // general topic keyword queries (discovering different creators on the topic).
-    final channelTokens = <String>{};
+    final suppression = _collectTasteSuppressionSets();
+
+    // Collect channel-name tokens across all history/bookmark items,
+    // starred ★ Favorite channels, AND blocked channels so creator/channel
+    // names are excluded from general topic keyword queries.
+    final channelTokens = <String>{
+      ...suppression.blockedChannelTokens,
+    };
     for (final entry in weightedEntries) {
       channelTokens.addAll(_tokenizeRaw(entry.item.channelName));
+      if (entry.item.channelId != null) {
+        channelTokens.addAll(_tokenizeRaw(entry.item.channelId!));
+      }
     }
     for (final fav in library.favoriteChannels) {
       channelTokens.addAll(_tokenizeRaw(fav.name));
       channelTokens.addAll(_tokenizeRaw(fav.channelId));
     }
 
-    final dislikedSet = library.dislikedTopics
-        .map((t) => t.trim().toLowerCase())
-        .where((t) => t.isNotEmpty)
-        .toSet();
-
     final unigramScores = <String, int>{};
     final bigramScores = <String, int>{};
 
-    // Apply user taste boosts ("👍 More My Kind") with high priority.
+    // Apply user taste boosts ("👍 More My Kind") with high priority, stripping
+    // stop-words, single-letter/fragment tokens, raw pronouns/names, and
+    // suppressing any conflicts with dislikedTopics or blockedChannels.
     for (int i = 0; i < library.boostedTopics.length && i < 12; i++) {
       final rawTopic = library.boostedTopics[i].trim().toLowerCase();
-      if (rawTopic.isEmpty || dislikedSet.contains(rawTopic)) continue;
+      if (_isSuppressedTopicPhrase(
+        rawTopic,
+        dislikedPhrases: suppression.dislikedPhrases,
+        blockedChannelNames: suppression.blockedChannelNames,
+      )) {
+        continue;
+      }
       final boostWeight = isEarlyTastePhase
           ? (i < 5 ? 12 : 6)
           : (i < 4 ? 6 : 4);
@@ -595,7 +865,9 @@ class LocalRecommendationService {
               w.length >= 3 &&
               !_stopWords.contains(w) &&
               !channelTokens.contains(w) &&
-              !dislikedSet.contains(w) &&
+              !suppression.dislikedPhrases.contains(w) &&
+              !suppression.dislikedTokens.contains(w) &&
+              !suppression.blockedChannelNames.contains(w) &&
               !_isNoiseToken(w))
           .toList();
       for (final w in words) {
@@ -622,7 +894,12 @@ class LocalRecommendationService {
         title: rawTitle,
         channelName: item.channelName,
         globalChannelTokens: channelTokens,
-      ).where((t) => !dislikedSet.contains(t)).toList();
+      )
+          .where((t) =>
+              !suppression.dislikedPhrases.contains(t) &&
+              !suppression.dislikedTokens.contains(t) &&
+              !suppression.blockedChannelNames.contains(t))
+          .toList();
 
       if (subjectTokens.isEmpty) continue;
 
@@ -679,7 +956,8 @@ class LocalRecommendationService {
   List<String> _tokenizeRaw(String text) {
     return text
         .toLowerCase()
-        .replaceAll(RegExp(r"['’]s\b"), '')
+        .replaceAll(RegExp(r"n['’]t\b"), '')
+        .replaceAll(RegExp(r"['’](?:re|ve|ll|d|m|s)\b"), '')
         .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
         .split(RegExp(r'\s+'))
         .where((w) => w.length >= 2)
@@ -693,9 +971,10 @@ class LocalRecommendationService {
   }) {
     var cleaned = title;
 
-    // Remove URLs, hashtags, and bracketed/parenthetical metadata tags.
+    // Remove URLs, hashtags, @handles, and bracketed/parenthetical metadata tags.
     cleaned = cleaned.replaceAll(RegExp(r'https?:\/\/\S+'), ' ');
     cleaned = cleaned.replaceAll(RegExp(r'#\S+'), ' ');
+    cleaned = cleaned.replaceAll(RegExp(r'@\S+'), ' ');
     cleaned = cleaned.replaceAll(RegExp(r'\[[^\]]*\]'), ' ');
     cleaned = cleaned.replaceAll(RegExp(r'\([^)]*\)'), ' ');
     cleaned = cleaned.replaceAll(RegExp(r'\{[^}]*\}'), ' ');
@@ -969,6 +1248,16 @@ class LocalRecommendationService {
           return queryTerms.every((term) => haystack.contains(term));
         }).toList();
       }
+    }
+
+    if (safePage == 1 && !hasExplicitQuery) {
+      return mergeInitialFeed(
+        filtered,
+        favorites: library.favoriteChannels,
+        dislikedTopics: library.dislikedTopics,
+        maxPerChannel: favoriteChannelUploadLimit,
+        maxConsecutivePerProvider: 2,
+      );
     }
 
     // Sort newest-first before applying the strict global max-2-per-channel cap
@@ -3170,6 +3459,10 @@ class LocalRecommendationService {
         }
       }
     }
-    return combined;
+    return capPerChannelItems(
+      combined,
+      library.favoriteChannels,
+      maxPerChannel: favoriteChannelUploadLimit,
+    );
   }
 }

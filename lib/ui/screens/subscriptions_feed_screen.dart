@@ -212,6 +212,14 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
           widget.library.favoriteChannels,
           maxPerChannel: LocalRecommendationService.favoriteChannelUploadLimit,
         );
+      } else if (queryText.isEmpty) {
+        balancedCombined = LocalRecommendationService.mergeInitialFeed(
+          combined,
+          favorites: widget.library.favoriteChannels,
+          dislikedTopics: widget.library.dislikedTopics,
+          maxPerChannel: LocalRecommendationService.favoriteChannelUploadLimit,
+          maxConsecutivePerProvider: 2,
+        );
       } else {
         // Enforce newest-first per channel cap (max 2 per channel globally) and
         // provider-balanced 2-by-2 interleaving with ★ Favorites at top of each

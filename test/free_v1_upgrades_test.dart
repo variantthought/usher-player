@@ -763,4 +763,185 @@ void main() {
       expect(service.hasLocalTasteSignals, isFalse);
     });
   });
+
+  group('Feed balance lock & clean topic filtering', () {
+    test(
+        'capPerChannelItems normalizes channel keys across mirrors, @handles, and missing IDs',
+        () {
+      const feed = [
+        VideoItem(
+          id: '1',
+          title: 'Video 1',
+          channelName: '@Veritasium',
+          channelId: 'UC_VERITASIUM',
+          instanceHost: 'inv.nadeko.net',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=1',
+        ),
+        VideoItem(
+          id: '2',
+          title: 'Video 2',
+          channelName: '  veritasium  ',
+          instanceHost: 'pipedapi.kavin.rocks',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=2',
+        ),
+        VideoItem(
+          id: '3',
+          title: 'Video 3 (must be capped)',
+          channelName: 'Veritasium',
+          channelId: 'UC_VERITASIUM',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=3',
+        ),
+        VideoItem(
+          id: '4',
+          title: 'PeerTube Host A',
+          channelName: 'Creator',
+          channelId: 'creator@peertube.tv',
+          instanceHost: 'peertube.tv',
+          source: VideoPlatform.peertube,
+          originalUrl: 'https://peertube.tv/w/4',
+        ),
+      ];
+
+      final capped = LocalRecommendationService.capPerChannelItems(
+        feed,
+        const [],
+        maxPerChannel: 2,
+      );
+      expect(capped.map((e) => e.id).toList(), ['1', '2', '4']);
+    });
+
+    test(
+        'mergeInitialFeed round-robins distinct favorites interleaved with discovery buckets',
+        () {
+      final favorites = [
+        FavoriteChannel(
+          id: FavoriteChannel.buildId(
+            platform: VideoPlatform.youtube,
+            channelId: 'UC_FAV_A',
+          ),
+          name: 'Fav A',
+          channelId: 'UC_FAV_A',
+          platform: VideoPlatform.youtube,
+        ),
+        FavoriteChannel(
+          id: FavoriteChannel.buildId(
+            platform: VideoPlatform.youtube,
+            channelId: 'UC_FAV_B',
+          ),
+          name: 'Fav B',
+          channelId: 'UC_FAV_B',
+          platform: VideoPlatform.youtube,
+        ),
+      ];
+
+      final items = [
+        VideoItem(
+          id: 'fa1',
+          title: 'Fav A 1',
+          channelName: 'Fav A',
+          channelId: 'UC_FAV_A',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=fa1',
+          publishedAt: DateTime.utc(2026, 12, 16, 12),
+        ),
+        VideoItem(
+          id: 'fa2',
+          title: 'Fav A 2',
+          channelName: 'Fav A',
+          channelId: 'UC_FAV_A',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=fa2',
+          publishedAt: DateTime.utc(2026, 12, 16, 11),
+        ),
+        VideoItem(
+          id: 'fa3',
+          title: 'Fav A 3 (capped)',
+          channelName: 'Fav A',
+          channelId: 'UC_FAV_A',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=fa3',
+          publishedAt: DateTime.utc(2026, 12, 16, 10),
+        ),
+        VideoItem(
+          id: 'fb1',
+          title: 'Fav B 1',
+          channelName: 'Fav B',
+          channelId: 'UC_FAV_B',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=fb1',
+          publishedAt: DateTime.utc(2026, 12, 16, 9),
+        ),
+        VideoItem(
+          id: 'd1',
+          title: 'Discovery YT',
+          channelName: 'Disc YT',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=d1',
+          publishedAt: DateTime.utc(2026, 12, 16, 8),
+        ),
+        VideoItem(
+          id: 'd2',
+          title: 'Discovery PT',
+          channelName: 'Disc PT',
+          source: VideoPlatform.peertube,
+          originalUrl: 'https://peertube.tv/w/d2',
+          publishedAt: DateTime.utc(2026, 12, 16, 7),
+        ),
+      ];
+
+      final merged = LocalRecommendationService.mergeInitialFeed(
+        items,
+        favorites: favorites,
+      );
+
+      // Pass 1 takes 1 per distinct favorite (fa1, fb1), interleaved with
+      // discovery (d1, d2), before fa2 appears. fa3 is capped out.
+      expect(merged.map((e) => e.id).toList(), ['fa1', 'fb1', 'd1', 'd2', 'fa2']);
+    });
+
+    test(
+        'extractTopicKeywordsForVideo and deriveQueryFromHistory strip fragments/pronouns and suppress disliked/blocked conflicts',
+        () async {
+      final library = LocalLibrary();
+      await library.dislikeTopics(['quantum']);
+      await library.blockChannel(
+        BlockedChannel(
+          id: BlockedChannel.buildId(
+            platform: VideoPlatform.youtube,
+            channelId: 'UC_BLOCKED',
+            name: 'BlockedCreator',
+          ),
+          name: 'BlockedCreator',
+          channelId: 'UC_BLOCKED',
+          platform: VideoPlatform.youtube,
+        ),
+      );
+      await library.boostTopics([
+        'the',
+        'you',
+        'don',
+        'quantum',
+        'blockedcreator',
+        'fusion',
+      ]);
+
+      final service = LocalRecommendationService(library: library);
+      const video = VideoItem(
+        id: 'v1',
+        title: "Why you don't know myself @HostName about quantum astrophysics",
+        channelName: 'ScienceHost',
+        source: VideoPlatform.youtube,
+        originalUrl: 'https://www.youtube.com/watch?v=v1',
+      );
+
+      final keywords = service.extractTopicKeywordsForVideo(video);
+      expect(keywords, ['astrophysics']);
+
+      final query = service.deriveQueryFromHistory();
+      expect(query, 'fusion');
+    });
+  });
 }
