@@ -35,6 +35,7 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
   WebViewController? _controller;
   WebViewCookieManager? _cookieManager;
   Timer? _loadWatchdog;
+  Timer? _webFallbackTimer;
 
   int _loadGeneration = 0;
   int _webReloadNonce = 0;
@@ -42,6 +43,7 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
   bool _isRestricted = false;
   bool _isBuffering = false;
   bool _isPlayerReady = false;
+  bool _showWebTabFallback = false;
   String _restrictionMessage =
       'This Odysee video could not start inside Usher. Tap Open in Browser to watch externally.';
 
@@ -54,6 +56,8 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
         _isRestricted = true;
         _restrictionMessage =
             'Invalid Odysee video link format. Tap Open in Browser to watch externally.';
+      } else {
+        _scheduleWebTabFallback();
       }
       return;
     }
@@ -131,12 +135,19 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
     if (oldWidget.claimName.trim() != widget.claimName.trim() ||
         oldWidget.claimId.trim() != widget.claimId.trim()) {
       if (kIsWeb) {
+        final invalid = widget.claimName.trim().isEmpty ||
+            widget.claimId.trim().isEmpty;
         setState(() {
           _isLoading = false;
-          _isRestricted = widget.claimName.trim().isEmpty ||
-              widget.claimId.trim().isEmpty;
+          _isRestricted = invalid;
+          _showWebTabFallback = false;
           _webReloadNonce++;
         });
+        if (!invalid) {
+          _scheduleWebTabFallback();
+        } else {
+          _webFallbackTimer?.cancel();
+        }
       } else {
         _loadEmbed();
       }
@@ -148,6 +159,14 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
   void _cancelWatchdog() {
     _loadWatchdog?.cancel();
     _loadWatchdog = null;
+  }
+
+  void _scheduleWebTabFallback() {
+    _webFallbackTimer?.cancel();
+    _webFallbackTimer = Timer(const Duration(seconds: 7), () {
+      if (!mounted || _isRestricted) return;
+      setState(() => _showWebTabFallback = true);
+    });
   }
 
   void _triggerRestriction(String message) {
@@ -329,13 +348,20 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
 
   Future<void> _loadEmbed() async {
     if (kIsWeb) {
+      final invalid = widget.claimName.trim().isEmpty ||
+          widget.claimId.trim().isEmpty;
       if (mounted) {
         setState(() {
           _isLoading = false;
-          _isRestricted = widget.claimName.trim().isEmpty ||
-              widget.claimId.trim().isEmpty;
+          _isRestricted = invalid;
+          _showWebTabFallback = false;
           _webReloadNonce++;
         });
+      }
+      if (!invalid) {
+        _scheduleWebTabFallback();
+      } else {
+        _webFallbackTimer?.cancel();
       }
       return;
     }
@@ -383,6 +409,7 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
   @override
   void dispose() {
     _cancelWatchdog();
+    _webFallbackTimer?.cancel();
     if (!kIsWeb) {
       _cookieManager?.clearCookies();
       _controller?.clearCache();
@@ -420,6 +447,53 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
                 src: embedUrl,
                 title: 'Odysee video player',
                 fit: widget.fit,
+              ),
+            if (valid && !_isRestricted && _showWebTabFallback)
+              Positioned(
+                right: 12,
+                bottom: 52,
+                child: Material(
+                  color: Colors.black.withValues(alpha: 0.78),
+                  borderRadius: BorderRadius.circular(20),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: () => PlaybackRestrictionOverlay.openExternalUrl(
+                      context,
+                      fallbackUrl,
+                    ),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 7,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: Colors.amber.withValues(alpha: 0.7),
+                        ),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.open_in_new_rounded,
+                            color: Colors.amber,
+                            size: 15,
+                          ),
+                          SizedBox(width: 6),
+                          Text(
+                            'Stuck at 0:00? Open in Tab',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
               ),
             if (!valid || _isRestricted)
               PlaybackRestrictionOverlay(

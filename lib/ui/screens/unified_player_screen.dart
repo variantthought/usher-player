@@ -2808,7 +2808,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         _loadedUrl.isNotEmpty &&
         currentText == _loadedUrl;
     final showPlayLabel = isLoaded &&
-        !(_isPlaying && _activeRoute?.platform == VideoPlatform.odysee);
+        !(_activeRoute?.platform == VideoPlatform.odysee &&
+            (kIsWeb || _isPlaying));
     final parsedCurrent =
         currentText.isNotEmpty ? PlayerRouter.parseUrl(currentText) : null;
     final checkUrl = parsedCurrent?.originalUrl ?? '';
