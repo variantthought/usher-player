@@ -765,23 +765,23 @@ class LocalRecommendationService {
 
     if ((normalizedFilter == 'all' || normalizedFilter == 'youtube') &&
         library.isProviderEnabled('youtube')) {
-      if (isFreshGlobalBrowse) {
-        topicFutures.add(
-          _fetchYouTubeFreshBrowse(
-            fallbackQuery: upstreamQuery,
-            limit: providerPageLimit,
-            page: safePage,
-          ),
-        );
-      } else {
-        topicFutures.add(
-          _searchYouTubeMirrors(
-            upstreamQuery,
-            limit: providerPageLimit,
-            page: safePage,
-          ),
-        );
-      }
+      topicFutures.add(
+        _youTubeWithRssFallback(
+          isFreshGlobalBrowse
+              ? () => _fetchYouTubeFreshBrowse(
+                    fallbackQuery: upstreamQuery,
+                    limit: providerPageLimit,
+                    page: safePage,
+                  )
+              : () => _searchYouTubeMirrors(
+                    upstreamQuery,
+                    limit: providerPageLimit,
+                    page: safePage,
+                  ),
+          query: hasExplicitQuery ? upstreamQuery : '',
+          page: safePage,
+        ),
+      );
     }
     if ((normalizedFilter == 'all' || normalizedFilter == 'peertube') &&
         library.isProviderEnabled('peertube')) {
@@ -841,8 +841,10 @@ class LocalRecommendationService {
             : Future.value(const <VideoItem>[]);
 
     final results = await Future.wait<dynamic>([
-      favoriteFuture,
-      Future.wait(topicFutures),
+      _guardProvider(() => favoriteFuture),
+      Future.wait(
+        topicFutures.map((f) => _guardProvider(() => f)),
+      ),
     ]);
 
     final favoriteItems = results[0] as List<VideoItem>;
@@ -909,6 +911,62 @@ class LocalRecommendationService {
       dislikedTopics: library.dislikedTopics,
       favorites: library.favoriteChannels,
     );
+  }
+
+  /// Runs a provider fetch so a slow, failing, or rate-limited source can never
+  /// stall or crash the Feed; returns an empty list instead.
+  Future<List<VideoItem>> _guardProvider(
+    Future<List<VideoItem>> Function() run, {
+    Duration timeout = const Duration(seconds: 25),
+  }) async {
+    try {
+      return await run().timeout(timeout, onTimeout: () => const <VideoItem>[]);
+    } catch (_) {
+      return const <VideoItem>[];
+    }
+  }
+
+  /// Fetches YouTube items from public Piped/Invidious mirrors; if every mirror
+  /// fails or returns nothing, falls back to favorite YouTube channel RSS feeds.
+  Future<List<VideoItem>> _youTubeWithRssFallback(
+    Future<List<VideoItem>> Function() mirrorFetch, {
+    required String query,
+    required int page,
+  }) async {
+    final mirrorItems = await _guardProvider(mirrorFetch);
+    if (mirrorItems.isNotEmpty || page > 1) return mirrorItems;
+
+    final favorites = library.favoriteChannels
+        .where((c) =>
+            c.platform == VideoPlatform.youtube &&
+            c.instanceHost != 'archive.org')
+        .toList();
+    if (favorites.isEmpty) return const <VideoItem>[];
+
+    final lists = await Future.wait(
+      favorites.map(
+        (c) => _guardProvider(
+          () => _fetchYouTubeChannelRss(c),
+          timeout: const Duration(seconds: 10),
+        ),
+      ),
+    );
+    final terms = query.trim().isEmpty ? const <String>[] : _tokenizeRaw(query);
+    final out = <VideoItem>[];
+    final seen = <String>{};
+    for (final list in lists) {
+      for (final item in list) {
+        if (terms.isNotEmpty) {
+          final haystack =
+              '${item.title} ${item.channelName} ${item.tags.join(' ')}'
+                  .toLowerCase();
+          if (!terms.any(haystack.contains)) continue;
+        }
+        if (seen.add(item.originalUrl)) out.add(item);
+      }
+    }
+    sortNewestFirst(out);
+    return out.take(providerPageLimit).toList();
   }
 
   bool get _shouldFetchFavoriteTwitch =>
