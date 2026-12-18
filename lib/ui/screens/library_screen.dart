@@ -672,10 +672,6 @@ class _LibraryScreenState extends State<LibraryScreen>
                 title: 'Odysee',
               ),
               _buildProviderSwitchTile(
-                providerKey: 'dailymotion',
-                title: 'Dailymotion',
-              ),
-              _buildProviderSwitchTile(
                 providerKey: 'archive',
                 title: 'Archive',
               ),
