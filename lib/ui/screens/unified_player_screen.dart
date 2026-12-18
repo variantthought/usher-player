@@ -2664,7 +2664,6 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         onFallbackRequested: fallbackHandler,
         fit: _videoBoxFit,
         autoCaptions: widget.library?.autoCaptionsEnabled ?? true,
-        useWebExtensionTimeout: kIsWeb && _isArchiveOrgDetailsUrl(route.originalUrl),
       );
     }
 
@@ -3502,21 +3501,11 @@ class _IsolatedPeerTubeEmbedPlayerState
     if (oldWidget.embedUrl != widget.embedUrl) {
       if (kIsWeb) {
         final uri = Uri.tryParse(widget.embedUrl);
-        final invalid = uri == null || !uri.hasScheme;
         setState(() {
           _isLoading = false;
-          _isRestricted = invalid;
-          _hasWebPlaybackStarted = false;
-          _restrictionMessage = invalid
-              ? PlaybackRestrictionOverlay.extensionRestrictionMessage
-              : _restrictionMessage;
+          _isRestricted = uri == null || !uri.hasScheme;
           _webReloadNonce++;
         });
-        if (!invalid) {
-          _startWebWatchdog();
-        } else {
-          _webWatchdog?.cancel();
-        }
       } else {
         _loadEmbed();
       }
@@ -3527,40 +3516,12 @@ class _IsolatedPeerTubeEmbedPlayerState
 
   void _triggerRestriction(String message) {
     _loadWatchdog?.cancel();
-    _webWatchdog?.cancel();
     if (!mounted || _isRestricted) return;
     setState(() {
       _isLoading = false;
       _isRestricted = true;
       _restrictionMessage = message;
     });
-  }
-
-  void _startWebWatchdog() {
-    _webWatchdog?.cancel();
-    _hasWebPlaybackStarted = false;
-    _webWatchdog = Timer(_webRestrictionTimeout, () {
-      if (!mounted || _hasWebPlaybackStarted || _isRestricted) return;
-      _triggerRestriction(PlaybackRestrictionOverlay.extensionRestrictionMessage);
-    });
-  }
-
-  void _handleWebIframeError() {
-    _triggerRestriction(PlaybackRestrictionOverlay.extensionRestrictionMessage);
-  }
-
-  void _handleWebIframeMessage(String origin, String data) {
-    if (!mounted || _isRestricted) return;
-    if (PlaybackRestrictionOverlay.isWebEmbedErrorMessage(data)) {
-      _triggerRestriction(
-        PlaybackRestrictionOverlay.extensionRestrictionMessage,
-      );
-      return;
-    }
-    if (PlaybackRestrictionOverlay.isWebEmbedPlaybackAdvancingMessage(data)) {
-      _hasWebPlaybackStarted = true;
-      _webWatchdog?.cancel();
-    }
   }
 
   void _startLoadWatchdog() {
@@ -3690,22 +3651,12 @@ class _IsolatedPeerTubeEmbedPlayerState
   Future<void> _loadEmbed() async {
     if (kIsWeb) {
       final uri = Uri.tryParse(widget.embedUrl);
-      final invalid = uri == null || !uri.hasScheme;
       if (mounted) {
         setState(() {
           _isLoading = false;
-          _isRestricted = invalid;
-          _hasWebPlaybackStarted = false;
-          _restrictionMessage = invalid
-              ? PlaybackRestrictionOverlay.extensionRestrictionMessage
-              : _restrictionMessage;
+          _isRestricted = uri == null || !uri.hasScheme;
           _webReloadNonce++;
         });
-      }
-      if (!invalid) {
-        _startWebWatchdog();
-      } else {
-        _webWatchdog?.cancel();
       }
       return;
     }
@@ -3732,7 +3683,6 @@ class _IsolatedPeerTubeEmbedPlayerState
   @override
   void dispose() {
     _loadWatchdog?.cancel();
-    _webWatchdog?.cancel();
     _clearSession();
     super.dispose();
   }
@@ -3816,7 +3766,6 @@ class _IsolatedArchiveEmbedPlayer extends StatefulWidget {
 
 class _IsolatedArchiveEmbedPlayerState
     extends State<_IsolatedArchiveEmbedPlayer> {
-  static const Duration _webRestrictionTimeout = Duration(seconds: 6);
   static const String _chromeMobileUserAgent =
       'Mozilla/5.0 (Linux; Android 13; SM-N986B) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
@@ -3824,13 +3773,11 @@ class _IsolatedArchiveEmbedPlayerState
   WebViewController? _controller;
   WebViewCookieManager? _cookieManager;
   Timer? _loadWatchdog;
-  Timer? _webWatchdog;
 
   int _webReloadNonce = 0;
   bool _isLoading = true;
   bool _isRestricted = false;
   bool _isPlayerReady = false;
-  bool _hasWebPlaybackStarted = false;
   String _restrictionMessage =
       'This Internet Archive item could not play inside Usher (borrow-restricted or unavailable). Tap Open in Browser to view externally.';
 
@@ -3843,9 +3790,7 @@ class _IsolatedArchiveEmbedPlayerState
       if (uri == null || !uri.hasScheme) {
         _isRestricted = true;
         _restrictionMessage =
-            PlaybackRestrictionOverlay.extensionRestrictionMessage;
-      } else {
-        _startWebWatchdog();
+            'Invalid Internet Archive embed URL. Tap Open in Browser to watch externally.';
       }
       return;
     }
@@ -3934,21 +3879,11 @@ class _IsolatedArchiveEmbedPlayerState
     if (oldWidget.embedUrl != widget.embedUrl) {
       if (kIsWeb) {
         final uri = Uri.tryParse(widget.embedUrl);
-        final invalid = uri == null || !uri.hasScheme;
         setState(() {
           _isLoading = false;
-          _isRestricted = invalid;
-          _hasWebPlaybackStarted = false;
-          _restrictionMessage = invalid
-              ? PlaybackRestrictionOverlay.extensionRestrictionMessage
-              : _restrictionMessage;
+          _isRestricted = uri == null || !uri.hasScheme;
           _webReloadNonce++;
         });
-        if (!invalid) {
-          _startWebWatchdog();
-        } else {
-          _webWatchdog?.cancel();
-        }
       } else {
         _loadEmbed();
       }
@@ -3959,40 +3894,12 @@ class _IsolatedArchiveEmbedPlayerState
 
   void _triggerRestriction(String message) {
     _loadWatchdog?.cancel();
-    _webWatchdog?.cancel();
     if (!mounted || _isRestricted) return;
     setState(() {
       _isLoading = false;
       _isRestricted = true;
       _restrictionMessage = message;
     });
-  }
-
-  void _startWebWatchdog() {
-    _webWatchdog?.cancel();
-    _hasWebPlaybackStarted = false;
-    _webWatchdog = Timer(_webRestrictionTimeout, () {
-      if (!mounted || _hasWebPlaybackStarted || _isRestricted) return;
-      _triggerRestriction(PlaybackRestrictionOverlay.extensionRestrictionMessage);
-    });
-  }
-
-  void _handleWebIframeError() {
-    _triggerRestriction(PlaybackRestrictionOverlay.extensionRestrictionMessage);
-  }
-
-  void _handleWebIframeMessage(String origin, String data) {
-    if (!mounted || _isRestricted) return;
-    if (PlaybackRestrictionOverlay.isWebEmbedErrorMessage(data)) {
-      _triggerRestriction(
-        PlaybackRestrictionOverlay.extensionRestrictionMessage,
-      );
-      return;
-    }
-    if (PlaybackRestrictionOverlay.isWebEmbedPlaybackAdvancingMessage(data)) {
-      _hasWebPlaybackStarted = true;
-      _webWatchdog?.cancel();
-    }
   }
 
   void _startLoadWatchdog() {
@@ -4122,22 +4029,12 @@ class _IsolatedArchiveEmbedPlayerState
   Future<void> _loadEmbed() async {
     if (kIsWeb) {
       final uri = Uri.tryParse(widget.embedUrl);
-      final invalid = uri == null || !uri.hasScheme;
       if (mounted) {
         setState(() {
           _isLoading = false;
-          _isRestricted = invalid;
-          _hasWebPlaybackStarted = false;
-          _restrictionMessage = invalid
-              ? PlaybackRestrictionOverlay.extensionRestrictionMessage
-              : _restrictionMessage;
+          _isRestricted = uri == null || !uri.hasScheme;
           _webReloadNonce++;
         });
-      }
-      if (!invalid) {
-        _startWebWatchdog();
-      } else {
-        _webWatchdog?.cancel();
       }
       return;
     }
@@ -4164,7 +4061,6 @@ class _IsolatedArchiveEmbedPlayerState
   @override
   void dispose() {
     _loadWatchdog?.cancel();
-    _webWatchdog?.cancel();
     _clearSession();
     super.dispose();
   }
@@ -4188,8 +4084,6 @@ class _IsolatedArchiveEmbedPlayerState
                 src: widget.embedUrl,
                 title: 'Internet Archive video player',
                 fit: widget.fit,
-                onError: _handleWebIframeError,
-                onMessage: _handleWebIframeMessage,
               ),
             if (!valid || _isRestricted)
               PlaybackRestrictionOverlay(
