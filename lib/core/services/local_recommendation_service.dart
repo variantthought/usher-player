@@ -9,6 +9,8 @@ import 'ai_content_detector.dart';
 
 class LocalRecommendationService {
   static const int favoriteChannelUploadLimit = 2;
+  static const int quietChannelUploadLimit = 1;
+  static const Duration recentUploadWindow = Duration(days: 14);
 
   static const String _browserUserAgent =
       'Mozilla/5.0 (Linux; Android 13; SM-N986B) AppleWebKit/537.36 '
@@ -187,6 +189,54 @@ class LocalRecommendationService {
     if (item.originalUrl.toLowerCase().contains('/shorts/')) return true;
     final dur = item.duration;
     return dur != null && dur.inSeconds > 0 && dur.inSeconds <= 60;
+  }
+
+  /// Strips generic broadcast and filler stop-words from extracted tokens.
+  static List<String> stripBroadcastStopWords(Iterable<String> tokens) {
+    return tokens
+        .map((t) => t.trim().toLowerCase())
+        .where((t) => t.isNotEmpty && !_stopWords.contains(t))
+        .toList();
+  }
+
+  /// Filters search hits to recent uploads within [window] when a timestamp is
+  /// available; items without a timestamp are preserved.
+  static List<VideoItem> filterRecentUploads(
+    List<VideoItem> items, {
+    DateTime? now,
+    Duration window = recentUploadWindow,
+  }) {
+    if (items.isEmpty) return const [];
+    final cutoff = (now ?? DateTime.now().toUtc()).subtract(window);
+    return items.where((item) {
+      final published = item.publishedAt;
+      if (published == null) return true;
+      return !published.toUtc().isBefore(cutoff);
+    }).toList();
+  }
+
+  /// Selects up to [activeLimit] recent uploads for an active channel, or falls
+  /// back to at most [quietLimit] (1) latest upload from the channel's own feed
+  /// sorted newest-first when the channel has no recent uploads.
+  static List<VideoItem> selectChannelUploadsWithQuietFallback(
+    List<VideoItem> channelUploads, {
+    DateTime? now,
+    Duration recentWindow = recentUploadWindow,
+    int activeLimit = favoriteChannelUploadLimit,
+    int quietLimit = quietChannelUploadLimit,
+  }) {
+    if (channelUploads.isEmpty) return const [];
+    final sorted = List<VideoItem>.from(channelUploads);
+    sortNewestFirst(sorted);
+    final cutoff = (now ?? DateTime.now().toUtc()).subtract(recentWindow);
+    final recent = sorted.where((item) {
+      final published = item.publishedAt;
+      return published != null && !published.toUtc().isBefore(cutoff);
+    }).toList();
+    if (recent.isNotEmpty) {
+      return recent.take(activeLimit).toList();
+    }
+    return sorted.take(quietLimit).toList();
   }
 
   /// Sorts Feed items newest-first (publishedAt descending), with undated items last.
@@ -862,7 +912,9 @@ class LocalRecommendationService {
     }
 
     for (final group in groups) {
-      for (final item in group) {
+      final candidateHits =
+          hasExplicitQuery ? group : filterRecentUploads(group);
+      for (final item in candidateHits) {
         if (library.isBlockedVideo(item)) continue;
         if (!library.includeShorts && isShortVideo(item)) continue;
         if (seenUrls.add(item.originalUrl)) {
@@ -917,13 +969,20 @@ class LocalRecommendationService {
   /// stall or crash the Feed; returns an empty list instead.
   Future<List<VideoItem>> _guardProvider(
     Future<List<VideoItem>> Function() run, {
-    Duration timeout = const Duration(seconds: 25),
+    Duration timeout = const Duration(seconds: 15),
   }) async {
     try {
       return await run().timeout(timeout, onTimeout: () => const <VideoItem>[]);
     } catch (_) {
       return const <VideoItem>[];
     }
+  }
+
+  List<String> _extractSearchTerms(String query) {
+    final rawTokens = _tokenizeRaw(query);
+    if (rawTokens.isEmpty) return const <String>[];
+    final meaningful = stripBroadcastStopWords(rawTokens);
+    return meaningful.isNotEmpty ? meaningful : rawTokens;
   }
 
   /// Fetches YouTube items from public Piped/Invidious mirrors; if every mirror
@@ -951,7 +1010,8 @@ class LocalRecommendationService {
         ),
       ),
     );
-    final terms = query.trim().isEmpty ? const <String>[] : _tokenizeRaw(query);
+    final terms =
+        query.trim().isEmpty ? const <String>[] : _extractSearchTerms(query);
     final out = <VideoItem>[];
     final seen = <String>{};
     for (final list in lists) {
@@ -1037,8 +1097,8 @@ class LocalRecommendationService {
       final eligible = (library.includeShorts
               ? List<VideoItem>.from(list)
               : list.where((item) => !isShortVideo(item)).toList());
-      sortNewestFirst(eligible);
-      for (final item in eligible.take(favoriteChannelUploadLimit)) {
+      final selected = selectChannelUploadsWithQuietFallback(eligible);
+      for (final item in selected) {
         if (seenUrls.add(item.originalUrl)) {
           allUploads.add(item);
         }
@@ -2071,8 +2131,9 @@ class LocalRecommendationService {
   }
 
   Future<List<VideoItem>> _firstNonEmpty(
-    List<Future<List<VideoItem>>> futures,
-  ) {
+    List<Future<List<VideoItem>>> futures, {
+    Duration timeout = const Duration(seconds: 7),
+  }) {
     if (futures.isEmpty) return Future.value(const []);
     final completer = Completer<List<VideoItem>>();
     var remaining = futures.length;
@@ -2095,7 +2156,10 @@ class LocalRecommendationService {
       });
     }
 
-    return completer.future;
+    return completer.future.timeout(
+      timeout,
+      onTimeout: () => const <VideoItem>[],
+    );
   }
 
   Future<List<String>> _fetchHealthyInvidiousMirrors() async {
