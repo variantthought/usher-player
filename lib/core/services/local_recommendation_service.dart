@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../../providers/odysee_provider.dart';
 import '../../router/player_router.dart';
@@ -37,22 +36,6 @@ class LocalRecommendationService {
     'https://pipedapi.drgns.space',
     'https://api.piped.projectsegfau.lt',
   ];
-
-  // Mirrors permitted in web/manifest.json host_permissions; avoids browser
-  // CORS failures on unpermitted public mirrors when running on kIsWeb.
-  static const Set<String> _webPermittedMirrors = {
-    'https://yewtu.be',
-    'https://invidious.nerdvpn.de',
-    'https://pipedapi.kavin.rocks',
-  };
-
-  List<String> get _activeInvidiousInstances => kIsWeb
-      ? _invidiousInstances.where(_webPermittedMirrors.contains).toList()
-      : _invidiousInstances;
-
-  List<String> get _activePipedInstances => kIsWeb
-      ? _pipedInstances.where(_webPermittedMirrors.contains).toList()
-      : _pipedInstances;
 
   static const List<String> _defaultPeerTubeHosts = [
     'peertube.tv',
@@ -1608,7 +1591,7 @@ class LocalRecommendationService {
     } catch (_) {}
 
     // Fallback to Invidious channel videos API if YouTube RSS fails
-    final invFutures = _activeInvidiousInstances.take(3).map((base) async {
+    final invFutures = _invidiousInstances.take(3).map((base) async {
       try {
         final uri = Uri.parse('$base/api/v1/channels/$channelId/videos');
         final res = await http
@@ -1695,10 +1678,10 @@ class LocalRecommendationService {
     // 1. Fast single-call channel lookup across Invidious & Piped mirrors.
     try {
       final channelMeta = await _firstNonEmptyMap([
-        ..._activeInvidiousInstances.take(2).map(
+        ..._invidiousInstances.take(2).map(
               (base) => _fetchInvidiousChannelVideoMetaMap(base, channelId),
             ),
-        ..._activePipedInstances.take(2).map(
+        ..._pipedInstances.take(2).map(
               (base) => _fetchPipedChannelVideoMetaMap(base, channelId),
             ),
       ]).timeout(const Duration(seconds: 5), onTimeout: () => const {});
@@ -1878,7 +1861,7 @@ class LocalRecommendationService {
     final futures = <
         Future<
             ({Duration? duration, String? description, List<String> tags})?>>[
-      ..._activePipedInstances.take(2).map((base) async {
+      ..._pipedInstances.take(2).map((base) async {
         try {
           final uri = Uri.parse('$base/streams/$videoId');
           final res = await http
@@ -1898,7 +1881,7 @@ class LocalRecommendationService {
           return null;
         }
       }),
-      ..._activeInvidiousInstances.take(2).map((base) async {
+      ..._invidiousInstances.take(2).map((base) async {
         try {
           final uri = Uri.parse('$base/api/v1/videos/$videoId');
           final res = await http
@@ -2180,7 +2163,6 @@ class LocalRecommendationService {
   }
 
   Future<List<String>> _fetchHealthyInvidiousMirrors() async {
-    if (kIsWeb) return const [];
     if (_cachedDynamicInvidious != null && _cachedDynamicInvidious!.isNotEmpty) {
       return _cachedDynamicInvidious!;
     }
@@ -2263,10 +2245,10 @@ class LocalRecommendationService {
     int limit = 25,
   }) async {
     final batch = <Future<List<VideoItem>>>[
-      ..._activeInvidiousInstances.take(3).map(
+      ..._invidiousInstances.take(3).map(
             (b) => _queryInvidiousTrending(b, limit: limit),
           ),
-      ..._activePipedInstances.take(3).map(
+      ..._pipedInstances.take(3).map(
             (b) => _queryPipedTrending(b, limit: limit),
           ),
     ];
@@ -2317,7 +2299,7 @@ class LocalRecommendationService {
   }) async {
     // 1. Race primary healthy Invidious and Piped mirrors in parallel
     final primaryBatch = <Future<List<VideoItem>>>[
-      ..._activeInvidiousInstances.take(3).map(
+      ..._invidiousInstances.take(3).map(
             (b) => _queryInvidiousMirror(
               b,
               query,
@@ -2326,7 +2308,7 @@ class LocalRecommendationService {
               sortByDate: sortByDate,
             ),
           ),
-      ..._activePipedInstances.take(3).map(
+      ..._pipedInstances.take(3).map(
             (b) => _queryPipedMirror(b, query, limit: limit, page: page),
           ),
     ];
@@ -2336,7 +2318,7 @@ class LocalRecommendationService {
     // 2. Race remaining curated mirrors + dynamically discovered healthy Invidious mirrors
     final dynamicInvidious = await _fetchHealthyInvidiousMirrors();
     final fallbackBatch = <Future<List<VideoItem>>>[
-      ..._activeInvidiousInstances.skip(3).map(
+      ..._invidiousInstances.skip(3).map(
             (b) => _queryInvidiousMirror(
               b,
               query,
@@ -2345,7 +2327,7 @@ class LocalRecommendationService {
               sortByDate: sortByDate,
             ),
           ),
-      ..._activePipedInstances.skip(3).map(
+      ..._pipedInstances.skip(3).map(
             (b) => _queryPipedMirror(b, query, limit: limit, page: page),
           ),
       ...dynamicInvidious.map(
