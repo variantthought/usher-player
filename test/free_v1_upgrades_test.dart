@@ -736,4 +736,31 @@ void main() {
       expect(LocalRecommendationService.isShortVideo(unknownDuration), isFalse);
     });
   });
+
+  group('Cold-start seed & Auto-CC preferences', () {
+    test('LocalLibrary defaults autoCaptionsEnabled and buzzSeedEnabled to true',
+        () {
+      final library = LocalLibrary();
+      expect(library.autoCaptionsEnabled, isTrue);
+      expect(library.buzzSeedEnabled, isTrue);
+      expect(library.starterBannerDismissed, isFalse);
+      expect(library.effectiveInteractionCount, 0);
+    });
+
+    test('LocalLibrary JSON export includes autoCaptionsEnabled and buzzSeedEnabled',
+        () {
+      final library = LocalLibrary();
+      final exported = library.exportToJsonString();
+      expect(exported, contains('"autoCaptionsEnabled": true'));
+      expect(exported, contains('"buzzSeedEnabled": true'));
+      expect(exported, contains('"starterBannerDismissed": false'));
+    });
+
+    test('LocalRecommendationService.hasLocalTasteSignals is false on fresh library',
+        () {
+      final library = LocalLibrary();
+      final service = LocalRecommendationService(library: library);
+      expect(service.hasLocalTasteSignals, isFalse);
+    });
+  });
 }
