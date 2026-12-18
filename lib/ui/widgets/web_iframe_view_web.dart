@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:js_interop';
 import 'dart:ui_web' as ui_web;
 import 'package:flutter/widgets.dart';
@@ -9,6 +11,9 @@ class WebIframeView extends StatefulWidget {
   final String allow;
   final String referrerPolicy;
   final BoxFit fit;
+  final VoidCallback? onLoad;
+  final VoidCallback? onError;
+  final void Function(String origin, String data)? onMessage;
 
   const WebIframeView({
     super.key,
@@ -18,6 +23,9 @@ class WebIframeView extends StatefulWidget {
         'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share',
     this.referrerPolicy = 'strict-origin-when-cross-origin',
     this.fit = BoxFit.contain,
+    this.onLoad,
+    this.onError,
+    this.onMessage,
   });
 
   @override
@@ -30,16 +38,23 @@ class WebIframeViewState extends State<WebIframeView> {
   late String _viewType;
   web.HTMLIFrameElement? _iframeElement;
   Size _lastStageSize = Size.zero;
+  StreamSubscription<web.Event>? _loadSub;
+  StreamSubscription<web.Event>? _errorSub;
+  StreamSubscription<web.MessageEvent>? _messageSub;
 
   @override
   void initState() {
     super.initState();
+    _syncMessageListener();
     _registerIframe();
   }
 
   @override
   void didUpdateWidget(covariant WebIframeView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.onMessage != widget.onMessage) {
+      _syncMessageListener();
+    }
     if (oldWidget.src != widget.src ||
         oldWidget.allow != widget.allow ||
         oldWidget.title != widget.title ||
@@ -48,6 +63,44 @@ class WebIframeViewState extends State<WebIframeView> {
     } else if (oldWidget.fit != widget.fit) {
       _applyFitStyle(_lastStageSize);
     }
+  }
+
+  void _syncMessageListener() {
+    _messageSub?.cancel();
+    _messageSub = null;
+    if (widget.onMessage == null) return;
+    _messageSub = web.window.onMessage.listen((web.MessageEvent event) {
+      final iframeWin = _iframeElement?.contentWindow;
+      if (iframeWin != null && event.source != iframeWin) return;
+      final raw = event.data;
+      if (raw == null) return;
+      String text;
+      if (raw.isA<JSString>()) {
+        text = (raw as JSString).toDart;
+      } else {
+        try {
+          text = jsonEncode(raw.dartify());
+        } catch (_) {
+          text = raw.toString();
+        }
+      }
+      widget.onMessage?.call(event.origin, text);
+    });
+  }
+
+  void _cancelIframeListeners() {
+    _loadSub?.cancel();
+    _loadSub = null;
+    _errorSub?.cancel();
+    _errorSub = null;
+  }
+
+  @override
+  void dispose() {
+    _cancelIframeListeners();
+    _messageSub?.cancel();
+    _messageSub = null;
+    super.dispose();
   }
 
   bool postMessage(String message, {String targetOrigin = '*'}) {
@@ -93,6 +146,7 @@ class WebIframeViewState extends State<WebIframeView> {
   }
 
   void _registerIframe() {
+    _cancelIframeListeners();
     _viewType = 'usher-iframe-${_nextViewId++}';
     _iframeElement = null;
     final src = widget.src;
@@ -128,6 +182,14 @@ class WebIframeViewState extends State<WebIframeView> {
         ..border = '0'
         ..display = 'block'
         ..backgroundColor = '#000000';
+
+      _cancelIframeListeners();
+      if (widget.onLoad != null) {
+        _loadSub = iframe.onLoad.listen((_) => widget.onLoad?.call());
+      }
+      if (widget.onError != null) {
+        _errorSub = iframe.onError.listen((_) => widget.onError?.call());
+      }
 
       _iframeElement = iframe;
       _applyFitStyle(_lastStageSize);

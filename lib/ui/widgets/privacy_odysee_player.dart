@@ -28,6 +28,7 @@ class PrivacyOdyseePlayer extends StatefulWidget {
 
 class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
   static const Duration _loadWatchdogTimeout = Duration(seconds: 10);
+  static const Duration _webRestrictionTimeout = Duration(seconds: 6);
   static const String _chromeMobileUserAgent =
       'Mozilla/5.0 (Linux; Android 13; SM-N986B) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
@@ -35,7 +36,7 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
   WebViewController? _controller;
   WebViewCookieManager? _cookieManager;
   Timer? _loadWatchdog;
-  Timer? _webFallbackTimer;
+  Timer? _webWatchdog;
 
   int _loadGeneration = 0;
   int _webReloadNonce = 0;
@@ -43,7 +44,7 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
   bool _isRestricted = false;
   bool _isBuffering = false;
   bool _isPlayerReady = false;
-  bool _showWebTabFallback = false;
+  bool _hasWebPlaybackStarted = false;
   String _restrictionMessage =
       'This Odysee video could not start inside Usher. Tap Open in Browser to watch externally.';
 
@@ -55,9 +56,9 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
       if (widget.claimName.trim().isEmpty || widget.claimId.trim().isEmpty) {
         _isRestricted = true;
         _restrictionMessage =
-            'Invalid Odysee video link format. Tap Open in Browser to watch externally.';
+            PlaybackRestrictionOverlay.extensionRestrictionMessage;
       } else {
-        _scheduleWebTabFallback();
+        _startWebWatchdog();
       }
       return;
     }
@@ -140,13 +141,16 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
         setState(() {
           _isLoading = false;
           _isRestricted = invalid;
-          _showWebTabFallback = false;
+          _hasWebPlaybackStarted = false;
+          _restrictionMessage = invalid
+              ? PlaybackRestrictionOverlay.extensionRestrictionMessage
+              : _restrictionMessage;
           _webReloadNonce++;
         });
         if (!invalid) {
-          _scheduleWebTabFallback();
+          _startWebWatchdog();
         } else {
-          _webFallbackTimer?.cancel();
+          _webWatchdog?.cancel();
         }
       } else {
         _loadEmbed();
@@ -161,12 +165,31 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
     _loadWatchdog = null;
   }
 
-  void _scheduleWebTabFallback() {
-    _webFallbackTimer?.cancel();
-    _webFallbackTimer = Timer(const Duration(seconds: 7), () {
-      if (!mounted || _isRestricted) return;
-      setState(() => _showWebTabFallback = true);
+  void _startWebWatchdog() {
+    _webWatchdog?.cancel();
+    _hasWebPlaybackStarted = false;
+    _webWatchdog = Timer(_webRestrictionTimeout, () {
+      if (!mounted || _hasWebPlaybackStarted || _isRestricted) return;
+      _triggerRestriction(PlaybackRestrictionOverlay.extensionRestrictionMessage);
     });
+  }
+
+  void _handleWebIframeError() {
+    _triggerRestriction(PlaybackRestrictionOverlay.extensionRestrictionMessage);
+  }
+
+  void _handleWebIframeMessage(String origin, String data) {
+    if (!mounted || _isRestricted) return;
+    if (PlaybackRestrictionOverlay.isWebEmbedErrorMessage(data)) {
+      _triggerRestriction(
+        PlaybackRestrictionOverlay.extensionRestrictionMessage,
+      );
+      return;
+    }
+    if (PlaybackRestrictionOverlay.isWebEmbedPlaybackAdvancingMessage(data)) {
+      _hasWebPlaybackStarted = true;
+      _webWatchdog?.cancel();
+    }
   }
 
   void _triggerRestriction(String message) {
@@ -354,14 +377,17 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
         setState(() {
           _isLoading = false;
           _isRestricted = invalid;
-          _showWebTabFallback = false;
+          _hasWebPlaybackStarted = false;
+          _restrictionMessage = invalid
+              ? PlaybackRestrictionOverlay.extensionRestrictionMessage
+              : _restrictionMessage;
           _webReloadNonce++;
         });
       }
       if (!invalid) {
-        _scheduleWebTabFallback();
+        _startWebWatchdog();
       } else {
-        _webFallbackTimer?.cancel();
+        _webWatchdog?.cancel();
       }
       return;
     }
@@ -409,7 +435,7 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
   @override
   void dispose() {
     _cancelWatchdog();
-    _webFallbackTimer?.cancel();
+    _webWatchdog?.cancel();
     if (!kIsWeb) {
       _cookieManager?.clearCookies();
       _controller?.clearCache();
@@ -447,53 +473,8 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
                 src: embedUrl,
                 title: 'Odysee video player',
                 fit: widget.fit,
-              ),
-            if (valid && !_isRestricted && _showWebTabFallback)
-              Positioned(
-                right: 12,
-                bottom: 52,
-                child: Material(
-                  color: Colors.black.withValues(alpha: 0.78),
-                  borderRadius: BorderRadius.circular(20),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(20),
-                    onTap: () => PlaybackRestrictionOverlay.openExternalUrl(
-                      context,
-                      fallbackUrl,
-                    ),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 7,
-                      ),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(
-                          color: Colors.amber.withValues(alpha: 0.7),
-                        ),
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.open_in_new_rounded,
-                            color: Colors.amber,
-                            size: 15,
-                          ),
-                          SizedBox(width: 6),
-                          Text(
-                            'Stuck at 0:00? Open in Tab',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
+                onError: _handleWebIframeError,
+                onMessage: _handleWebIframeMessage,
               ),
             if (!valid || _isRestricted)
               PlaybackRestrictionOverlay(

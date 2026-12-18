@@ -14,6 +14,7 @@ class NativeStreamPlayer extends StatefulWidget {
   final VoidCallback? onFallbackRequested;
   final BoxFit fit;
   final bool autoCaptions;
+  final bool useWebExtensionTimeout;
 
   const NativeStreamPlayer({
     super.key,
@@ -22,6 +23,7 @@ class NativeStreamPlayer extends StatefulWidget {
     this.onFallbackRequested,
     this.fit = BoxFit.contain,
     this.autoCaptions = true,
+    this.useWebExtensionTimeout = false,
   });
 
   @override
@@ -75,6 +77,7 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
 
   Future<void> _initPlayer() async {
     _stallWatchdog?.cancel();
+    final webExtMode = kIsWeb && widget.useWebExtensionTimeout;
     if (mounted) {
       setState(() {
         _isRestricted = false;
@@ -87,9 +90,18 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
     final uri = Uri.tryParse(cleanStreamUrl);
     if (uri == null || !uri.hasScheme) {
       _handleFailure(
-        'Invalid or blocked stream address returned by this platform. Tap Open in Browser to watch externally.',
+        webExtMode
+            ? PlaybackRestrictionOverlay.extensionRestrictionMessage
+            : 'Invalid or blocked stream address returned by this platform. Tap Open in Browser to watch externally.',
       );
       return;
+    }
+
+    if (webExtMode) {
+      _stallWatchdog = Timer(const Duration(seconds: 6), () {
+        if (!mounted || _hasProgressed || _isRestricted) return;
+        _handleFailure(PlaybackRestrictionOverlay.extensionRestrictionMessage);
+      });
     }
 
     const headers = <String, String>{
@@ -104,7 +116,7 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
       );
       await videoCtrl.initialize().timeout(const Duration(seconds: 12));
 
-      if (!mounted) {
+      if (!mounted || _isRestricted) {
         await videoCtrl.dispose();
         return;
       }
@@ -115,7 +127,9 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
               videoCtrl.value.duration == Duration.zero)) {
         await videoCtrl.dispose();
         _handleFailure(
-          'This stream returned an empty or unsupported video track. Tap Open in Browser to watch externally.',
+          webExtMode
+              ? PlaybackRestrictionOverlay.extensionRestrictionMessage
+              : 'This stream returned an empty or unsupported video track. Tap Open in Browser to watch externally.',
         );
         return;
       }
@@ -130,7 +144,9 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
         }
         if (val.hasError) {
           _handleFailure(
-            'Playback was blocked or interrupted by the streaming source. Tap Open in Browser to watch externally.',
+            webExtMode
+                ? PlaybackRestrictionOverlay.extensionRestrictionMessage
+                : 'Playback was blocked or interrupted by the streaming source. Tap Open in Browser to watch externally.',
           );
         }
       });
@@ -148,7 +164,7 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
               : (16 / 9));
 
       final subtitles = await _loadAutoSubtitles(uri, activeCtrl);
-      if (!mounted) {
+      if (!mounted || _isRestricted) {
         await videoCtrl.dispose();
         return;
       }
@@ -185,8 +201,9 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
           return PlaybackRestrictionOverlay(
             externalUrl: fallbackUrl,
             title: PlaybackRestrictionOverlay.defaultTitle,
-            message:
-                'This stream could not play inside Usher. Tap Open in Browser to watch externally.',
+            message: webExtMode
+                ? PlaybackRestrictionOverlay.extensionRestrictionMessage
+                : 'This stream could not play inside Usher. Tap Open in Browser to watch externally.',
             onRetry: () {
               _disposeControllers();
               _initPlayer();
@@ -201,17 +218,19 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
       });
 
       // Guard against streams that initialize headers but stall on a black frame.
-      _stallWatchdog = Timer(const Duration(seconds: 10), () {
-        if (!mounted || _hasProgressed || _isRestricted) return;
-        final val = _videoController?.value;
-        if (val == null ||
-            val.hasError ||
-            (val.position == Duration.zero && val.isBuffering)) {
-          _handleFailure(
-            'This stream timed out before playback started. Tap Open in Browser to watch externally.',
-          );
-        }
-      });
+      if (!webExtMode) {
+        _stallWatchdog = Timer(const Duration(seconds: 10), () {
+          if (!mounted || _hasProgressed || _isRestricted) return;
+          final val = _videoController?.value;
+          if (val == null ||
+              val.hasError ||
+              (val.position == Duration.zero && val.isBuffering)) {
+            _handleFailure(
+              'This stream timed out before playback started. Tap Open in Browser to watch externally.',
+            );
+          }
+        });
+      }
     } catch (e) {
       await videoCtrl?.dispose();
       if (!mounted) return;
@@ -221,9 +240,11 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
           lowerError.contains('451') ||
           lowerError.contains('forbidden');
       _handleFailure(
-        isHttpBlock
-            ? 'Access denied by the streaming server (copyright, geo-block, or hotlink restriction). Tap Open in Browser to watch externally.'
-            : 'This stream could not play inside Usher because the source restricted or timed out playback. Tap Open in Browser to watch externally.',
+        webExtMode
+            ? PlaybackRestrictionOverlay.extensionRestrictionMessage
+            : (isHttpBlock
+                ? 'Access denied by the streaming server (copyright, geo-block, or hotlink restriction). Tap Open in Browser to watch externally.'
+                : 'This stream could not play inside Usher because the source restricted or timed out playback. Tap Open in Browser to watch externally.'),
       );
     }
   }

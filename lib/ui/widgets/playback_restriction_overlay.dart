@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -8,6 +9,62 @@ class PlaybackRestrictionOverlay extends StatelessWidget {
       MethodChannel('com.usherplayer/browser');
 
   static const String defaultTitle = 'Content Blocked by Provider';
+  static const String extensionRestrictionMessage =
+      'This video cannot be loaded in the extension due to provider restrictions.';
+
+  static bool isWebEmbedErrorMessage(String data) {
+    final lower = data.toLowerCase();
+    if (lower.contains('102630') ||
+        lower.contains('no playable sources') ||
+        lower.contains('error loading player') ||
+        lower.contains('error loading media') ||
+        lower.contains('setuperror') ||
+        lower.contains('playbackerror') ||
+        lower.contains('mediaerror') ||
+        lower.contains('access-restricted-item') ||
+        lower.contains('borrow unavailable')) {
+      return true;
+    }
+    try {
+      final decoded = jsonDecode(data);
+      if (decoded is Map) {
+        final ev = (decoded['event'] ?? decoded['type'] ?? decoded['method'] ?? '')
+            .toString()
+            .toLowerCase();
+        if (ev == 'error' ||
+            ev == 'setuperror' ||
+            ev == 'mediaerror' ||
+            ev == 'restricted') {
+          return true;
+        }
+        final code = (decoded['code'] ?? decoded['errorCode'] ?? '').toString();
+        if (code == '102630') return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  static bool isWebEmbedPlaybackAdvancingMessage(String data) {
+    try {
+      final decoded = jsonDecode(data);
+      if (decoded is Map) {
+        final ev = (decoded['event'] ?? decoded['type'] ?? decoded['method'] ?? '')
+            .toString()
+            .toLowerCase();
+        if (ev == 'playing' || ev == 'firstframe') return true;
+        if (ev == 'play' && decoded['paused'] != true) return true;
+        if (ev == 'time' || ev == 'timeupdate' || ev == 'progress') {
+          final rawPos =
+              decoded['position'] ?? decoded['currentTime'] ?? decoded['time'];
+          final pos = rawPos is num
+              ? rawPos.toDouble()
+              : double.tryParse(rawPos?.toString() ?? '');
+          if (pos != null && pos > 0) return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
 
   final String externalUrl;
   final String title;

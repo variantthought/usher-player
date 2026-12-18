@@ -6,6 +6,9 @@ class WebIframeView extends StatefulWidget {
   final String allow;
   final String referrerPolicy;
   final BoxFit fit;
+  final VoidCallback? onLoad;
+  final VoidCallback? onError;
+  final void Function(String origin, String data)? onMessage;
 
   const WebIframeView({
     super.key,
@@ -15,6 +18,9 @@ class WebIframeView extends StatefulWidget {
         'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share',
     this.referrerPolicy = 'strict-origin-when-cross-origin',
     this.fit = BoxFit.contain,
+    this.onLoad,
+    this.onError,
+    this.onMessage,
   });
 
   @override
