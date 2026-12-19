@@ -482,6 +482,66 @@ class LocalRecommendationService {
     return capped;
   }
 
+  /// Enforces a post-merge consecutive provider cap on "All" Feed results:
+  /// emits items in priority order, temporarily skipping any provider that has
+  /// reached [maxConsecutivePerProvider] consecutive items until another enabled
+  /// provider emits (resetting the consecutive counter). Never drops valid
+  /// remainder items when only one provider remains.
+  static List<VideoItem> enforceMaxConsecutivePerProvider(
+    List<VideoItem> items, {
+    int maxConsecutivePerProvider = 2,
+    List<VideoItem> existingItems = const [],
+  }) {
+    if (items.isEmpty || maxConsecutivePerProvider < 1) {
+      return List<VideoItem>.from(items);
+    }
+
+    String? lastProvider;
+    var consecutiveCount = 0;
+    if (existingItems.isNotEmpty) {
+      lastProvider = _providerBucketKey(existingItems.last);
+      for (var i = existingItems.length - 1; i >= 0; i--) {
+        if (_providerBucketKey(existingItems[i]) == lastProvider) {
+          consecutiveCount++;
+        } else {
+          break;
+        }
+      }
+    }
+
+    final remaining = List<VideoItem>.from(items);
+    final output = <VideoItem>[];
+
+    while (remaining.isNotEmpty) {
+      var pickedIndex = -1;
+      for (var i = 0; i < remaining.length; i++) {
+        final provider = _providerBucketKey(remaining[i]);
+        if (provider != lastProvider ||
+            consecutiveCount < maxConsecutivePerProvider) {
+          pickedIndex = i;
+          break;
+        }
+      }
+
+      if (pickedIndex == -1) {
+        output.addAll(remaining);
+        break;
+      }
+
+      final chosen = remaining.removeAt(pickedIndex);
+      final provider = _providerBucketKey(chosen);
+      if (provider == lastProvider) {
+        consecutiveCount++;
+      } else {
+        lastProvider = provider;
+        consecutiveCount = 1;
+      }
+      output.add(chosen);
+    }
+
+    return output;
+  }
+
   static bool _matchesAnyDislikedTopic(
     VideoItem item,
     Set<String> dislikedTopics,
@@ -1147,6 +1207,7 @@ class LocalRecommendationService {
     String platformFilter = 'all',
     List<String> connectedPeerTubeHosts = const [],
     int page = 1,
+    Future<List<VideoItem>> Function()? fetchExtraTier2,
   }) async {
     final safePage = page < 1 ? 1 : page;
     if (safePage == 1) {
@@ -1182,6 +1243,7 @@ class LocalRecommendationService {
       return _fetchFiveTierBrowsePage1(
         normalizedFilter: normalizedFilter,
         connectedPeerTubeHosts: connectedPeerTubeHosts,
+        fetchExtraTier2: fetchExtraTier2,
       );
     }
 
@@ -1287,16 +1349,21 @@ class LocalRecommendationService {
     );
   }
 
-  /// Executes Tiers 2, 3, 4, and 5 in parallel and merges them in strict
-  /// 5-tier order with a global max-2-per-channel cap across all tiers.
+  /// Executes Tiers 2, 3, 4, and 5 in parallel and rotates them 1 -> 5 in
+  /// rounds of max 2 valid items per tier with global max-2-per-channel and
+  /// post-merge maxConsecutivePerProvider=2 on "All".
   Future<List<VideoItem>> _fetchFiveTierBrowsePage1({
     required String normalizedFilter,
     required List<String> connectedPeerTubeHosts,
+    Future<List<VideoItem>> Function()? fetchExtraTier2,
   }) async {
     final likesQueries = deriveLikesQueries();
     final habitQueries = deriveHabitQueries();
 
     final tier2Future = _fetchFavoriteChannelUploads(normalizedFilter);
+    final extraTier2Future = fetchExtraTier2 != null
+        ? _guardProvider(fetchExtraTier2, timeout: const Duration(seconds: 8))
+        : Future.value(const <VideoItem>[]);
     final tier3Future = (normalizedFilter == 'twitch' || likesQueries.isEmpty)
         ? Future.value(const <VideoItem>[])
         : _fetchTier3Likes(
@@ -1322,50 +1389,108 @@ class LocalRecommendationService {
 
     final results = await Future.wait<List<VideoItem>>([
       tier2Future,
+      extraTier2Future,
       tier3Future,
       tier4Future,
       tier5Future,
     ]);
 
+    final disliked = _dislikedSet();
+    final tier2Combined = <VideoItem>[];
+    final seenTier2Urls = <String>{};
+    for (final item in [...results[0], ...results[1]]) {
+      if (library.isBlockedVideo(item)) continue;
+      if (_matchesAnyDislikedTopic(item, disliked)) continue;
+      if (!library.includeShorts && isShortVideo(item)) continue;
+      if (seenTier2Urls.add(item.originalUrl)) {
+        tier2Combined.add(item);
+      }
+    }
+    sortNewestFirst(tier2Combined);
+
     return assembleFiveTierFeed(
-      tier2Favorites: results[0],
-      tier3Likes: results[1],
-      tier4Habits: results[2],
-      tier5Fresh: results[3],
+      tier1ColdStart: const [],
+      tier2Favorites: tier2Combined,
+      tier3Likes: results[2],
+      tier4Habits: results[3],
+      tier5Fresh: results[4],
       favorites: library.favoriteChannels,
       maxPerChannel: favoriteChannelUploadLimit,
+      maxPerTierPerRound: 2,
+      maxConsecutivePerProvider: 2,
+      applyProviderConsecutiveCap: normalizedFilter == 'all',
     );
   }
 
-  /// Assembles Tiers 2 -> 3 -> 4 -> 5 in strict tier order, deduplicating URLs
-  /// and enforcing the global per-channel cap across ALL tiers.
+  /// Rotates Tiers 1 -> 5 in rounds of max [maxPerTierPerRound] (2) valid
+  /// items per tier until all eligible items are emitted, skipping empty or
+  /// toggle-disabled tiers cleanly without padding or dropping valid remainders.
+  /// Enforces global max [maxPerChannel] (2) items per channel across all 5
+  /// tiers combined and post-merge [maxConsecutivePerProvider] (2) on "All".
   static List<VideoItem> assembleFiveTierFeed({
-    required List<VideoItem> tier2Favorites,
-    required List<VideoItem> tier3Likes,
-    required List<VideoItem> tier4Habits,
-    required List<VideoItem> tier5Fresh,
+    List<VideoItem> tier1ColdStart = const [],
+    List<VideoItem> tier2Favorites = const [],
+    List<VideoItem> tier3Likes = const [],
+    List<VideoItem> tier4Habits = const [],
+    List<VideoItem> tier5Fresh = const [],
     List<FavoriteChannel> favorites = const [],
     int maxPerChannel = favoriteChannelUploadLimit,
+    int maxPerTierPerRound = 2,
+    int maxConsecutivePerProvider = 2,
+    bool applyProviderConsecutiveCap = true,
   }) {
-    final ordered = <VideoItem>[];
+    final tiers = [
+      tier1ColdStart,
+      tier2Favorites,
+      tier3Likes,
+      tier4Habits,
+      tier5Fresh,
+    ];
+    final cursors = List<int>.filled(tiers.length, 0);
     final seenUrls = <String>{};
+    final channelCounts = <String, int>{};
+    final rotated = <VideoItem>[];
+    final roundLimit = maxPerTierPerRound < 1 ? 1 : maxPerTierPerRound;
 
-    for (final tier in [tier2Favorites, tier3Likes, tier4Habits, tier5Fresh]) {
-      for (final item in tier) {
-        if (seenUrls.add(item.originalUrl)) {
-          ordered.add(item);
+    while (true) {
+      var emittedInRound = false;
+      for (var t = 0; t < tiers.length; t++) {
+        final tier = tiers[t];
+        var cursor = cursors[t];
+        var taken = 0;
+        while (cursor < tier.length && taken < roundLimit) {
+          final item = tier[cursor];
+          cursor++;
+          if (!seenUrls.add(item.originalUrl)) {
+            continue;
+          }
+          final channelKey = _canonicalChannelKey(item, favorites);
+          final currentCount = channelCounts[channelKey] ?? 0;
+          if (maxPerChannel > 0 && currentCount >= maxPerChannel) {
+            continue;
+          }
+          channelCounts[channelKey] = currentCount + 1;
+          rotated.add(item);
+          taken++;
+          emittedInRound = true;
         }
+        cursors[t] = cursor;
       }
+      if (!emittedInRound) break;
     }
 
-    final channelCapped = capPerChannelItems(
-      ordered,
-      favorites,
-      maxPerChannel: maxPerChannel,
-    );
-    return capPerHostItems(
-      channelCapped,
+    final hostCapped = capPerHostItems(
+      rotated,
       maxPerHost: maxItemsPerHostPerPage,
+    );
+
+    if (!applyProviderConsecutiveCap) {
+      return hostCapped;
+    }
+
+    return enforceMaxConsecutivePerProvider(
+      hostCapped,
+      maxConsecutivePerProvider: maxConsecutivePerProvider,
     );
   }
 
@@ -1572,7 +1697,6 @@ class LocalRecommendationService {
           ),
     );
 
-    final terms = queries.expand(_tokenizeRaw).toSet();
     final combined = <VideoItem>[];
     final seen = <String>{};
     for (final group in groups) {
@@ -1583,20 +1707,8 @@ class LocalRecommendationService {
       }
     }
 
-    // Rank by number of matching liked terms, then newest-first.
-    combined.sort((a, b) {
-      final aHay = '${a.title} ${a.tags.join(' ')}'.toLowerCase();
-      final bHay = '${b.title} ${b.tags.join(' ')}'.toLowerCase();
-      final aHits = terms.where(aHay.contains).length;
-      final bHits = terms.where(bHay.contains).length;
-      if (aHits != bHits) return bHits.compareTo(aHits);
-      final aTime = a.publishedAt;
-      final bTime = b.publishedAt;
-      if (aTime != null && bTime != null) return bTime.compareTo(aTime);
-      if (bTime != null) return 1;
-      if (aTime != null) return -1;
-      return 0;
-    });
+    // Sort newest-first (with matching liked terms as tiebreaker/priority).
+    sortNewestFirst(combined);
 
     return interleaveProviderBuckets(
       combined,
@@ -1681,7 +1793,7 @@ class LocalRecommendationService {
         _odyseeProvider.fetchRecentVideos(limit: limit, page: page),
       );
     }
-    if (normalizedFilter == 'archive' &&
+    if ((normalizedFilter == 'all' || normalizedFilter == 'archive') &&
         library.isProviderEnabled('archive')) {
       futures.add(
         _searchInternetArchive(
@@ -1771,8 +1883,7 @@ class LocalRecommendationService {
         ),
       );
     }
-    if (((allowArchiveInAll && normalizedFilter == 'all') ||
-            normalizedFilter == 'archive') &&
+    if ((normalizedFilter == 'all' || normalizedFilter == 'archive') &&
         library.isProviderEnabled('archive')) {
       futures.add(
         _searchInternetArchive(
@@ -1887,6 +1998,8 @@ class LocalRecommendationService {
               library.isProviderEnabled('peertube')) ||
           (channel.platform == VideoPlatform.odysee &&
               library.isProviderEnabled('odysee')) ||
+          (channel.instanceHost == 'archive.org' &&
+              library.isProviderEnabled('archive')) ||
           (channel.platform == VideoPlatform.twitch &&
               _shouldFetchFavoriteTwitch);
     }
@@ -1938,11 +2051,13 @@ class LocalRecommendationService {
       ),
     );
 
+    final disliked = _dislikedSet();
     final allUploads = <VideoItem>[];
     final seenUrls = <String>{};
     for (final list in perChannelLists) {
       final eligible = list.where((item) {
         if (library.isBlockedVideo(item)) return false;
+        if (_matchesAnyDislikedTopic(item, disliked)) return false;
         if (!library.includeShorts && isShortVideo(item)) return false;
         return true;
       }).toList();
@@ -3931,7 +4046,7 @@ class LocalRecommendationService {
         ),
       );
     }
-    if (platformFilter == 'archive' &&
+    if ((platformFilter == 'all' || platformFilter == 'archive') &&
         library.isProviderEnabled('archive')) {
       futures.add(
         _searchInternetArchive(
@@ -4027,9 +4142,16 @@ class LocalRecommendationService {
       library.favoriteChannels,
       maxPerChannel: favoriteChannelUploadLimit,
     );
-    return capPerHostItems(
+    final hostCapped = capPerHostItems(
       channelCapped,
       maxPerHost: maxItemsPerHostPerPage,
     );
+    if (platformFilter == 'all') {
+      return enforceMaxConsecutivePerProvider(
+        hostCapped,
+        maxConsecutivePerProvider: 2,
+      );
+    }
+    return hostCapped;
   }
 }

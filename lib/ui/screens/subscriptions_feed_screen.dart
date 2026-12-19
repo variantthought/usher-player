@@ -124,16 +124,10 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     }
   }
 
-  bool _isItemAllowedByProviderSettings(
-    VideoItem item, {
-    bool? hasExplicitSearch,
-  }) {
+  bool _isItemAllowedByProviderSettings(VideoItem item) {
     if (item.instanceHost == 'archive.org' ||
         item.originalUrl.contains('archive.org/')) {
-      if (!widget.library.isProviderEnabled('archive')) return false;
-      final hasSearch =
-          hasExplicitSearch ?? _activeSearchQuery.trim().isNotEmpty;
-      return _selectedPlatform == 'archive' || hasSearch;
+      return widget.library.isProviderEnabled('archive');
     }
     switch (item.source) {
       case VideoPlatform.youtube:
@@ -180,19 +174,13 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
             );
       final connectedHosts = await _getConnectedPeerTubeHosts();
 
-      final results = await _recommendationService.fetchFeed(
-        query: queryText.isEmpty ? null : queryText,
-        platformFilter: _selectedPlatform,
-        connectedPeerTubeHosts: connectedHosts,
-        page: 1,
-      );
-      if (!mounted || generation != _loadGeneration) return;
-
-      final extraItems = <VideoItem>[];
-      if (queryText.isEmpty) {
-        if ((_selectedPlatform == 'all' || _selectedPlatform == 'peertube') &&
-            widget.library.isProviderEnabled('peertube')) {
-          final ptProvider = PeerTubeProvider(vault: widget.vault);
+      Future<List<VideoItem>> Function()? fetchExtraTier2;
+      if (queryText.isEmpty &&
+          (_selectedPlatform == 'all' || _selectedPlatform == 'peertube') &&
+          widget.library.isProviderEnabled('peertube') &&
+          connectedHosts.isNotEmpty) {
+        final ptProvider = PeerTubeProvider(vault: widget.vault);
+        fetchExtraTier2 = () async {
           final subGroups = await Future.wait(
             connectedHosts.take(2).map((host) async {
               try {
@@ -208,20 +196,23 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
               }
             }),
           );
-          for (final group in subGroups) {
-            extraItems.addAll(group);
-          }
-        }
+          return [for (final group in subGroups) ...group];
+        };
       }
+
+      final results = await _recommendationService.fetchFeed(
+        query: queryText.isEmpty ? null : queryText,
+        platformFilter: _selectedPlatform,
+        connectedPeerTubeHosts: connectedHosts,
+        page: 1,
+        fetchExtraTier2: fetchExtraTier2,
+      );
       if (!mounted || generation != _loadGeneration) return;
 
       final combined = <VideoItem>[];
       final seenUrls = <String>{};
-      for (final item in [...extraItems, ...results]) {
-        if (!_isItemAllowedByProviderSettings(
-          item,
-          hasExplicitSearch: queryText.isNotEmpty,
-        )) {
+      for (final item in results) {
+        if (!_isItemAllowedByProviderSettings(item)) {
           continue;
         }
         if (widget.library.isBlockedVideo(item)) continue;
@@ -243,39 +234,42 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
           widget.library.favoriteChannels,
           maxPerChannel: LocalRecommendationService.favoriteChannelUploadLimit,
         );
-        balancedCombined = LocalRecommendationService.capPerHostItems(
+        final hostCapped = LocalRecommendationService.capPerHostItems(
           channelCapped,
           maxPerHost: LocalRecommendationService.maxItemsPerHostPerPage,
         );
+        balancedCombined = _selectedPlatform == 'all'
+            ? LocalRecommendationService.enforceMaxConsecutivePerProvider(
+                hostCapped,
+                maxConsecutivePerProvider: 2,
+              )
+            : hostCapped;
       } else if (queryText.isEmpty) {
-        final merged = LocalRecommendationService.mergeInitialFeed(
-          combined,
-          favorites: widget.library.favoriteChannels,
-          dislikedTopics: widget.library.dislikedTopics,
-          maxPerChannel: LocalRecommendationService.favoriteChannelUploadLimit,
-          maxConsecutivePerProvider: 2,
-        );
-        balancedCombined = LocalRecommendationService.capPerHostItems(
-          merged,
-          maxPerHost: LocalRecommendationService.maxItemsPerHostPerPage,
-        );
+        // Preserve 5-tier rotation order from fetchFeed and enforce post-merge
+        // maxConsecutivePerProvider = 2 on "All".
+        balancedCombined = _selectedPlatform == 'all'
+            ? LocalRecommendationService.enforceMaxConsecutivePerProvider(
+                combined,
+                maxConsecutivePerProvider: 2,
+              )
+            : combined;
       } else {
         // Enforce newest-first per channel cap (max 2 per channel globally) and
-        // provider-balanced 2-by-2 interleaving with ★ Favorites at top of each
-        // provider's own bucket.
+        // provider-balanced 2-by-2 interleaving on "All".
         LocalRecommendationService.sortNewestFirst(combined);
         final cappedCombined = LocalRecommendationService.capPerChannelItems(
           combined,
           widget.library.favoriteChannels,
           maxPerChannel: LocalRecommendationService.favoriteChannelUploadLimit,
         );
-        final interleaved =
-            LocalRecommendationService.interleaveProviderBuckets(
-          cappedCombined,
-          maxConsecutivePerProvider: 2,
-          dislikedTopics: widget.library.dislikedTopics,
-          favorites: widget.library.favoriteChannels,
-        );
+        final interleaved = _selectedPlatform == 'all'
+            ? LocalRecommendationService.interleaveProviderBuckets(
+                cappedCombined,
+                maxConsecutivePerProvider: 2,
+                dislikedTopics: widget.library.dislikedTopics,
+                favorites: widget.library.favoriteChannels,
+              )
+            : cappedCombined;
         balancedCombined = LocalRecommendationService.capPerHostItems(
           interleaved,
           maxPerHost: LocalRecommendationService.maxItemsPerHostPerPage,
@@ -384,17 +378,25 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
           return;
         }
 
-        final interleaved =
-            LocalRecommendationService.interleaveProviderBuckets(
-          cappedFresh,
-          maxConsecutivePerProvider: 2,
-          dislikedTopics: widget.library.dislikedTopics,
-          favorites: widget.library.favoriteChannels,
-        );
-        balancedPage = LocalRecommendationService.capPerHostItems(
+        final interleaved = platform == 'all'
+            ? LocalRecommendationService.interleaveProviderBuckets(
+                cappedFresh,
+                maxConsecutivePerProvider: 2,
+                dislikedTopics: widget.library.dislikedTopics,
+                favorites: widget.library.favoriteChannels,
+              )
+            : cappedFresh;
+        final hostCapped = LocalRecommendationService.capPerHostItems(
           interleaved,
           maxPerHost: LocalRecommendationService.maxItemsPerHostPerPage,
         );
+        balancedPage = platform == 'all'
+            ? LocalRecommendationService.enforceMaxConsecutivePerProvider(
+                hostCapped,
+                maxConsecutivePerProvider: 2,
+                existingItems: _items,
+              )
+            : hostCapped;
       }
 
       if (balancedPage.isEmpty) {

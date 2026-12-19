@@ -1017,5 +1017,147 @@ void main() {
         'PBS Video',
       );
     });
+
+    test(
+        'assembleFiveTierFeed rotates Tiers 1->5 in rounds of max 2/tier with global channel cap and provider guard',
+        () {
+      const t2 = [
+        VideoItem(
+          id: 't2_1',
+          title: 'Fav 1',
+          channelName: 'FavCh',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=t2_1',
+        ),
+        VideoItem(
+          id: 't2_2',
+          title: 'Fav 2',
+          channelName: 'FavCh',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=t2_2',
+        ),
+        VideoItem(
+          id: 't2_3',
+          title: 'Fav 3',
+          channelName: 'FavCh2',
+          source: VideoPlatform.peertube,
+          originalUrl: 'https://peertube.tv/w/t2_3',
+        ),
+      ];
+      const t3 = [
+        VideoItem(
+          id: 't3_1',
+          title: 'Like 1 (FavCh duplicate channel must be capped)',
+          channelName: 'FavCh',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=t3_1',
+        ),
+        VideoItem(
+          id: 't3_2',
+          title: 'Like 2',
+          channelName: 'LikeCh',
+          source: VideoPlatform.odysee,
+          originalUrl: 'https://odysee.com/@like/t3_2',
+        ),
+      ];
+      const t4 = [
+        VideoItem(
+          id: 't4_1',
+          title: 'Habit 1',
+          channelName: 'HabitCh',
+          source: VideoPlatform.directStream,
+          instanceHost: 'archive.org',
+          originalUrl: 'https://archive.org/details/t4_1',
+        ),
+      ];
+      const t5 = [
+        VideoItem(
+          id: 't5_1',
+          title: 'Fresh 1',
+          channelName: 'FreshCh1',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=t5_1',
+        ),
+        VideoItem(
+          id: 't5_2',
+          title: 'Fresh 2',
+          channelName: 'FreshCh2',
+          source: VideoPlatform.peertube,
+          originalUrl: 'https://peertube.tv/w/t5_2',
+        ),
+        VideoItem(
+          id: 't5_3',
+          title: 'Fresh 3',
+          channelName: 'FreshCh3',
+          source: VideoPlatform.odysee,
+          originalUrl: 'https://odysee.com/@fresh/t5_3',
+        ),
+      ];
+
+      final feed = LocalRecommendationService.assembleFiveTierFeed(
+        tier1ColdStart: const [],
+        tier2Favorites: t2,
+        tier3Likes: t3,
+        tier4Habits: t4,
+        tier5Fresh: t5,
+      );
+
+      // t3_1 is skipped because FavCh already emitted 2 items in Tier 2.
+      // Round 1: t2_1, t2_2 -> t3_2 -> t4_1 -> t5_1, t5_2
+      // Round 2: t2_3 -> t5_3
+      expect(
+        feed.map((e) => e.id).toList(),
+        ['t2_1', 't2_2', 't3_2', 't4_1', 't5_1', 't5_2', 't2_3', 't5_3'],
+      );
+    });
+
+    test(
+        'enforceMaxConsecutivePerProvider caps runs to 2 and resumes capped provider after another emits',
+        () {
+      const items = [
+        VideoItem(
+          id: 'yt1',
+          title: 'YT 1',
+          channelName: 'A',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=yt1',
+        ),
+        VideoItem(
+          id: 'yt2',
+          title: 'YT 2',
+          channelName: 'B',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=yt2',
+        ),
+        VideoItem(
+          id: 'yt3',
+          title: 'YT 3',
+          channelName: 'C',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=yt3',
+        ),
+        VideoItem(
+          id: 'pt1',
+          title: 'PT 1',
+          channelName: 'D',
+          source: VideoPlatform.peertube,
+          originalUrl: 'https://peertube.tv/w/pt1',
+        ),
+        VideoItem(
+          id: 'od1',
+          title: 'OD 1',
+          channelName: 'E',
+          source: VideoPlatform.odysee,
+          originalUrl: 'https://odysee.com/@e/od1',
+        ),
+      ];
+
+      final balanced =
+          LocalRecommendationService.enforceMaxConsecutivePerProvider(
+        items,
+        maxConsecutivePerProvider: 2,
+      );
+      expect(balanced.map((e) => e.id).toList(), ['yt1', 'yt2', 'pt1', 'yt3', 'od1']);
+    });
   });
 }
