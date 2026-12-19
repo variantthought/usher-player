@@ -38,6 +38,24 @@ class VideoItem {
 
   int get durationSeconds => duration?.inSeconds ?? 0;
 
+  /// Strips raw URLs from video titles for clean card display.
+  static String sanitizeTitle(String rawTitle, {String? fallbackChannel}) {
+    var cleaned = rawTitle
+        .replaceAll(RegExp(r'https?:\/\/\S+', caseSensitive: false), ' ')
+        .replaceAll(RegExp(r'\bwww\.\S+', caseSensitive: false), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    cleaned = cleaned
+        .replaceAll(RegExp(r'^[\|\-–—•:\s]+|[\|\-–—•:\s]+$'), '')
+        .trim();
+    if (cleaned.isNotEmpty) return cleaned;
+    final channel = fallbackChannel?.trim() ?? '';
+    return channel.isNotEmpty ? '$channel Video' : 'Untitled Video';
+  }
+
+  String get displayTitle =>
+      sanitizeTitle(title, fallbackChannel: channelName);
+
   VideoItem copyWith({
     String? id,
     String? title,

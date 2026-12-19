@@ -943,5 +943,79 @@ void main() {
       final query = service.deriveQueryFromHistory();
       expect(query, 'fusion');
     });
+
+    test('capPerHostItems enforces max 6 items per instance/host per page', () {
+      final items = <VideoItem>[
+        for (int i = 0; i < 8; i++)
+          VideoItem(
+            id: 'pt_a_$i',
+            title: 'PeerTube A $i',
+            channelName: 'Channel A$i',
+            instanceHost: 'peertube.tv',
+            source: VideoPlatform.peertube,
+            originalUrl: 'https://peertube.tv/w/a$i',
+          ),
+        for (int i = 0; i < 3; i++)
+          VideoItem(
+            id: 'pt_b_$i',
+            title: 'PeerTube B $i',
+            channelName: 'Channel B$i',
+            instanceHost: 'framatube.org',
+            source: VideoPlatform.peertube,
+            originalUrl: 'https://framatube.org/w/b$i',
+          ),
+      ];
+
+      final capped = LocalRecommendationService.capPerHostItems(
+        items,
+        maxPerHost: LocalRecommendationService.maxItemsPerHostPerPage,
+      );
+      final ptACount = capped.where((e) => e.instanceHost == 'peertube.tv').length;
+      final ptBCount = capped.where((e) => e.instanceHost == 'framatube.org').length;
+      expect(ptACount, 6);
+      expect(ptBCount, 3);
+    });
+
+    test('capPerProviderItems caps cold-start viewport items per provider', () {
+      final items = <VideoItem>[
+        for (int i = 0; i < 4; i++)
+          VideoItem(
+            id: 'yt_$i',
+            title: 'YT $i',
+            channelName: 'YT Ch $i',
+            source: VideoPlatform.youtube,
+            originalUrl: 'https://www.youtube.com/watch?v=yt$i',
+          ),
+        for (int i = 0; i < 4; i++)
+          VideoItem(
+            id: 'od_$i',
+            title: 'Odysee $i',
+            channelName: 'Odysee Ch $i',
+            source: VideoPlatform.odysee,
+            originalUrl: 'https://odysee.com/@ch$i/v$i',
+          ),
+      ];
+
+      final capped = LocalRecommendationService.capPerProviderItems(
+        items,
+        maxPerProvider: 2,
+      );
+      expect(capped.where((e) => e.source == VideoPlatform.youtube).length, 2);
+      expect(capped.where((e) => e.source == VideoPlatform.odysee).length, 2);
+    });
+
+    test('VideoItem.sanitizeTitle strips raw URLs from card titles', () {
+      expect(
+        VideoItem.sanitizeTitle('Science Talk https://youtu.be/abc123'),
+        'Science Talk',
+      );
+      expect(
+        VideoItem.sanitizeTitle(
+          'https://www.youtube.com/watch?v=abc123',
+          fallbackChannel: 'PBS',
+        ),
+        'PBS Video',
+      );
+    });
   });
 }

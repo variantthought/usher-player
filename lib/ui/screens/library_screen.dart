@@ -347,7 +347,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            item.title,
+                            item.displayTitle,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
@@ -442,7 +442,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                     ),
                   ),
                   title: Text(
-                    item.title,
+                    item.displayTitle,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(

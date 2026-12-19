@@ -11,6 +11,7 @@ import 'ai_content_detector.dart';
 class LocalRecommendationService {
   static const int favoriteChannelUploadLimit = 2;
   static const int quietChannelUploadLimit = 1;
+  static const int maxItemsPerHostPerPage = 6;
   static const Duration recentUploadWindow = Duration(days: 14);
 
   static const String _browserUserAgent =
@@ -425,6 +426,60 @@ class LocalRecommendationService {
       return 'archive';
     }
     return item.source.name;
+  }
+
+  static String _normalizedHostKey(VideoItem item) {
+    final rawHost = (item.instanceHost ?? '').trim().toLowerCase();
+    if (rawHost.isNotEmpty) {
+      return rawHost.startsWith('www.') ? rawHost.substring(4) : rawHost;
+    }
+    final parsedHost = Uri.tryParse(item.originalUrl.trim())?.host.toLowerCase() ?? '';
+    if (parsedHost.isNotEmpty) {
+      final clean = parsedHost.startsWith('www.')
+          ? parsedHost.substring(4)
+          : (parsedHost.startsWith('m.') ? parsedHost.substring(2) : parsedHost);
+      if (clean == 'youtu.be' || clean == 'youtube.com') return 'youtube.com';
+      return clean;
+    }
+    return _providerBucketKey(item);
+  }
+
+  /// Enforces a universal per-page/host cap (e.g., max 6 items per instance or
+  /// host per page) equally across all enabled providers.
+  static List<VideoItem> capPerHostItems(
+    List<VideoItem> items, {
+    int maxPerHost = maxItemsPerHostPerPage,
+  }) {
+    if (items.isEmpty || maxPerHost <= 0) return const [];
+    final hostCounts = <String, int>{};
+    final capped = <VideoItem>[];
+    for (final item in items) {
+      final hostKey = _normalizedHostKey(item);
+      final count = hostCounts[hostKey] ?? 0;
+      if (count >= maxPerHost) continue;
+      hostCounts[hostKey] = count + 1;
+      capped.add(item);
+    }
+    return capped;
+  }
+
+  /// Caps items per provider bucket (e.g., max 2 per enabled provider on the
+  /// cold-start initial viewport) while preserving round-robin order.
+  static List<VideoItem> capPerProviderItems(
+    List<VideoItem> items, {
+    int maxPerProvider = favoriteChannelUploadLimit,
+  }) {
+    if (items.isEmpty || maxPerProvider <= 0) return const [];
+    final providerCounts = <String, int>{};
+    final capped = <VideoItem>[];
+    for (final item in items) {
+      final providerKey = _providerBucketKey(item);
+      final count = providerCounts[providerKey] ?? 0;
+      if (count >= maxPerProvider) continue;
+      providerCounts[providerKey] = count + 1;
+      capped.add(item);
+    }
+    return capped;
   }
 
   static bool _matchesAnyDislikedTopic(
@@ -1138,10 +1193,14 @@ class LocalRecommendationService {
       page: safePage,
       limit: providerPageLimit,
     );
-    return capPerChannelItems(
+    final capped = capPerChannelItems(
       tier5Items,
       library.favoriteChannels,
       maxPerChannel: favoriteChannelUploadLimit,
+    );
+    return capPerHostItems(
+      capped,
+      maxPerHost: maxItemsPerHostPerPage,
     );
   }
 
@@ -1216,11 +1275,15 @@ class LocalRecommendationService {
       maxPerChannel: favoriteChannelUploadLimit,
     );
 
-    return interleaveProviderBuckets(
+    final interleaved = interleaveProviderBuckets(
       capped,
       maxConsecutivePerProvider: 2,
       dislikedTopics: library.dislikedTopics,
       favorites: library.favoriteChannels,
+    );
+    return capPerHostItems(
+      interleaved,
+      maxPerHost: maxItemsPerHostPerPage,
     );
   }
 
@@ -1295,10 +1358,14 @@ class LocalRecommendationService {
       }
     }
 
-    return capPerChannelItems(
+    final channelCapped = capPerChannelItems(
       ordered,
       favorites,
       maxPerChannel: maxPerChannel,
+    );
+    return capPerHostItems(
+      channelCapped,
+      maxPerHost: maxItemsPerHostPerPage,
     );
   }
 
@@ -1829,6 +1896,7 @@ class LocalRecommendationService {
     }
     if (normalizedFilter == 'youtube') {
       return channel.platform == VideoPlatform.youtube &&
+          channel.instanceHost != 'archive.org' &&
           library.isProviderEnabled('youtube');
     }
     if (normalizedFilter == 'peertube') {
@@ -3904,11 +3972,15 @@ class LocalRecommendationService {
       maxPerChannel: favoriteChannelUploadLimit,
     );
 
-    return interleaveProviderBuckets(
+    final interleaved = interleaveProviderBuckets(
       capped,
       maxConsecutivePerProvider: 2,
       dislikedTopics: library.dislikedTopics,
       favorites: library.favoriteChannels,
+    );
+    return capPerHostItems(
+      interleaved,
+      maxPerHost: maxItemsPerHostPerPage,
     );
   }
 
@@ -3938,16 +4010,26 @@ class LocalRecommendationService {
     final combined = <VideoItem>[];
     final seenUrls = <String>{};
     for (final group in categoryResults) {
-      for (final item in group) {
+      final categoryItems = page <= 1
+          ? capPerProviderItems(
+              group,
+              maxPerProvider: favoriteChannelUploadLimit,
+            )
+          : group;
+      for (final item in categoryItems) {
         if (seenUrls.add(item.originalUrl)) {
           combined.add(item);
         }
       }
     }
-    return capPerChannelItems(
+    final channelCapped = capPerChannelItems(
       combined,
       library.favoriteChannels,
       maxPerChannel: favoriteChannelUploadLimit,
+    );
+    return capPerHostItems(
+      channelCapped,
+      maxPerHost: maxItemsPerHostPerPage,
     );
   }
 }
