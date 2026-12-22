@@ -226,54 +226,44 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         }
       }
 
+      final channelCapped = LocalRecommendationService.capPerChannelItems(
+        combined,
+        widget.library.favoriteChannels,
+        maxPerChannel: LocalRecommendationService.favoriteChannelUploadLimit,
+      );
+
       final List<VideoItem> balancedCombined;
       if (isFreshBrowse && _selectedPlatform != 'twitch') {
-        // Preserve cold-start category order: News -> Sports -> Science -> Trailers (LAST).
-        final channelCapped = LocalRecommendationService.capPerChannelItems(
-          combined,
-          widget.library.favoriteChannels,
-          maxPerChannel: LocalRecommendationService.favoriteChannelUploadLimit,
-        );
-        final hostCapped = LocalRecommendationService.capPerHostItems(
-          channelCapped,
-          maxPerHost: LocalRecommendationService.maxItemsPerHostPerPage,
-        );
+        // Preserve cold-start category showcase (News -> Sports -> Science -> Trailers)
+        // while enforcing maxConsecutivePerProvider = 2 on "All" without artificial host truncation.
         balancedCombined = _selectedPlatform == 'all'
             ? LocalRecommendationService.enforceMaxConsecutivePerProvider(
-                hostCapped,
+                channelCapped,
                 maxConsecutivePerProvider: 2,
               )
-            : hostCapped;
-      } else if (queryText.isEmpty) {
-        // Preserve 5-tier rotation order from fetchFeed and enforce post-merge
-        // maxConsecutivePerProvider = 2 on "All".
-        balancedCombined = _selectedPlatform == 'all'
-            ? LocalRecommendationService.enforceMaxConsecutivePerProvider(
-                combined,
-                maxConsecutivePerProvider: 2,
-              )
-            : combined;
+            : channelCapped;
+      } else if (_selectedPlatform == 'twitch') {
+        balancedCombined = channelCapped;
       } else {
-        // Enforce newest-first per channel cap (max 2 per channel globally) and
-        // provider-balanced 2-by-2 interleaving on "All".
-        LocalRecommendationService.sortNewestFirst(combined);
-        final cappedCombined = LocalRecommendationService.capPerChannelItems(
-          combined,
-          widget.library.favoriteChannels,
-          maxPerChannel: LocalRecommendationService.favoriteChannelUploadLimit,
+        // Keep each provider's bucket sorted newest-first independently with
+        // starred ★ Favorites at the top of their own provider's bucket:
+        // - On "All": merge all enabled provider buckets 2-by-2 and enforce
+        //   maxConsecutivePerProvider = 2.
+        // - On single-provider chips: show all starred ★ Favorites for that
+        //   provider interleaved round-robin at the top before discovery items.
+        final interleaved =
+            LocalRecommendationService.interleaveProviderBuckets(
+          channelCapped,
+          maxConsecutivePerProvider: 2,
+          dislikedTopics: widget.library.dislikedTopics,
+          favorites: widget.library.favoriteChannels,
         );
-        final interleaved = _selectedPlatform == 'all'
-            ? LocalRecommendationService.interleaveProviderBuckets(
-                cappedCombined,
+        balancedCombined = _selectedPlatform == 'all'
+            ? LocalRecommendationService.enforceMaxConsecutivePerProvider(
+                interleaved,
                 maxConsecutivePerProvider: 2,
-                dislikedTopics: widget.library.dislikedTopics,
-                favorites: widget.library.favoriteChannels,
               )
-            : cappedCombined;
-        balancedCombined = LocalRecommendationService.capPerHostItems(
-          interleaved,
-          maxPerHost: LocalRecommendationService.maxItemsPerHostPerPage,
-        );
+            : interleaved;
       }
 
       if (!mounted || generation != _loadGeneration) return;
@@ -347,21 +337,24 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
 
       final List<VideoItem> balancedPage;
       if (_isFreshBrowseFeed && platform != 'twitch') {
-        // Preserve cold-start category order on pagination too.
+        // Preserve cold-start category order on pagination while enforcing
+        // global per-channel cap and 2-by-2 provider continuity on "All".
         final channelCapped = LocalRecommendationService.capPerChannelItems(
           freshItems,
           widget.library.favoriteChannels,
           maxPerChannel: LocalRecommendationService.favoriteChannelUploadLimit,
           existingItems: _items,
         );
-        balancedPage = LocalRecommendationService.capPerHostItems(
-          channelCapped,
-          maxPerHost: LocalRecommendationService.maxItemsPerHostPerPage,
-        );
+        balancedPage = platform == 'all'
+            ? LocalRecommendationService.enforceMaxConsecutivePerProvider(
+                channelCapped,
+                maxConsecutivePerProvider: 2,
+                existingItems: _items,
+              )
+            : channelCapped;
       } else {
-        // Enforce global max-2-per-channel across ALL loaded pages so Load More
-        // keyword results never append a 3rd or 4th video from any favorite or
-        // already-capped channel.
+        // Enforce global max-2-per-channel across ALL loaded pages and append
+        // new unique results using the same 2-by-2 provider rotation.
         LocalRecommendationService.sortNewestFirst(freshItems);
         final cappedFresh = LocalRecommendationService.capPerChannelItems(
           freshItems,
@@ -378,25 +371,21 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
           return;
         }
 
-        final interleaved = platform == 'all'
-            ? LocalRecommendationService.interleaveProviderBuckets(
+        final interleaved = platform == 'twitch'
+            ? cappedFresh
+            : LocalRecommendationService.interleaveProviderBuckets(
                 cappedFresh,
                 maxConsecutivePerProvider: 2,
                 dislikedTopics: widget.library.dislikedTopics,
                 favorites: widget.library.favoriteChannels,
-              )
-            : cappedFresh;
-        final hostCapped = LocalRecommendationService.capPerHostItems(
-          interleaved,
-          maxPerHost: LocalRecommendationService.maxItemsPerHostPerPage,
-        );
+              );
         balancedPage = platform == 'all'
             ? LocalRecommendationService.enforceMaxConsecutivePerProvider(
-                hostCapped,
+                interleaved,
                 maxConsecutivePerProvider: 2,
                 existingItems: _items,
               )
-            : hostCapped;
+            : interleaved;
       }
 
       if (balancedPage.isEmpty) {
@@ -720,7 +709,28 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         setState(() {
-          _items.removeWhere((v) => !_isItemAllowedByProviderSettings(v));
+          final allowed =
+              _items.where(_isItemAllowedByProviderSettings).toList();
+          if (_selectedPlatform == 'all' && !_isFreshBrowseFeed) {
+            final interleaved =
+                LocalRecommendationService.interleaveProviderBuckets(
+              allowed,
+              maxConsecutivePerProvider: 2,
+              dislikedTopics: widget.library.dislikedTopics,
+              favorites: widget.library.favoriteChannels,
+            );
+            _items = LocalRecommendationService.enforceMaxConsecutivePerProvider(
+              interleaved,
+              maxConsecutivePerProvider: 2,
+            );
+          } else if (_selectedPlatform == 'all') {
+            _items = LocalRecommendationService.enforceMaxConsecutivePerProvider(
+              allowed,
+              maxConsecutivePerProvider: 2,
+            );
+          } else {
+            _items = allowed;
+          }
         });
       });
     }

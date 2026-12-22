@@ -1159,5 +1159,174 @@ void main() {
       );
       expect(balanced.map((e) => e.id).toList(), ['yt1', 'yt2', 'pt1', 'yt3', 'od1']);
     });
+
+    test(
+        'extra ★ Favorites on one provider roll into next 2x2 cycles on All without pushing out other providers',
+        () {
+      final favorites = [
+        for (final ch in ['A', 'B', 'C'])
+          FavoriteChannel(
+            id: FavoriteChannel.buildId(
+              platform: VideoPlatform.youtube,
+              channelId: 'UC_FAV_$ch',
+            ),
+            name: 'Fav $ch',
+            channelId: 'UC_FAV_$ch',
+            platform: VideoPlatform.youtube,
+          ),
+      ];
+
+      final items = <VideoItem>[
+        // 3 starred YouTube channels x 2 uploads = 6 YouTube favorite uploads
+        VideoItem(
+          id: 'yt_favA_1',
+          title: 'YT Fav A 1',
+          channelName: 'Fav A',
+          channelId: 'UC_FAV_A',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=yt_favA_1',
+          publishedAt: DateTime.utc(2026, 12, 20, 12),
+        ),
+        VideoItem(
+          id: 'yt_favA_2',
+          title: 'YT Fav A 2',
+          channelName: 'Fav A',
+          channelId: 'UC_FAV_A',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=yt_favA_2',
+          publishedAt: DateTime.utc(2026, 12, 19, 12),
+        ),
+        VideoItem(
+          id: 'yt_favB_1',
+          title: 'YT Fav B 1',
+          channelName: 'Fav B',
+          channelId: 'UC_FAV_B',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=yt_favB_1',
+          publishedAt: DateTime.utc(2026, 12, 20, 11),
+        ),
+        VideoItem(
+          id: 'yt_favB_2',
+          title: 'YT Fav B 2',
+          channelName: 'Fav B',
+          channelId: 'UC_FAV_B',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=yt_favB_2',
+          publishedAt: DateTime.utc(2026, 12, 19, 11),
+        ),
+        VideoItem(
+          id: 'yt_favC_1',
+          title: 'YT Fav C 1',
+          channelName: 'Fav C',
+          channelId: 'UC_FAV_C',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=yt_favC_1',
+          publishedAt: DateTime.utc(2026, 12, 20, 10),
+        ),
+        VideoItem(
+          id: 'yt_favC_2',
+          title: 'YT Fav C 2',
+          channelName: 'Fav C',
+          channelId: 'UC_FAV_C',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=yt_favC_2',
+          publishedAt: DateTime.utc(2026, 12, 19, 10),
+        ),
+        // General YouTube discovery (newer timestamp than favorites, must still sit below YT favorites)
+        VideoItem(
+          id: 'yt_disc_1',
+          title: 'YT Disc 1',
+          channelName: 'YT Disc Ch 1',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://www.youtube.com/watch?v=yt_disc_1',
+          publishedAt: DateTime.utc(2026, 12, 21, 15),
+        ),
+        for (int i = 1; i <= 4; i++)
+          VideoItem(
+            id: 'pt_$i',
+            title: 'PT $i',
+            channelName: 'PT Ch $i',
+            source: VideoPlatform.peertube,
+            originalUrl: 'https://peertube.tv/w/pt_$i',
+            publishedAt: DateTime.utc(2026, 12, 20, 10 - i),
+          ),
+        for (int i = 1; i <= 4; i++)
+          VideoItem(
+            id: 'od_$i',
+            title: 'OD $i',
+            channelName: 'OD Ch $i',
+            source: VideoPlatform.odysee,
+            originalUrl: 'https://odysee.com/od_$i:$i',
+            publishedAt: DateTime.utc(2026, 12, 20, 10 - i),
+          ),
+        for (int i = 1; i <= 4; i++)
+          VideoItem(
+            id: 'ia_$i',
+            title: 'IA $i',
+            channelName: 'IA Ch $i',
+            source: VideoPlatform.directStream,
+            instanceHost: 'archive.org',
+            originalUrl: 'https://archive.org/details/ia_$i',
+            publishedAt: DateTime.utc(2026, 12, 20, 10 - i),
+          ),
+      ];
+
+      // 1. Merged "All" feed: strict 2x2 rotation across all 4 default providers
+      final allMerged = LocalRecommendationService.interleaveProviderBuckets(
+        items,
+        maxConsecutivePerProvider: 2,
+        favorites: favorites,
+      );
+      expect(
+        allMerged.take(16).map((e) => e.id).toList(),
+        [
+          // Cycle 1
+          'yt_favA_1',
+          'yt_favB_1',
+          'pt_1',
+          'pt_2',
+          'od_1',
+          'od_2',
+          'ia_1',
+          'ia_2',
+          // Cycle 2 (extra YT favorites roll into cycle 2 ahead of yt_disc_1)
+          'yt_favC_1',
+          'yt_favA_2',
+          'pt_3',
+          'pt_4',
+          'od_3',
+          'od_4',
+          'ia_3',
+          'ia_4',
+        ],
+      );
+      // Remaining YT favorites still precede yt_disc_1
+      expect(
+        allMerged.skip(16).map((e) => e.id).toList(),
+        ['yt_favB_2', 'yt_favC_2', 'yt_disc_1'],
+      );
+
+      // 2. Single-provider YouTube chip: all YT favorites interleaved round-robin at top before discovery
+      final ytOnly = items
+          .where((e) => e.source == VideoPlatform.youtube)
+          .toList();
+      final singleChip = LocalRecommendationService.interleaveProviderBuckets(
+        ytOnly,
+        maxConsecutivePerProvider: 2,
+        favorites: favorites,
+      );
+      expect(
+        singleChip.map((e) => e.id).toList(),
+        [
+          'yt_favA_1',
+          'yt_favB_1',
+          'yt_favC_1',
+          'yt_favA_2',
+          'yt_favB_2',
+          'yt_favC_2',
+          'yt_disc_1',
+        ],
+      );
+    });
   });
 }
