@@ -14,16 +14,16 @@ class SubscriptionsFeedScreen extends StatefulWidget {
   final LocalLibrary library;
   final SecureVault vault;
   final ValueChanged<VideoItem> onPlayVideo;
-  final String? externalSearchQuery;
-  final int externalSearchNonce;
+  final VoidCallback? onLibraryChanged;
+  final int libraryRevision;
 
   const SubscriptionsFeedScreen({
     super.key,
     required this.library,
     required this.vault,
     required this.onPlayVideo,
-    this.externalSearchQuery,
-    this.externalSearchNonce = 0,
+    this.onLibraryChanged,
+    this.libraryRevision = 0,
   });
 
   @override
@@ -48,12 +48,22 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   String _activeTopicLabel = '';
   String _activeSearchQuery = '';
   bool _isFreshBrowseFeed = false;
+  late String _lastFeedConfigSignature;
 
-  bool _looksLikeRawUrl(String value) {
-    final trimmed = value.trim().toLowerCase();
-    return trimmed.startsWith('http://') ||
-        trimmed.startsWith('https://') ||
-        trimmed.startsWith('lbry://');
+  String _computeFeedConfigSignature() {
+    final providers = [
+      for (final key in const [
+        'youtube',
+        'peertube',
+        'odysee',
+        'archive',
+        'twitch',
+      ])
+        '$key:${widget.library.isProviderEnabled(key)}',
+    ].join(',');
+    final favIds =
+        widget.library.favoriteChannels.map((c) => c.id).join(',');
+    return '$providers|shorts:${widget.library.includeShorts}|buzz:${widget.library.buzzSeedEnabled}|favs:$favIds';
   }
 
   @override
@@ -62,26 +72,27 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     _recommendationService = LocalRecommendationService(
       library: widget.library,
     );
-    final initialQuery = widget.externalSearchQuery?.trim() ?? '';
-    if (initialQuery.isNotEmpty &&
-        (widget.externalSearchNonce > 0 || !_looksLikeRawUrl(initialQuery))) {
-      _searchController.text = initialQuery;
-      _loadFeed(explicitQuery: initialQuery);
-    } else {
-      _searchController.clear();
-      _activeSearchQuery = '';
-      _loadFeed();
-    }
+    _lastFeedConfigSignature = _computeFeedConfigSignature();
+    _searchController.clear();
+    _activeSearchQuery = '';
+    _loadFeed();
   }
 
   @override
   void didUpdateWidget(covariant SubscriptionsFeedScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final incoming = widget.externalSearchQuery?.trim() ?? '';
-    if (incoming.isNotEmpty &&
-        widget.externalSearchNonce != oldWidget.externalSearchNonce) {
-      _searchController.text = incoming;
-      _loadFeed(explicitQuery: incoming);
+    if (widget.libraryRevision != oldWidget.libraryRevision) {
+      final nextSignature = _computeFeedConfigSignature();
+      if (nextSignature != _lastFeedConfigSignature) {
+        _lastFeedConfigSignature = nextSignature;
+        if (!_isPlatformChipVisible(_selectedPlatform)) {
+          _selectedPlatform = 'all';
+        }
+        _loadFeed();
+      } else if (!_isPlatformChipVisible(_selectedPlatform)) {
+        _selectedPlatform = 'all';
+        _loadFeed();
+      }
     }
   }
 
@@ -267,6 +278,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       }
 
       if (!mounted || generation != _loadGeneration) return;
+      _lastFeedConfigSignature = _computeFeedConfigSignature();
       setState(() {
         _items = balancedCombined;
         _activeTopicLabel = topic;
@@ -484,6 +496,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     }
     if (!mounted) return;
     setState(() {});
+    widget.onLibraryChanged?.call();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
@@ -617,6 +630,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     }
     if (!mounted) return;
     setState(() => _boostedUrls.add(item.originalUrl));
+    widget.onLibraryChanged?.call();
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -648,6 +662,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         _boostedUrls.remove(item.originalUrl);
         _items.removeWhere((v) => v.originalUrl == item.originalUrl);
       });
+      widget.onLibraryChanged?.call();
       ScaffoldMessenger.of(context).hideCurrentSnackBar();
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -669,6 +684,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
             widget.library.isBlockedVideo(v),
       );
     });
+    widget.onLibraryChanged?.call();
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
@@ -690,11 +706,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final twitchEnabled = widget.library.enabledProviders['twitch'] == true;
-    final hasFavoriteTwitch = widget.library.favoriteChannels.any(
-      (c) => c.platform == VideoPlatform.twitch,
-    );
-    final showTwitchChip = twitchEnabled && hasFavoriteTwitch;
+    final showTwitchChip = _canShowTwitchInFeed;
     final showYouTubeChip = widget.library.isProviderEnabled('youtube');
     final showPeerTubeChip = widget.library.isProviderEnabled('peertube');
     final showOdyseeChip = widget.library.isProviderEnabled('odysee');

@@ -20,6 +20,22 @@ class PrivacyYtPlayer extends StatefulWidget {
     this.autoCaptions = true,
   });
 
+  /// Builds YouTube embed query parameters for phone-language Auto-CC
+  /// (Milestone CC 0.0.3). Returns empty string when [autoCaptions] is false.
+  static String buildCaptionQueryParams({
+    required bool autoCaptions,
+    String? languageCode,
+  }) {
+    if (!autoCaptions) return '';
+    var lang =
+        (languageCode ?? PlatformDispatcher.instance.locale.languageCode)
+            .trim()
+            .toLowerCase();
+    if (lang.isEmpty || lang == 'und') lang = 'en';
+    final enc = Uri.encodeComponent(lang);
+    return '&cc_load_policy=1&hl=$enc&cc_lang_pref=$enc';
+  }
+
   @override
   State<PrivacyYtPlayer> createState() => PrivacyYtPlayerState();
 }
@@ -271,17 +287,24 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     } catch (_) {}
   }
 
-  Future<void> _clearSessionStorage() async {
+  /// Wipes cookies, WebView cache, and localStorage before every new video load
+  /// (invoked via [_verifyAndLoad] in both [initState] and [didUpdateWidget])
+  /// as well as on [dispose].
+  Future<void> _wipeCookiesAndCacheBeforeLoad() async {
     if (kIsWeb) return;
+    final cookieManager = _cookieManager ??= WebViewCookieManager();
     try {
-      await _cookieManager?.clearCookies();
+      await cookieManager.clearCookies();
     } catch (_) {}
-    try {
-      await _controller?.clearCache();
-    } catch (_) {}
-    try {
-      await _controller?.clearLocalStorage();
-    } catch (_) {}
+    final controller = _controller;
+    if (controller != null) {
+      try {
+        await controller.clearCache();
+      } catch (_) {}
+      try {
+        await controller.clearLocalStorage();
+      } catch (_) {}
+    }
   }
 
   Future<void> _verifyAndLoad(String rawVideoId) async {
@@ -308,7 +331,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
       });
     }
 
-    await _clearSessionStorage();
+    await _wipeCookiesAndCacheBeforeLoad();
     if (!mounted || generation != _loadGeneration) return;
 
     if (cleanId.isEmpty) {
@@ -329,13 +352,8 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     _startPlaybackWatchdog();
   }
 
-  String _captionParams() {
-    if (!widget.autoCaptions) return '';
-    var lang = PlatformDispatcher.instance.locale.languageCode.trim().toLowerCase();
-    if (lang.isEmpty || lang == 'und') lang = 'en';
-    final enc = Uri.encodeComponent(lang);
-    return '&cc_load_policy=1&hl=$enc&cc_lang_pref=$enc';
-  }
+  String _captionParams() =>
+      PrivacyYtPlayer.buildCaptionQueryParams(autoCaptions: widget.autoCaptions);
 
   String _buildEmbedHtml(String videoId) {
     final encodedId = Uri.encodeComponent(videoId.trim());
@@ -430,7 +448,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   void dispose() {
     _cancelWatchdog();
     if (!kIsWeb) {
-      _cookieManager?.clearCookies();
+      (_cookieManager ?? WebViewCookieManager()).clearCookies();
       _controller?.clearCache();
       _controller?.clearLocalStorage();
     }

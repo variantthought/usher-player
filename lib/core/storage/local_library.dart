@@ -150,7 +150,6 @@ class LocalLibrary {
     'youtube': true,
     'peertube': true,
     'odysee': true,
-    'dailymotion': false,
     'archive': true,
     'twitch': false,
   };
@@ -233,13 +232,14 @@ class LocalLibrary {
 
   bool isProviderEnabled(String providerKey) {
     final key = providerKey.trim().toLowerCase();
-    return _enabledProviders[key] ?? defaultEnabledProviders[key] ?? true;
+    if (!defaultEnabledProviders.containsKey(key)) return false;
+    return _enabledProviders[key] ?? defaultEnabledProviders[key] ?? false;
   }
 
   Future<void> setProviderEnabled(String providerKey, bool enabled) async {
     await init();
     final key = providerKey.trim().toLowerCase();
-    if (key.isEmpty) return;
+    if (!defaultEnabledProviders.containsKey(key)) return;
     if (_enabledProviders[key] == enabled) return;
     _enabledProviders[key] = enabled;
     await _persist();
@@ -337,7 +337,7 @@ class LocalLibrary {
     if (rawProviders is Map) {
       for (final entry in rawProviders.entries) {
         final key = entry.key.toString().trim().toLowerCase();
-        if (key.isNotEmpty && entry.value is bool) {
+        if (defaultEnabledProviders.containsKey(key) && entry.value is bool) {
           _enabledProviders[key] = entry.value as bool;
         }
       }
@@ -528,6 +528,7 @@ class LocalLibrary {
     );
 
     _favoriteChannels.insert(0, channel);
+    _explicitInteractionCount++;
     await _persist();
     return true;
   }
@@ -804,7 +805,7 @@ class LocalLibrary {
       }
       for (final entry in rawIncomingProviders.entries) {
         final key = entry.key.toString().trim().toLowerCase();
-        if (key.isNotEmpty && entry.value is bool) {
+        if (defaultEnabledProviders.containsKey(key) && entry.value is bool) {
           _enabledProviders[key] = entry.value as bool;
         }
       }

@@ -41,8 +41,7 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
   String? _activePlayerUrl;
   VideoItem? _activePlayerItem;
   int _playRequestNonce = 0;
-  String? _pendingFeedQuery;
-  int _feedSearchNonce = 0;
+  int _libraryRevision = 0;
   bool _hasUserNavigated = false;
   bool _isPlayerExpanded = false;
   bool? _isImmersiveUi;
@@ -73,9 +72,12 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
             _library.defaultStartTab == LocalLibrary.startTabPlayer
                 ? _playerTabIndex
                 : _feedTabIndex;
-        setState(() => _currentIndex = preferredIndex);
+        setState(() {
+          _currentIndex = preferredIndex;
+          _libraryRevision++;
+        });
       } else {
-        setState(() {});
+        setState(() => _libraryRevision++);
       }
     });
   }
@@ -153,20 +155,15 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
       _activePlayerUrl = playableUrl;
       _activePlayerItem = item;
       _playRequestNonce++;
+      _libraryRevision++;
       _hasUserNavigated = true;
       _currentIndex = _playerTabIndex;
     });
   }
 
-  void _handleSearchFromPlayer(String query) {
-    final trimmed = query.trim();
-    if (trimmed.isEmpty) return;
-    setState(() {
-      _pendingFeedQuery = trimmed;
-      _feedSearchNonce++;
-      _hasUserNavigated = true;
-      _currentIndex = _feedTabIndex;
-    });
+  void _notifyLibraryChanged() {
+    if (!mounted) return;
+    setState(() => _libraryRevision++);
   }
 
   void _handleBackPressed(bool isPlayerLandscape) {
@@ -213,7 +210,7 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
         library: _library,
         isActiveTab: _currentIndex == _playerTabIndex,
         onExitFullscreen: _exitLandscapeFullscreen,
-        onSearchQuery: _handleSearchFromPlayer,
+        onLibraryChanged: _notifyLibraryChanged,
         onExpandedChanged: (expanded) {
           if (mounted && _isPlayerExpanded != expanded) {
             setState(() => _isPlayerExpanded = expanded);
@@ -224,17 +221,15 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
         library: _library,
         vault: _vault,
         onPlayVideo: _handlePlayVideo,
-        externalSearchQuery: _pendingFeedQuery,
-        externalSearchNonce: _feedSearchNonce,
+        onLibraryChanged: _notifyLibraryChanged,
+        libraryRevision: _libraryRevision,
       ),
       const ProVisionScreen(),
       LibraryScreen(
         library: _library,
         peerTubeProvider: _peerTubeProvider,
         onPlayVideo: _handlePlayVideo,
-        onPreferencesChanged: () {
-          if (mounted) setState(() {});
-        },
+        onPreferencesChanged: _notifyLibraryChanged,
       ),
     ];
 

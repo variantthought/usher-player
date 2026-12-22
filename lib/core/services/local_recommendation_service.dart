@@ -1216,8 +1216,12 @@ class LocalRecommendationService {
     }
 
     final hasExplicitQuery = query != null && query.trim().isNotEmpty;
-    final isFreshGlobalBrowse = !hasExplicitQuery && !hasLocalTasteSignals;
     final normalizedFilter = platformFilter.toLowerCase().trim();
+    if (normalizedFilter == 'twitch' && !_shouldFetchFavoriteTwitch) {
+      return const <VideoItem>[];
+    }
+
+    final isFreshGlobalBrowse = !hasExplicitQuery && !hasLocalTasteSignals;
 
     if (isFreshGlobalBrowse && normalizedFilter != 'twitch') {
       final seeded = await _fetchColdStartSeedFeed(
@@ -1716,6 +1720,7 @@ class LocalRecommendationService {
       },
     };
 
+    final isEarlyTastePhase = library.effectiveInteractionCount <= 5;
     final unigramScores = <String, int>{};
     final bigramScores = <String, int>{};
 
@@ -1730,7 +1735,9 @@ class LocalRecommendationService {
         continue;
       }
 
-      final weight = i == 0 ? 4 : (i < 4 ? 3 : (i < 8 ? 2 : 1));
+      final weight = isEarlyTastePhase
+          ? (i == 0 ? 10 : (i < 5 ? 8 : 3))
+          : (i == 0 ? 4 : (i < 4 ? 3 : (i < 8 ? 2 : 1)));
       final combinedText = [
         rawTitle,
         if (item.tags.isNotEmpty) item.tags.join(' '),
@@ -4026,6 +4033,9 @@ class LocalRecommendationService {
     'it': 'sport highlights',
     'ja': 'スポーツ ハイライト',
     'ko': '스포츠 하이라이트',
+    'ar': 'ملخصات رياضية',
+    'hi': 'स्पोर्ट्स हाइलाइट्स',
+    'zh': '体育 集锦',
   };
 
   static const Map<String, String> _sciencePresetsByLang = {
@@ -4037,6 +4047,9 @@ class LocalRecommendationService {
     'it': 'documentario scienza',
     'ja': '科学 ドキュメンタリー',
     'ko': '과학 다큐멘터리',
+    'ar': 'وثائقي علوم',
+    'hi': 'विज्ञान डॉक्यूमेंट्री',
+    'zh': '科学 纪录片',
   };
 
   static const Map<String, String> _trailerQueryByLang = {
@@ -4130,27 +4143,33 @@ class LocalRecommendationService {
     return sorted.take(2).map((e) => e.key).toList();
   }
 
-  Future<List<({String query, bool sortByDate})>> _buildColdStartQueries(
-    String lang,
-  ) async {
+  /// Builds the ordered 4-category cold-start query plan for [lang]:
+  /// (a) News & World Events -> (b) Sports -> (c) Science/Docs -> (d) Trailers (LAST).
+  static List<({String query, bool sortByDate})> buildColdStartQueryPlan({
+    required String lang,
+    required bool buzzSeedEnabled,
+    List<String> buzzKeywords = const [],
+  }) {
+    final normalizedLang = lang.trim().toLowerCase();
+    final effectiveLang = normalizedLang.isEmpty || normalizedLang == 'und'
+        ? 'en'
+        : normalizedLang;
+
     final newsPreset =
-        _newsPresetsByLang[lang] ?? _newsPresetsByLang['en']!;
+        _newsPresetsByLang[effectiveLang] ?? _newsPresetsByLang['en']!;
     String newsQuery = newsPreset;
-    if (library.buzzSeedEnabled) {
-      final buzz = await _fetchRssBuzzKeywords(lang);
-      if (buzz.isNotEmpty) {
-        final broadcasters =
-            _newsBroadcastersByLang[lang] ?? _newsBroadcastersByLang['en']!;
-        newsQuery = '$broadcasters ${buzz.join(' ')}';
-      }
+    if (buzzSeedEnabled && buzzKeywords.isNotEmpty) {
+      final broadcasters = _newsBroadcastersByLang[effectiveLang] ??
+          _newsBroadcastersByLang['en']!;
+      newsQuery = '$broadcasters ${buzzKeywords.join(' ')}';
     }
 
     final sportsQuery =
-        _sportsPresetsByLang[lang] ?? _sportsPresetsByLang['en']!;
+        _sportsPresetsByLang[effectiveLang] ?? _sportsPresetsByLang['en']!;
     final scienceQuery =
-        _sciencePresetsByLang[lang] ?? _sciencePresetsByLang['en']!;
+        _sciencePresetsByLang[effectiveLang] ?? _sciencePresetsByLang['en']!;
     final trailerQuery =
-        _trailerQueryByLang[lang] ?? _trailerQueryByLang['en']!;
+        _trailerQueryByLang[effectiveLang] ?? _trailerQueryByLang['en']!;
 
     return [
       (query: newsQuery, sortByDate: true),
@@ -4158,6 +4177,19 @@ class LocalRecommendationService {
       (query: scienceQuery, sortByDate: false),
       (query: trailerQuery, sortByDate: true),
     ];
+  }
+
+  Future<List<({String query, bool sortByDate})>> _buildColdStartQueries(
+    String lang,
+  ) async {
+    final buzz = library.buzzSeedEnabled
+        ? await _fetchRssBuzzKeywords(lang)
+        : const <String>[];
+    return buildColdStartQueryPlan(
+      lang: lang,
+      buzzSeedEnabled: library.buzzSeedEnabled,
+      buzzKeywords: buzz,
+    );
   }
 
   Future<List<VideoItem>> _fetchCategoryAcrossEnabledProviders({

@@ -50,12 +50,14 @@ class _LibraryScreenState extends State<LibraryScreen>
     await widget.library.toggleBookmark(item);
     if (!mounted) return;
     setState(() {});
+    widget.onPreferencesChanged?.call();
   }
 
   Future<void> _clearHistory() async {
     await widget.library.clearHistory();
     if (!mounted) return;
     setState(() {});
+    widget.onPreferencesChanged?.call();
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Watch history cleared.')),
     );
@@ -246,18 +248,21 @@ class _LibraryScreenState extends State<LibraryScreen>
     await widget.library.removeBoostedTopic(topic);
     if (!mounted) return;
     setState(() {});
+    widget.onPreferencesChanged?.call();
   }
 
   Future<void> _removeDislikedTopic(String topic) async {
     await widget.library.removeDislikedTopic(topic);
     if (!mounted) return;
     setState(() {});
+    widget.onPreferencesChanged?.call();
   }
 
   Future<void> _unblockChannel(BlockedChannel channel) async {
     await widget.library.unblockChannel(channel.id);
     if (!mounted) return;
     setState(() {});
+    widget.onPreferencesChanged?.call();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text('Unblocked "${channel.name}".'),
@@ -640,7 +645,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                   ),
                 ),
                 subtitle: const Text(
-                  'Pre-load captions in your device language when available (YouTube, Internet Archive).',
+                  'Pre-load captions in your device language when available (YouTube, Internet Archive, PeerTube & direct streams).',
                   style: TextStyle(color: Colors.white54, fontSize: 11.5),
                 ),
                 value: widget.library.autoCaptionsEnabled,
@@ -895,7 +900,7 @@ class _LibraryScreenState extends State<LibraryScreen>
         const SizedBox(height: 16),
         const Center(
           child: Text(
-            'Usher Free v1.0.1 • Apache 2.0',
+            'Usher Free v1.0.3 (CC 0.0.3) • Apache 2.0',
             style: TextStyle(
               color: Colors.white38,
               fontSize: 11.5,

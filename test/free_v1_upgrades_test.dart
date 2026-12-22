@@ -4,6 +4,8 @@ import 'package:usher_player/core/services/ai_content_detector.dart';
 import 'package:usher_player/core/services/local_recommendation_service.dart';
 import 'package:usher_player/core/storage/local_library.dart';
 import 'package:usher_player/router/player_router.dart';
+import 'package:usher_player/ui/widgets/native_stream_player.dart';
+import 'package:usher_player/ui/widgets/privacy_yt_player.dart';
 
 void main() {
   group('Feed freshness & quoted search', () {
@@ -687,14 +689,15 @@ void main() {
       );
     });
 
-    test('LocalLibrary.defaultEnabledProviders defaults twitch to false (opt-in)',
+    test('LocalLibrary.defaultEnabledProviders defaults twitch to false (opt-in) and excludes dailymotion',
         () {
       expect(LocalLibrary.defaultEnabledProviders['twitch'], isFalse);
       expect(LocalLibrary.defaultEnabledProviders['youtube'], isTrue);
       expect(LocalLibrary.defaultEnabledProviders['peertube'], isTrue);
       expect(LocalLibrary.defaultEnabledProviders['odysee'], isTrue);
       expect(LocalLibrary.defaultEnabledProviders['archive'], isTrue);
-      expect(LocalLibrary.defaultEnabledProviders.containsKey('dailymotion'), isTrue);
+      expect(LocalLibrary.defaultEnabledProviders.containsKey('dailymotion'), isFalse);
+      expect(LocalLibrary().isProviderEnabled('dailymotion'), isFalse);
     });
 
     test('LocalRecommendationService.isShortVideo identifies <= 60s and /shorts/ URLs',
@@ -756,11 +759,114 @@ void main() {
       expect(exported, contains('"starterBannerDismissed": false'));
     });
 
-    test('LocalRecommendationService.hasLocalTasteSignals is false on fresh library',
-        () {
+    test('LocalRecommendationService.hasLocalTasteSignals is false on fresh library and retires after 3 explicit interactions',
+        () async {
       final library = LocalLibrary();
       final service = LocalRecommendationService(library: library);
       expect(service.hasLocalTasteSignals, isFalse);
+
+      // 3 explicit dislike/block interactions retire cold-start quickly
+      await library.dislikeTopics(['clickbait']);
+      await library.dislikeTopics(['gossip']);
+      await library.blockChannel(
+        BlockedChannel(
+          id: BlockedChannel.buildId(
+            platform: VideoPlatform.youtube,
+            name: 'SpamCh',
+          ),
+          name: 'SpamCh',
+          platform: VideoPlatform.youtube,
+        ),
+      );
+      expect(library.effectiveInteractionCount, greaterThanOrEqualTo(3));
+      expect(service.hasLocalTasteSignals, isTrue);
+    });
+
+    test('buildColdStartQueryPlan enforces exact News -> Sports -> Science -> Trailers 2026 order',
+        () {
+      final enPresetPlan = LocalRecommendationService.buildColdStartQueryPlan(
+        lang: 'en',
+        buzzSeedEnabled: false,
+        buzzKeywords: const ['summit', 'climate'],
+      );
+      expect(enPresetPlan.length, 4);
+      expect(enPresetPlan[0].query, contains('CNN International'));
+      expect(enPresetPlan[0].query, contains('BBC'));
+      expect(enPresetPlan[0].query, contains('PBS'));
+      expect(enPresetPlan[0].query, isNot(contains('summit')));
+      expect(enPresetPlan[0].sortByDate, isTrue);
+      expect(enPresetPlan[1].query, 'sports highlights');
+      expect(enPresetPlan[2].query, 'science documentary');
+      expect(enPresetPlan[3].query, 'official trailer 2026');
+      expect(enPresetPlan[3].sortByDate, isTrue);
+
+      final frBuzzPlan = LocalRecommendationService.buildColdStartQueryPlan(
+        lang: 'fr',
+        buzzSeedEnabled: true,
+        buzzKeywords: const ['europe', 'climat'],
+      );
+      expect(frBuzzPlan[0].query, contains('France 24'));
+      expect(frBuzzPlan[0].query, contains('europe climat'));
+      expect(frBuzzPlan[3].query, 'bande annonce officielle 2026');
+      expect(frBuzzPlan[3].sortByDate, isTrue);
+    });
+
+    test('PrivacyYtPlayer.buildCaptionQueryParams and NativeStreamPlayer.selectPreferredSubtitleUrl respect autoCaptions & phone language',
+        () {
+      expect(
+        PrivacyYtPlayer.buildCaptionQueryParams(
+          autoCaptions: false,
+          languageCode: 'fr',
+        ),
+        isEmpty,
+      );
+      expect(
+        PrivacyYtPlayer.buildCaptionQueryParams(
+          autoCaptions: true,
+          languageCode: 'fr',
+        ),
+        '&cc_load_policy=1&hl=fr&cc_lang_pref=fr',
+      );
+      expect(
+        PrivacyYtPlayer.buildCaptionQueryParams(
+          autoCaptions: true,
+          languageCode: 'und',
+        ),
+        '&cc_load_policy=1&hl=en&cc_lang_pref=en',
+      );
+
+      const tracks = [
+        'https://archive.org/download/film/film.spa.srt',
+        'https://archive.org/download/film/film.fra.vtt',
+      ];
+      expect(
+        NativeStreamPlayer.selectPreferredSubtitleUrl(
+          tracks,
+          languageCode: 'fr',
+        ),
+        'https://archive.org/download/film/film.fra.vtt',
+      );
+      // Falls back to first available track when device language has no exact match
+      expect(
+        NativeStreamPlayer.selectPreferredSubtitleUrl(
+          tracks,
+          languageCode: 'ja',
+        ),
+        'https://archive.org/download/film/film.spa.srt',
+      );
+    });
+
+    test('fetchFeed skips Twitch queries unless enabledProviders[twitch] is true AND favoriteChannels has a Twitch channel',
+        () async {
+      final library = LocalLibrary();
+      final service = LocalRecommendationService(library: library);
+
+      // Default: twitch disabled, 0 favorites
+      expect(await service.fetchFeed(platformFilter: 'twitch'), isEmpty);
+
+      // Twitch enabled, still 0 Twitch favorites -> skipped
+      await library.setProviderEnabled('twitch', true);
+      expect(await service.fetchFeed(platformFilter: 'twitch'), isEmpty);
     });
   });
 

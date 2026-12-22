@@ -14,7 +14,6 @@ class NativeStreamPlayer extends StatefulWidget {
   final VoidCallback? onFallbackRequested;
   final BoxFit fit;
   final bool autoCaptions;
-  final bool useWebExtensionTimeout;
 
   const NativeStreamPlayer({
     super.key,
@@ -23,7 +22,6 @@ class NativeStreamPlayer extends StatefulWidget {
     this.onFallbackRequested,
     this.fit = BoxFit.contain,
     this.autoCaptions = true,
-    this.useWebExtensionTimeout = false,
   });
 
   @override
@@ -78,7 +76,6 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
 
   Future<void> _initPlayer() async {
     _stallWatchdog?.cancel();
-    final webExtMode = kIsWeb && widget.useWebExtensionTimeout;
     if (mounted) {
       setState(() {
         _isRestricted = false;
@@ -91,18 +88,9 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
     final uri = Uri.tryParse(cleanStreamUrl);
     if (uri == null || !uri.hasScheme) {
       _handleFailure(
-        webExtMode
-            ? PlaybackRestrictionOverlay.extensionRestrictionMessage
-            : 'Invalid or blocked stream address returned by this platform. Tap Open in Browser to watch externally.',
+        'Invalid or blocked stream address returned by this platform. Tap Open in Browser to watch externally.',
       );
       return;
-    }
-
-    if (webExtMode) {
-      _stallWatchdog = Timer(const Duration(seconds: 6), () {
-        if (!mounted || _hasProgressed || _isRestricted) return;
-        _handleFailure(PlaybackRestrictionOverlay.extensionRestrictionMessage);
-      });
     }
 
     const headers = <String, String>{
@@ -128,9 +116,7 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
               videoCtrl.value.duration == Duration.zero)) {
         await videoCtrl.dispose();
         _handleFailure(
-          webExtMode
-              ? PlaybackRestrictionOverlay.extensionRestrictionMessage
-              : 'This stream returned an empty or unsupported video track. Tap Open in Browser to watch externally.',
+          'This stream returned an empty or unsupported video track. Tap Open in Browser to watch externally.',
         );
         return;
       }
@@ -145,9 +131,7 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
         }
         if (val.hasError) {
           _handleFailure(
-            webExtMode
-                ? PlaybackRestrictionOverlay.extensionRestrictionMessage
-                : 'Playback was blocked or interrupted by the streaming source. Tap Open in Browser to watch externally.',
+            'Playback was blocked or interrupted by the streaming source. Tap Open in Browser to watch externally.',
           );
         }
       });
@@ -202,9 +186,8 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
           return PlaybackRestrictionOverlay(
             externalUrl: fallbackUrl,
             title: PlaybackRestrictionOverlay.defaultTitle,
-            message: webExtMode
-                ? PlaybackRestrictionOverlay.extensionRestrictionMessage
-                : 'This stream could not play inside Usher. Tap Open in Browser to watch externally.',
+            message:
+                'This stream could not play inside Usher. Tap Open in Browser to watch externally.',
             onRetry: () {
               _disposeControllers();
               _initPlayer();
@@ -219,19 +202,17 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
       });
 
       // Guard against streams that initialize headers but stall on a black frame.
-      if (!webExtMode) {
-        _stallWatchdog = Timer(const Duration(seconds: 10), () {
-          if (!mounted || _hasProgressed || _isRestricted) return;
-          final val = _videoController?.value;
-          if (val == null ||
-              val.hasError ||
-              (val.position == Duration.zero && val.isBuffering)) {
-            _handleFailure(
-              'This stream timed out before playback started. Tap Open in Browser to watch externally.',
-            );
-          }
-        });
-      }
+      _stallWatchdog = Timer(const Duration(seconds: 10), () {
+        if (!mounted || _hasProgressed || _isRestricted) return;
+        final val = _videoController?.value;
+        if (val == null ||
+            val.hasError ||
+            (val.position == Duration.zero && val.isBuffering)) {
+          _handleFailure(
+            'This stream timed out before playback started. Tap Open in Browser to watch externally.',
+          );
+        }
+      });
     } catch (e) {
       await videoCtrl?.dispose();
       if (!mounted) return;
@@ -241,20 +222,65 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
           lowerError.contains('451') ||
           lowerError.contains('forbidden');
       _handleFailure(
-        webExtMode
-            ? PlaybackRestrictionOverlay.extensionRestrictionMessage
-            : (isHttpBlock
-                ? 'Access denied by the streaming server (copyright, geo-block, or hotlink restriction). Tap Open in Browser to watch externally.'
-                : 'This stream could not play inside Usher because the source restricted or timed out playback. Tap Open in Browser to watch externally.'),
+        isHttpBlock
+            ? 'Access denied by the streaming server (copyright, geo-block, or hotlink restriction). Tap Open in Browser to watch externally.'
+            : 'This stream could not play inside Usher because the source restricted or timed out playback. Tap Open in Browser to watch externally.',
       );
     }
   }
 
   static final RegExp _subtitleExt = RegExp(r'\.(srt|vtt)$', caseSensitive: false);
 
+  static const Map<String, List<String>> _languageAliases = {
+    'en': ['en', 'eng', 'english'],
+    'fr': ['fr', 'fra', 'fre', 'french'],
+    'es': ['es', 'spa', 'spanish'],
+    'de': ['de', 'deu', 'ger', 'german'],
+    'pt': ['pt', 'por', 'portuguese'],
+    'it': ['it', 'ita', 'italian'],
+    'ja': ['ja', 'jpn', 'japanese'],
+    'ko': ['ko', 'kor', 'korean'],
+    'ar': ['ar', 'ara', 'arabic'],
+    'hi': ['hi', 'hin', 'hindi'],
+    'zh': ['zh', 'zho', 'chi', 'chinese'],
+  };
+
+  /// Picks the best matching `.srt` / `.vtt` subtitle URL for [languageCode]
+  /// (falling back to `'en'` when empty/`'und'`), or the first available track
+  /// when no language-tagged filename matches. Returns `null` if [candidates] is empty.
+  static String? selectPreferredSubtitleUrl(
+    List<String> candidates, {
+    String? languageCode,
+  }) {
+    if (candidates.isEmpty) return null;
+    var lang =
+        (languageCode ?? PlatformDispatcher.instance.locale.languageCode)
+            .trim()
+            .toLowerCase();
+    if (lang.isEmpty || lang == 'und') lang = 'en';
+
+    final tokens = _languageAliases[lang] ?? <String>[lang];
+    for (final token in tokens) {
+      final langRe = RegExp('(^|[^a-z])(${RegExp.escape(token)})([^a-z]|\$)');
+      for (final candidate in candidates) {
+        String name;
+        try {
+          name = Uri.decodeComponent(candidate.split('/').last).toLowerCase();
+        } catch (_) {
+          name = candidate.split('/').last.toLowerCase();
+        }
+        if (langRe.hasMatch(name)) {
+          return candidate;
+        }
+      }
+    }
+    return candidates.first;
+  }
+
   /// Finds `.srt` / `.vtt` tracks next to the stream (Internet Archive item
-  /// metadata, or same-name sibling files), attaches the best match to the
-  /// video controller and returns Chewie subtitles. Returns null if none.
+  /// metadata, PeerTube captions API, or same-name sibling files), attaches
+  /// the best match to the video controller and returns Chewie subtitles.
+  /// Returns null and fails silently if disabled or missing.
   Future<Subtitles?> _loadAutoSubtitles(
     Uri streamUri,
     VideoPlayerController ctrl,
@@ -265,18 +291,9 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
           .trim()
           .toLowerCase();
       if (lang.isEmpty || lang == 'und') lang = 'en';
-      final candidates = await _findSubtitleUrls(streamUri);
-      if (candidates.isEmpty) return null;
-
-      final langRe = RegExp('(^|[^a-z])($lang)([^a-z]|\$)');
-      String pick = candidates.first;
-      for (final c in candidates) {
-        final name = Uri.decodeComponent(c.split('/').last).toLowerCase();
-        if (langRe.hasMatch(name)) {
-          pick = c;
-          break;
-        }
-      }
+      final candidates = await _findSubtitleUrls(streamUri, lang);
+      final pick = selectPreferredSubtitleUrl(candidates, languageCode: lang);
+      if (pick == null) return null;
 
       final res = await http
           .get(Uri.parse(pick))
@@ -304,17 +321,90 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
     }
   }
 
-  Future<List<String>> _findSubtitleUrls(Uri streamUri) async {
+  String? _extractArchiveIdentifier(Uri streamUri) {
     final host = streamUri.host.toLowerCase();
+    final segs = streamUri.pathSegments;
+    if (host == 'archive.org' || host.endsWith('.archive.org')) {
+      if (segs.length >= 3 && segs.first == 'download') {
+        return segs[1].trim();
+      }
+      final itemsIdx = segs.indexOf('items');
+      if (itemsIdx != -1 && itemsIdx + 1 < segs.length) {
+        return segs[itemsIdx + 1].trim();
+      }
+    }
+    final orig = widget.originalUrl?.trim() ?? '';
+    final origUri = Uri.tryParse(orig);
+    if (origUri != null) {
+      final origHost = origUri.host.toLowerCase();
+      final origSegs = origUri.pathSegments;
+      if ((origHost == 'archive.org' || origHost.endsWith('.archive.org')) &&
+          origSegs.length >= 2 &&
+          (origSegs.first == 'details' ||
+              origSegs.first == 'embed' ||
+              origSegs.first == 'download')) {
+        return origSegs[1].trim();
+      }
+    }
+    return null;
+  }
+
+  Future<List<String>> _findPeerTubeCaptionUrls(String lang) async {
+    final orig = widget.originalUrl?.trim() ?? '';
+    final origUri = Uri.tryParse(orig);
+    if (origUri == null || !origUri.hasAuthority) return const [];
+    final segs = origUri.pathSegments;
+    String? videoId;
+    if (segs.length >= 2 && segs[0] == 'w') {
+      videoId = segs[1].trim();
+    } else if (segs.length >= 3 && segs[0] == 'videos' && segs[1] == 'watch') {
+      videoId = segs[2].trim();
+    }
+    if (videoId == null || videoId.isEmpty) return const [];
+
+    try {
+      final apiUri = Uri.https(origUri.host, '/api/v1/videos/$videoId/captions');
+      final res = await http
+          .get(apiUri, headers: const {'Accept': 'application/json'})
+          .timeout(const Duration(seconds: 4));
+      if (res.statusCode != 200) return const [];
+      final decoded = jsonDecode(res.body);
+      final data = decoded is Map<String, dynamic>
+          ? (decoded['data'] as List<dynamic>? ?? const [])
+          : const <dynamic>[];
+      final matching = <String>[];
+      final others = <String>[];
+      for (final entry in data) {
+        if (entry is! Map<String, dynamic>) continue;
+        final path = (entry['captionPath'] ?? entry['fileUrl'])?.toString().trim() ?? '';
+        if (path.isEmpty) continue;
+        final fullUrl = path.startsWith('http')
+            ? path
+            : 'https://${origUri.host}${path.startsWith('/') ? '' : '/'}$path';
+        final langMap = entry['language'];
+        final entryLang = langMap is Map<String, dynamic>
+            ? (langMap['id']?.toString().trim().toLowerCase() ?? '')
+            : '';
+        if (entryLang == lang || entryLang.startsWith('$lang-')) {
+          matching.add(fullUrl);
+        } else {
+          others.add(fullUrl);
+        }
+      }
+      return [...matching, ...others];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<List<String>> _findSubtitleUrls(Uri streamUri, String lang) async {
     final segs = streamUri.pathSegments;
     final found = <String>[];
 
-    if ((host == 'archive.org' || host.endsWith('.archive.org')) &&
-        segs.length >= 3 &&
-        segs.first == 'download') {
-      final id = segs[1];
+    final archiveId = _extractArchiveIdentifier(streamUri);
+    if (archiveId != null && archiveId.isNotEmpty) {
       final res = await http
-          .get(Uri.https('archive.org', '/metadata/$id'))
+          .get(Uri.https('archive.org', '/metadata/$archiveId'))
           .timeout(const Duration(seconds: 6));
       if (res.statusCode == 200) {
         final decoded = jsonDecode(res.body);
@@ -324,7 +414,7 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
             final name = f is Map ? f['name']?.toString() : null;
             if (name != null && _subtitleExt.hasMatch(name)) {
               found.add(
-                'https://archive.org/download/${Uri.encodeComponent(id)}/'
+                'https://archive.org/download/${Uri.encodeComponent(archiveId)}/'
                 '${name.split('/').map(Uri.encodeComponent).join('/')}',
               );
             }
@@ -334,6 +424,11 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
       return found;
     }
 
+    final peerTubeUrls = await _findPeerTubeCaptionUrls(lang);
+    if (peerTubeUrls.isNotEmpty) {
+      return peerTubeUrls;
+    }
+
     // Generic: same-name sibling subtitle files in the stream's directory.
     if (segs.isEmpty || !streamUri.hasAuthority) return found;
     final file = segs.last;
@@ -341,7 +436,6 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
     if (dot <= 0) return found;
     final base = file.substring(0, dot);
     final dir = segs.sublist(0, segs.length - 1);
-    final lang = PlatformDispatcher.instance.locale.languageCode.toLowerCase();
     final names = ['$base.$lang.vtt', '$base.$lang.srt', '$base.vtt', '$base.srt'];
     for (final n in names) {
       final u = streamUri.replace(

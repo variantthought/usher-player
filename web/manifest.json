@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Usher — Video Streaming Concierge",
-  "version": "1.0.1",
+  "version": "1.0.3",
   "description": "Ad-free, privacy-focused multi-platform video player.",
   "icons": {
     "192": "icons/Icon-192.png",

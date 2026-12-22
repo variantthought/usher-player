@@ -41,7 +41,7 @@ class UnifiedPlayerScreen extends StatefulWidget {
   final LocalLibrary? library;
   final bool isActiveTab;
   final VoidCallback? onExitFullscreen;
-  final ValueChanged<String>? onSearchQuery;
+  final VoidCallback? onLibraryChanged;
   final ValueChanged<bool>? onExpandedChanged;
 
   const UnifiedPlayerScreen({
@@ -52,7 +52,7 @@ class UnifiedPlayerScreen extends StatefulWidget {
     this.library,
     this.isActiveTab = true,
     this.onExitFullscreen,
-    this.onSearchQuery,
+    this.onLibraryChanged,
     this.onExpandedChanged,
   });
 
@@ -1355,6 +1355,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           isPossibleAi: _isPossibleAi || detectedAi,
         ),
       );
+      widget.onLibraryChanged?.call();
     } catch (_) {}
   }
 
@@ -1406,6 +1407,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
 
     if (!mounted) return;
     setState(() {});
+    widget.onLibraryChanged?.call();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
@@ -1502,6 +1504,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
 
       final isNowFavorite = await lib.toggleFavoriteChannel(favorite);
       if (!mounted) return;
+      widget.onLibraryChanged?.call();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -1612,6 +1615,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     }
     if (!mounted) return;
     setState(() => _isBoostedCurrentVideo = true);
+    widget.onLibraryChanged?.call();
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -1647,6 +1651,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       }
       if (!mounted) return;
       setState(() => _isBoostedCurrentVideo = false);
+      widget.onLibraryChanged?.call();
       ScaffoldMessenger.of(context).hideCurrentSnackBar();
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -1660,6 +1665,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     await lib.blockChannelFromVideo(item);
     if (!mounted) return;
     setState(() => _isBoostedCurrentVideo = false);
+    widget.onLibraryChanged?.call();
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
@@ -2597,6 +2603,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                   onPressed: () async {
                     await widget.library?.setProviderEnabled('twitch', true);
                     if (!mounted) return;
+                    widget.onLibraryChanged?.call();
                     await _loadUrl(route.originalUrl);
                   },
                   icon: const Icon(Icons.power_settings_new_rounded, size: 17),
