@@ -36,6 +36,14 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   final TextEditingController _searchController = TextEditingController();
 
   List<VideoItem> _items = [];
+
+  /// Every video already shown in this Feed, across cycles and Load More pages.
+  /// Replaced on refresh, so new Feeds start clean.
+  Set<String> _seenVideoIds = <String>{};
+
+  /// Set while the "All" Feed runs the 12-card cycle; null for searches,
+  /// single-provider chips and the starter Feed.
+  FeedCycleSession? _feedCycle;
   final Set<String> _boostedUrls = <String>{};
   final Set<String> _dismissedUrls = <String>{};
   bool _isLoading = true;
@@ -109,7 +117,8 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       _loadFeed();
       return;
     }
-    _items = _selectedPlatform == 'all'
+    // The 12-card cycle keeps its card order; only the watched card leaves.
+    _items = _selectedPlatform == 'all' && _feedCycle == null
         ? LocalRecommendationService.enforceMaxConsecutivePerProvider(
             unwatched,
             maxConsecutivePerProvider: 2,
@@ -232,6 +241,31 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         };
       }
 
+      final seenVideoIds = <String>{};
+      if (_selectedPlatform == 'all' && queryText.isEmpty && !isFreshBrowse) {
+        final cycle = _recommendationService.startFeedCycle(
+          seenVideoIds: seenVideoIds,
+          connectedPeerTubeHosts: connectedHosts,
+          fetchExtraTier2: fetchExtraTier2,
+          isAllowed: (item) => !_dismissedUrls.contains(item.originalUrl),
+        );
+        final firstPage = await cycle.nextPage();
+        if (!mounted || generation != _loadGeneration) return;
+        _lastFeedConfigSignature = _computeFeedConfigSignature();
+        setState(() {
+          _items = firstPage;
+          _seenVideoIds = seenVideoIds;
+          _feedCycle = cycle;
+          _activeTopicLabel = topic;
+          _activeSearchQuery = queryText;
+          _isFreshBrowseFeed = false;
+          _currentPage = 1;
+          _hasMoreResults = firstPage.isNotEmpty && cycle.hasMore;
+          _isLoading = false;
+        });
+        return;
+      }
+
       final results = await _recommendationService.fetchFeed(
         query: queryText.isEmpty ? null : queryText,
         platformFilter: _selectedPlatform,
@@ -242,7 +276,6 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       if (!mounted || generation != _loadGeneration) return;
 
       final combined = <VideoItem>[];
-      final seenUrls = <String>{};
       for (final item in results) {
         if (!_isItemAllowedByProviderSettings(item)) {
           continue;
@@ -253,9 +286,10 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
           continue;
         }
         if (_dismissedUrls.contains(item.originalUrl)) continue;
-        if (seenUrls.add(item.originalUrl)) {
-          combined.add(item);
-        }
+        final ids = LocalRecommendationService.videoIdentityKeys(item);
+        if (ids.any(seenVideoIds.contains)) continue;
+        seenVideoIds.addAll(ids);
+        combined.add(item);
       }
 
       final channelCapped = LocalRecommendationService.capPerChannelItems(
@@ -302,6 +336,8 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       _lastFeedConfigSignature = _computeFeedConfigSignature();
       setState(() {
         _items = balancedCombined;
+        _seenVideoIds = seenVideoIds;
+        _feedCycle = null;
         _activeTopicLabel = topic;
         _activeSearchQuery = queryText;
         _isFreshBrowseFeed = isFreshBrowse;
@@ -332,10 +368,24 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     final nextPage = _currentPage + 1;
     final queryText = _activeSearchQuery;
     final platform = _selectedPlatform;
+    final cycle = _feedCycle;
 
     setState(() => _isLoadingMore = true);
 
     try {
+      if (cycle != null) {
+        final page = await cycle.nextPage();
+        if (!mounted || generation != _loadGeneration) return;
+        setState(() {
+          _items = [..._items, ...page];
+          _currentPage = nextPage;
+          _hasMoreResults = cycle.hasMore;
+          _isLoadingMore = false;
+        });
+        if (page.isEmpty && cycle.hasMore) _showLoadMoreError();
+        return;
+      }
+
       final connectedHosts = await _getConnectedPeerTubeHosts();
       final results = await _recommendationService.fetchFeed(
         query: queryText.isEmpty ? null : queryText,
@@ -345,7 +395,6 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       );
       if (!mounted || generation != _loadGeneration) return;
 
-      final existingUrls = _items.map((e) => e.originalUrl).toSet();
       final freshItems = <VideoItem>[];
       for (final item in results) {
         if (!_isItemAllowedByProviderSettings(item)) continue;
@@ -355,9 +404,10 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
           continue;
         }
         if (_dismissedUrls.contains(item.originalUrl)) continue;
-        if (existingUrls.add(item.originalUrl)) {
-          freshItems.add(item);
-        }
+        final ids = LocalRecommendationService.videoIdentityKeys(item);
+        if (ids.any(_seenVideoIds.contains)) continue;
+        _seenVideoIds.addAll(ids);
+        freshItems.add(item);
       }
 
       if (freshItems.isEmpty) {
@@ -437,13 +487,17 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     } catch (_) {
       if (!mounted || generation != _loadGeneration) return;
       setState(() => _isLoadingMore = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Could not load more results. Try again.'),
-          duration: Duration(seconds: 2),
-        ),
-      );
+      _showLoadMoreError();
     }
+  }
+
+  void _showLoadMoreError() {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Could not load more results. Try again.'),
+        duration: Duration(seconds: 2),
+      ),
+    );
   }
 
   Widget _buildLoadMoreFooter() {
@@ -744,7 +798,9 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         setState(() {
           final allowed =
               _items.where(_isItemAllowedByProviderSettings).toList();
-          if (_selectedPlatform == 'all' && !_isFreshBrowseFeed) {
+          if (_feedCycle != null) {
+            _items = allowed;
+          } else if (_selectedPlatform == 'all' && !_isFreshBrowseFeed) {
             final interleaved =
                 LocalRecommendationService.interleaveProviderBuckets(
               allowed,
