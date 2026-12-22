@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:ui' show PlatformDispatcher;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import '../../core/services/caption_language.dart';
 import '../../core/services/real_view_tracker.dart';
 import 'android_webview_config.dart';
 import 'playback_restriction_overlay.dart';
@@ -13,6 +13,9 @@ class PrivacyYtPlayer extends StatefulWidget {
   final String videoId;
   final BoxFit fit;
   final bool autoCaptions;
+
+  /// Caption language code, or null to follow the device language.
+  final String? captionLanguage;
   final PlaybackProgressCallback? onPlaybackProgress;
 
   const PrivacyYtPlayer({
@@ -20,6 +23,7 @@ class PrivacyYtPlayer extends StatefulWidget {
     required this.videoId,
     this.fit = BoxFit.contain,
     this.autoCaptions = true,
+    this.captionLanguage,
     this.onPlaybackProgress,
   });
 
@@ -30,13 +34,8 @@ class PrivacyYtPlayer extends StatefulWidget {
     String? languageCode,
   }) {
     if (!autoCaptions) return '';
-    var lang =
-        (languageCode ?? PlatformDispatcher.instance.locale.languageCode)
-            .trim()
-            .toLowerCase();
-    if (lang.isEmpty || lang == 'und') lang = 'en';
-    final enc = Uri.encodeComponent(lang);
-    return '&cc_load_policy=1&hl=$enc&cc_lang_pref=$enc';
+    final lang = resolveCaptionLanguage(languageCode);
+    return '&cc_load_policy=1&hl=$lang&cc_lang_pref=$lang';
   }
 
   @override
@@ -63,6 +62,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   bool _hasStartedPlaying = false;
   bool _isPlayingNow = false;
   bool _isLive = false;
+  final Set<String> _webCaptionEvents = <String>{};
   String _restrictionMessage =
       'This YouTube video cannot play inside Usher because the creator, copyright holder, or region restricted third-party playback.';
 
@@ -199,7 +199,8 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   void didUpdateWidget(covariant PrivacyYtPlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.videoId.trim() != widget.videoId.trim() ||
-        oldWidget.autoCaptions != widget.autoCaptions) {
+        oldWidget.autoCaptions != widget.autoCaptions ||
+        oldWidget.captionLanguage != widget.captionLanguage) {
       if (kIsWeb) {
         final cleanId = widget.videoId.trim();
         setState(() {
@@ -266,6 +267,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
 
   /// Web build: asks the YouTube iframe to start sending playback updates.
   Future<void> _requestWebPlayerUpdates() async {
+    _webCaptionEvents.clear();
     for (final delayMs in const [0, 350, 1200]) {
       await Future<void>.delayed(Duration(milliseconds: delayMs));
       if (!mounted) return;
@@ -273,7 +275,35 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
         '{"event":"listening","id":1,"channel":"widget"}',
         targetOrigin: 'https://www.youtube-nocookie.com',
       );
+      if (_captionTrackLanguage != null) {
+        _sendWebCommand('addEventListener', ['onApiChange']);
+      }
     }
+  }
+
+  void _sendWebCommand(String func, List<Object> args) {
+    _webIframeKey.currentState?.postMessage(
+      jsonEncode({
+        'event': 'command',
+        'func': func,
+        'args': args,
+        'id': 1,
+        'channel': 'widget',
+      }),
+      targetOrigin: 'https://www.youtube-nocookie.com',
+    );
+  }
+
+  /// Web build: selects the caption track once when the player is ready, and
+  /// once more when YouTube has loaded its captions module.
+  void _selectWebCaptionTrack(String event) {
+    final lang = _captionTrackLanguage;
+    if (lang == null || !_webCaptionEvents.add(event)) return;
+    _sendWebCommand('setOption', [
+      'captions',
+      'track',
+      {'languageCode': lang},
+    ]);
   }
 
   void _handleWebIframeMessage(String origin, String data) {
@@ -281,7 +311,10 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     try {
       final decoded = jsonDecode(data);
       if (decoded is! Map) return;
-      if (decoded['event'] == 'onStateChange') {
+      final event = decoded['event'];
+      if (event == 'onReady' || event == 'onApiChange') {
+        _selectWebCaptionTrack(event as String);
+      } else if (event == 'onStateChange') {
         _reportPlayerInfo({'playerState': decoded['info']});
       } else {
         _reportPlayerInfo(decoded['info']);
@@ -409,9 +442,18 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   }
 
   String _captionParams() =>
-      PrivacyYtPlayer.buildCaptionQueryParams(autoCaptions: widget.autoCaptions);
+      PrivacyYtPlayer.buildCaptionQueryParams(
+        autoCaptions: widget.autoCaptions,
+        languageCode: widget.captionLanguage,
+      );
+
+  /// Language to select in the player, or null when auto captions are off.
+  String? get _captionTrackLanguage => widget.autoCaptions
+      ? resolveCaptionLanguage(widget.captionLanguage)
+      : null;
 
   String _buildEmbedHtml(String videoId) {
+    final captionLangJs = jsonEncode(_captionTrackLanguage);
     final encodedId = Uri.encodeComponent(videoId.trim());
     final initialFitCss = widget.fit == BoxFit.cover
         ? 'object-fit: cover; transform-origin: center center; transform: scale(1.34);'
@@ -439,6 +481,18 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   <script>
     (function() {
       var frame = document.getElementById('usher-yt-frame');
+      var captionLang = $captionLangJs;
+      var captionEvents = {};
+      // Selects the caption track once when the player is ready, and once more
+      // when YouTube has loaded its captions module.
+      function selectCaptionTrack(eventName) {
+        if (!captionLang || captionEvents[eventName]) return;
+        captionEvents[eventName] = true;
+        frame.contentWindow.postMessage(
+          JSON.stringify({ event: 'command', func: 'setOption', args: ['captions', 'track', { languageCode: captionLang }], id: 1, channel: 'widget' }),
+          'https://www.youtube-nocookie.com'
+        );
+      }
       function sendHandshake(triggerPlay) {
         if (!frame || !frame.contentWindow) return;
         try {
@@ -454,6 +508,12 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
             JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onError'], id: 1, channel: 'widget' }),
             'https://www.youtube-nocookie.com'
           );
+          if (captionLang) {
+            frame.contentWindow.postMessage(
+              JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onApiChange'], id: 1, channel: 'widget' }),
+              'https://www.youtube-nocookie.com'
+            );
+          }
           if (triggerPlay) {
             frame.contentWindow.postMessage(
               JSON.stringify({ event: 'command', func: 'playVideo', args: [], id: 1, channel: 'widget' }),
@@ -485,6 +545,10 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
         try {
           var payload = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
           if (!payload || !window.UsherYtBridge) return;
+          if (payload.event === 'onReady' || payload.event === 'onApiChange') {
+            selectCaptionTrack(payload.event);
+            return;
+          }
           if (payload.event === 'onStateChange') {
             postInfo({ playerState: payload.info });
           } else if (payload.event === 'infoDelivery' || payload.event === 'initialDelivery') {

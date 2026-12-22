@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import '../../router/player_router.dart';
 import '../models/video_item.dart';
+import '../services/caption_language.dart';
 import 'library_storage_stub.dart'
     if (dart.library.io) 'library_storage_io.dart'
     if (dart.library.js_interop) 'library_storage_web.dart'
@@ -167,6 +168,7 @@ class LocalLibrary {
   bool _includeShorts = true;
   bool _hideWatchedInFeed = false;
   bool _autoCaptionsEnabled = true;
+  String? _captionLanguageOverride;
   bool _buzzSeedEnabled = true;
   bool _starterBannerDismissed = false;
   int _explicitInteractionCount = 0;
@@ -186,6 +188,9 @@ class LocalLibrary {
   bool get includeShorts => _includeShorts;
   bool get hideWatchedInFeed => _hideWatchedInFeed;
   bool get autoCaptionsEnabled => _autoCaptionsEnabled;
+
+  /// Caption language code, or null to follow the device language.
+  String? get captionLanguageOverride => _captionLanguageOverride;
   bool get buzzSeedEnabled => _buzzSeedEnabled;
   bool get starterBannerDismissed => _starterBannerDismissed;
   int get explicitInteractionCount => _explicitInteractionCount;
@@ -208,6 +213,14 @@ class LocalLibrary {
     await init();
     if (_autoCaptionsEnabled == enabled) return;
     _autoCaptionsEnabled = enabled;
+    await _persist();
+  }
+
+  Future<void> setCaptionLanguageOverride(String? languageCode) async {
+    await init();
+    final normalized = normalizeCaptionLanguage(languageCode);
+    if (_captionLanguageOverride == normalized) return;
+    _captionLanguageOverride = normalized;
     await _persist();
   }
 
@@ -277,6 +290,7 @@ class LocalLibrary {
       _includeShorts = true;
       _hideWatchedInFeed = false;
       _autoCaptionsEnabled = true;
+      _captionLanguageOverride = null;
       _buzzSeedEnabled = true;
       _starterBannerDismissed = false;
       _explicitInteractionCount = 0;
@@ -357,6 +371,9 @@ class LocalLibrary {
     _includeShorts = decoded['includeShorts'] as bool? ?? true;
     _hideWatchedInFeed = decoded['hideWatchedInFeed'] as bool? ?? false;
     _autoCaptionsEnabled = decoded['autoCaptionsEnabled'] as bool? ?? true;
+    _captionLanguageOverride = normalizeCaptionLanguage(
+      decoded['captionLanguageOverride']?.toString(),
+    );
     _buzzSeedEnabled = decoded['buzzSeedEnabled'] as bool? ?? true;
     _starterBannerDismissed =
         decoded['starterBannerDismissed'] as bool? ?? false;
@@ -754,6 +771,7 @@ class LocalLibrary {
       'includeShorts': _includeShorts,
       'hideWatchedInFeed': _hideWatchedInFeed,
       'autoCaptionsEnabled': _autoCaptionsEnabled,
+      'captionLanguageOverride': _captionLanguageOverride,
       'buzzSeedEnabled': _buzzSeedEnabled,
       'starterBannerDismissed': _starterBannerDismissed,
       'explicitInteractionCount': _explicitInteractionCount,
@@ -821,6 +839,12 @@ class LocalLibrary {
       _autoCaptionsEnabled = incomingAutoCaptions;
     } else if (!merge) {
       _autoCaptionsEnabled = true;
+    }
+
+    if (!merge || decoded.containsKey('captionLanguageOverride')) {
+      _captionLanguageOverride = normalizeCaptionLanguage(
+        decoded['captionLanguageOverride']?.toString(),
+      );
     }
 
     final incomingBuzzSeed = decoded['buzzSeedEnabled'];

@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:webview_flutter/webview_flutter.dart';
 import '../../core/models/video_item.dart';
 import '../../core/services/ai_content_detector.dart';
+import '../../core/services/caption_language.dart';
 import '../../core/services/local_recommendation_service.dart';
 import '../../core/services/pip_controller.dart';
 import '../../core/services/real_view_tracker.dart';
@@ -2148,8 +2149,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       return;
     }
 
+    final subtitleParam = (widget.library?.autoCaptionsEnabled ?? true)
+        ? '&subtitle=${resolveCaptionLanguage(widget.library?.captionLanguageOverride)}'
+        : '';
     final fallbackEmbedUrl =
-        'https://$instanceHost/videos/embed/${Uri.encodeComponent(videoId)}?autoplay=1&warningTitle=0&peertubeLink=0';
+        'https://$instanceHost/videos/embed/${Uri.encodeComponent(videoId)}?autoplay=1&warningTitle=0&peertubeLink=0$subtitleParam';
 
     String? title = _resolvedTitle;
     String? channelName = _resolvedChannelName;
@@ -2583,6 +2587,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         videoId: route.videoId,
         fit: _videoBoxFit,
         autoCaptions: widget.library?.autoCaptionsEnabled ?? true,
+        captionLanguage: widget.library?.captionLanguageOverride,
         onPlaybackProgress: onProgress,
       );
     }
@@ -2707,10 +2712,13 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       return NativeStreamPlayer(
         key: ValueKey('native_${_resolvedStreamUrl}_$_loadNonce'),
         streamUrl: _resolvedStreamUrl!,
-        originalUrl: route.originalUrl,
+        // The video's own page, needed to look up its captions when the Feed
+        // plays the stream URL directly.
+        originalUrl: _loadedSeedItem?.originalUrl ?? route.originalUrl,
         onFallbackRequested: fallbackHandler,
         fit: _videoBoxFit,
         autoCaptions: widget.library?.autoCaptionsEnabled ?? true,
+        captionLanguage: widget.library?.captionLanguageOverride,
         onPlaybackProgress: onProgress,
       );
     }

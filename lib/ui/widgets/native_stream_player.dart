@@ -1,11 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:ui' show PlatformDispatcher;
 import 'package:chewie/chewie.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:video_player/video_player.dart';
+import '../../core/services/caption_language.dart';
 import '../../core/services/real_view_tracker.dart';
 import 'playback_restriction_overlay.dart';
 
@@ -15,6 +15,9 @@ class NativeStreamPlayer extends StatefulWidget {
   final VoidCallback? onFallbackRequested;
   final BoxFit fit;
   final bool autoCaptions;
+
+  /// Caption language code, or null to follow the device language.
+  final String? captionLanguage;
   final PlaybackProgressCallback? onPlaybackProgress;
 
   const NativeStreamPlayer({
@@ -24,6 +27,7 @@ class NativeStreamPlayer extends StatefulWidget {
     this.onFallbackRequested,
     this.fit = BoxFit.contain,
     this.autoCaptions = true,
+    this.captionLanguage,
     this.onPlaybackProgress,
   });
 
@@ -55,7 +59,8 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
   void didUpdateWidget(covariant NativeStreamPlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.streamUrl.trim() != widget.streamUrl.trim() ||
-        oldWidget.autoCaptions != widget.autoCaptions) {
+        oldWidget.autoCaptions != widget.autoCaptions ||
+        oldWidget.captionLanguage != widget.captionLanguage) {
       _disposeControllers();
       _initPlayer();
     }
@@ -264,12 +269,7 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
     String? languageCode,
   }) {
     if (candidates.isEmpty) return null;
-    var lang =
-        (languageCode ?? PlatformDispatcher.instance.locale.languageCode)
-            .trim()
-            .toLowerCase();
-    if (lang.isEmpty || lang == 'und') lang = 'en';
-
+    final lang = resolveCaptionLanguage(languageCode);
     final tokens = _languageAliases[lang] ?? <String>[lang];
     for (final token in tokens) {
       final langRe = RegExp('(^|[^a-z])(${RegExp.escape(token)})([^a-z]|\$)');
@@ -298,10 +298,7 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
   ) async {
     if (!widget.autoCaptions) return null;
     try {
-      var lang = PlatformDispatcher.instance.locale.languageCode
-          .trim()
-          .toLowerCase();
-      if (lang.isEmpty || lang == 'und') lang = 'en';
+      final lang = resolveCaptionLanguage(widget.captionLanguage);
       final candidates = await _findSubtitleUrls(streamUri, lang);
       final pick = selectPreferredSubtitleUrl(candidates, languageCode: lang);
       if (pick == null) return null;
@@ -309,8 +306,8 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
       final res = await http
           .get(Uri.parse(pick))
           .timeout(const Duration(seconds: 6));
-      if (res.statusCode != 200 || res.body.trim().isEmpty) return null;
-      final body = res.body;
+      if (res.statusCode != 200) return null;
+      final body = _decodeSubtitleText(res);
       final isVtt = pick.toLowerCase().endsWith('.vtt') ||
           body.trimLeft().startsWith('WEBVTT');
       final file = isVtt ? WebVTTCaptionFile(body) : SubRipCaptionFile(body);
@@ -329,6 +326,16 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
       );
     } catch (_) {
       return null;
+    }
+  }
+
+  /// Subtitle files are usually UTF-8 but often served without a charset, which
+  /// makes `Response.body` garble accented letters.
+  static String _decodeSubtitleText(http.Response response) {
+    try {
+      return utf8.decode(response.bodyBytes);
+    } on FormatException {
+      return latin1.decode(response.bodyBytes);
     }
   }
 
@@ -360,10 +367,12 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
     return null;
   }
 
-  Future<List<String>> _findPeerTubeCaptionUrls(String lang) async {
+  /// Caption tracks in [lang] from the PeerTube captions API, or null when the
+  /// original URL is not a PeerTube video page.
+  Future<List<String>?> _findPeerTubeCaptionUrls(String lang) async {
     final orig = widget.originalUrl?.trim() ?? '';
     final origUri = Uri.tryParse(orig);
-    if (origUri == null || !origUri.hasAuthority) return const [];
+    if (origUri == null || !origUri.hasAuthority) return null;
     final segs = origUri.pathSegments;
     String? videoId;
     if (segs.length >= 2 && segs[0] == 'w') {
@@ -371,7 +380,7 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
     } else if (segs.length >= 3 && segs[0] == 'videos' && segs[1] == 'watch') {
       videoId = segs[2].trim();
     }
-    if (videoId == null || videoId.isEmpty) return const [];
+    if (videoId == null || videoId.isEmpty) return null;
 
     try {
       final apiUri = Uri.https(origUri.host, '/api/v1/videos/$videoId/captions');
@@ -384,7 +393,6 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
           ? (decoded['data'] as List<dynamic>? ?? const [])
           : const <dynamic>[];
       final matching = <String>[];
-      final others = <String>[];
       for (final entry in data) {
         if (entry is! Map<String, dynamic>) continue;
         final path = (entry['captionPath'] ?? entry['fileUrl'])?.toString().trim() ?? '';
@@ -398,11 +406,9 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
             : '';
         if (entryLang == lang || entryLang.startsWith('$lang-')) {
           matching.add(fullUrl);
-        } else {
-          others.add(fullUrl);
         }
       }
-      return [...matching, ...others];
+      return matching;
     } catch (_) {
       return const [];
     }
@@ -436,9 +442,7 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
     }
 
     final peerTubeUrls = await _findPeerTubeCaptionUrls(lang);
-    if (peerTubeUrls.isNotEmpty) {
-      return peerTubeUrls;
-    }
+    if (peerTubeUrls != null) return peerTubeUrls;
 
     // Generic: same-name sibling subtitle files in the stream's directory.
     if (segs.isEmpty || !streamUri.hasAuthority) return found;
