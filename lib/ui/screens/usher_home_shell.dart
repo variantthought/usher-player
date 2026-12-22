@@ -139,23 +139,18 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
   }
 
   Future<void> _handlePlayVideo(VideoItem item) async {
-    await _library.recordWatch(item);
-    // Always route YouTube, Odysee, and Twitch via originalUrl so they use
-    // their isolated privacy WebView players.
-    final preferOriginal = item.source == VideoPlatform.youtube ||
-        item.source == VideoPlatform.odysee ||
-        item.source == VideoPlatform.twitch;
-    final playableUrl =
-        (!preferOriginal && item.streamUrl != null && item.streamUrl!.isNotEmpty)
-            ? item.streamUrl!
-            : item.originalUrl;
+    // Do NOT mark as watched on tap; UnifiedPlayerScreen records watch history
+    // strictly after active playback reaches 50% (or 30s unknown-duration fallback).
+    final original = item.originalUrl.trim();
+    final playableUrl = original.isNotEmpty
+        ? original
+        : (item.streamUrl?.trim() ?? '');
 
     if (!mounted) return;
     setState(() {
       _activePlayerUrl = playableUrl;
       _activePlayerItem = item;
       _playRequestNonce++;
-      _libraryRevision++;
       _hasUserNavigated = true;
       _currentIndex = _playerTabIndex;
     });

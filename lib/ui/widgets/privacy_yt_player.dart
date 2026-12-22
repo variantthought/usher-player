@@ -12,12 +12,21 @@ class PrivacyYtPlayer extends StatefulWidget {
   final String videoId;
   final BoxFit fit;
   final bool autoCaptions;
+  final void Function({
+    required bool isPlaying,
+    Duration? position,
+    Duration? duration,
+    bool isLive,
+  })? onPlaybackStateChanged;
+  final VoidCallback? onPlaybackStopped;
 
   const PrivacyYtPlayer({
     super.key,
     required this.videoId,
     this.fit = BoxFit.contain,
     this.autoCaptions = true,
+    this.onPlaybackStateChanged,
+    this.onPlaybackStopped,
   });
 
   /// Builds YouTube embed query parameters for phone-language Auto-CC
@@ -58,6 +67,12 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   bool _isRestricted = false;
   bool _isBuffering = false;
   bool _hasStartedPlaying = false;
+  bool _isActivelyPlaying = false;
+  Duration? _latestPosition;
+  Duration? _latestDuration;
+  bool _isLiveStream = false;
+  Timer? _webHandshakeTimer1;
+  Timer? _webHandshakeTimer2;
   String _restrictionMessage =
       'This YouTube video cannot play inside Usher because the creator, copyright holder, or region restricted third-party playback.';
 
@@ -195,6 +210,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.videoId.trim() != widget.videoId.trim() ||
         oldWidget.autoCaptions != widget.autoCaptions) {
+      _resetPlaybackTrackingState();
       if (kIsWeb) {
         final cleanId = widget.videoId.trim();
         setState(() {
@@ -213,10 +229,26 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   void _cancelWatchdog() {
     _playbackWatchdog?.cancel();
     _playbackWatchdog = null;
+    _webHandshakeTimer1?.cancel();
+    _webHandshakeTimer1 = null;
+    _webHandshakeTimer2?.cancel();
+    _webHandshakeTimer2 = null;
+  }
+
+  void _resetPlaybackTrackingState({bool notifyStopped = true}) {
+    _isActivelyPlaying = false;
+    _latestPosition = null;
+    _latestDuration = null;
+    _isLiveStream = false;
+    if (notifyStopped) {
+      widget.onPlaybackStopped?.call();
+    }
   }
 
   void _triggerRestriction(String message) {
     _cancelWatchdog();
+    _isActivelyPlaying = false;
+    widget.onPlaybackStopped?.call();
     if (!mounted || _isRestricted || _isBuffering) return;
     setState(() {
       _isChecking = false;
@@ -238,43 +270,103 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     });
   }
 
+  void _applyPlayerStateAndProgress({
+    int? stateCode,
+    double? currentTimeSec,
+    double? durationSec,
+    bool? isLive,
+  }) {
+    if (isLive != null) {
+      _isLiveStream = isLive;
+    }
+    if (durationSec != null && durationSec.isFinite && durationSec > 0) {
+      _latestDuration = Duration(milliseconds: (durationSec * 1000).round());
+    }
+    if (currentTimeSec != null &&
+        currentTimeSec.isFinite &&
+        currentTimeSec >= 0) {
+      _latestPosition = Duration(milliseconds: (currentTimeSec * 1000).round());
+    }
+
+    if (stateCode != null) {
+      if (stateCode == 3) {
+        // BUFFERING: cancel watchdog, pause active view timer while buffering.
+        _cancelWatchdog();
+        _isBuffering = true;
+        _hasStartedPlaying = true;
+        _isActivelyPlaying = false;
+        if (_isRestricted || _isChecking) {
+          setState(() {
+            _isRestricted = false;
+            _isChecking = false;
+          });
+        }
+      } else if (stateCode == 1) {
+        // PLAYING: real active playback has begun.
+        _cancelWatchdog();
+        _isBuffering = false;
+        _hasStartedPlaying = true;
+        _isActivelyPlaying = true;
+        if (_isRestricted || _isChecking) {
+          setState(() {
+            _isRestricted = false;
+            _isChecking = false;
+          });
+        }
+      } else {
+        _isBuffering = false;
+        _isActivelyPlaying = false;
+        if (stateCode == 0 &&
+            _hasStartedPlaying &&
+            _latestDuration != null &&
+            _latestDuration! > Duration.zero) {
+          _latestPosition = _latestDuration;
+        }
+      }
+    }
+
+    if (_isRestricted) return;
+    widget.onPlaybackStateChanged?.call(
+      isPlaying: _isActivelyPlaying,
+      position: _latestPosition,
+      duration: _latestDuration,
+      isLive: _isLiveStream,
+    );
+  }
+
   void _handleBridgeMessage(String raw) {
     if (!mounted) return;
     try {
       final data = jsonDecode(raw) as Map<String, dynamic>;
       final event = data['event']?.toString() ?? '';
 
-      if (event == 'state') {
-        final stateCode = int.tryParse(data['state']?.toString() ?? '');
-        if (stateCode == 3) {
-          // BUFFERING: cancel watchdog immediately and suppress restriction overlay.
-          _cancelWatchdog();
-          _isBuffering = true;
-          _hasStartedPlaying = true;
-          if (_isRestricted || _isChecking) {
-            setState(() {
-              _isRestricted = false;
-              _isChecking = false;
-            });
-          }
-        } else if (stateCode == 1) {
-          // PLAYING: cancel watchdog immediately and clear any restriction overlay.
-          _cancelWatchdog();
-          _isBuffering = false;
-          _hasStartedPlaying = true;
-          if (_isRestricted || _isChecking) {
-            setState(() {
-              _isRestricted = false;
-              _isChecking = false;
-            });
-          }
-        } else if (stateCode != null) {
-          _isBuffering = false;
-        }
+      if (event == 'state' || event == 'info') {
+        final rawState = data['state'];
+        final stateCode = rawState is num
+            ? rawState.toInt()
+            : int.tryParse(rawState?.toString() ?? '');
+        final rawCurrent = data['currentTime'];
+        final currentSec = rawCurrent is num
+            ? rawCurrent.toDouble()
+            : double.tryParse(rawCurrent?.toString() ?? '');
+        final rawDur = data['duration'];
+        final durSec = rawDur is num
+            ? rawDur.toDouble()
+            : double.tryParse(rawDur?.toString() ?? '');
+        final rawLive = data['isLive'];
+        final isLive = rawLive is bool ? rawLive : null;
+        _applyPlayerStateAndProgress(
+          stateCode: stateCode,
+          currentTimeSec: currentSec,
+          durationSec: durSec,
+          isLive: isLive,
+        );
         return;
       }
 
       if (event == 'error') {
+        _isActivelyPlaying = false;
+        widget.onPlaybackStopped?.call();
         final code = int.tryParse(data['code']?.toString() ?? '');
         if (code == null || !_restrictionErrorCodes.contains(code)) {
           return;
@@ -283,6 +375,67 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
             ? 'This video is private, removed, or unavailable. Tap Open in Browser to check externally.'
             : 'The video owner or copyright holder disabled third-party playback for this video (Code $code). Tap Open in Browser to watch externally.';
         _triggerRestriction(message);
+      }
+    } catch (_) {}
+  }
+
+  void _sendWebIframeHandshake() {
+    if (!kIsWeb || !mounted) return;
+    final iframe = _webIframeKey.currentState;
+    if (iframe == null) return;
+    const origin = 'https://www.youtube-nocookie.com';
+    iframe.postMessage(
+      '{"event":"listening","id":1,"channel":"widget"}',
+      targetOrigin: origin,
+    );
+    iframe.postMessage(
+      '{"event":"command","func":"addEventListener","args":["onStateChange"],"id":1,"channel":"widget"}',
+      targetOrigin: origin,
+    );
+    iframe.postMessage(
+      '{"event":"command","func":"addEventListener","args":["onError"],"id":1,"channel":"widget"}',
+      targetOrigin: origin,
+    );
+  }
+
+  void _onWebIframeLoaded() {
+    _sendWebIframeHandshake();
+    _webHandshakeTimer1?.cancel();
+    _webHandshakeTimer2?.cancel();
+    _webHandshakeTimer1 =
+        Timer(const Duration(milliseconds: 450), _sendWebIframeHandshake);
+    _webHandshakeTimer2 =
+        Timer(const Duration(milliseconds: 1400), _sendWebIframeHandshake);
+  }
+
+  void _handleWebIframeMessage(String origin, String rawData) {
+    if (!mounted || !origin.toLowerCase().contains('youtube')) return;
+    try {
+      final payload = jsonDecode(rawData);
+      if (payload is! Map<String, dynamic>) return;
+      final ev = payload['event']?.toString() ?? '';
+      if (ev == 'onError') {
+        _handleBridgeMessage(
+          jsonEncode({'event': 'error', 'code': payload['info']}),
+        );
+      } else if (ev == 'onStateChange') {
+        _handleBridgeMessage(
+          jsonEncode({'event': 'state', 'state': payload['info']}),
+        );
+      } else if ((ev == 'infoDelivery' || ev == 'initialDelivery') &&
+          payload['info'] is Map) {
+        final info = payload['info'] as Map;
+        final videoData = info['videoData'];
+        _handleBridgeMessage(
+          jsonEncode({
+            'event': 'info',
+            if (info['playerState'] != null) 'state': info['playerState'],
+            if (info['currentTime'] is num) 'currentTime': info['currentTime'],
+            if (info['duration'] is num) 'duration': info['duration'],
+            if (videoData is Map && videoData['isLive'] is bool)
+              'isLive': videoData['isLive'],
+          }),
+        );
       }
     } catch (_) {}
   }
@@ -308,6 +461,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   }
 
   Future<void> _verifyAndLoad(String rawVideoId) async {
+    _resetPlaybackTrackingState();
     if (kIsWeb) {
       final cleanId = rawVideoId.trim();
       if (mounted) {
@@ -428,12 +582,28 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
               state: payload.info
             }));
           } else if ((payload.event === 'infoDelivery' || payload.event === 'initialDelivery') &&
-              payload.info &&
-              typeof payload.info.playerState !== 'undefined') {
-            window.UsherYtBridge.postMessage(JSON.stringify({
-              event: 'state',
-              state: payload.info.playerState
-            }));
+              payload.info) {
+            var msg = { event: 'info' };
+            var hasField = false;
+            if (typeof payload.info.playerState !== 'undefined') {
+              msg.state = payload.info.playerState;
+              hasField = true;
+            }
+            if (typeof payload.info.currentTime === 'number' && isFinite(payload.info.currentTime)) {
+              msg.currentTime = payload.info.currentTime;
+              hasField = true;
+            }
+            if (typeof payload.info.duration === 'number' && isFinite(payload.info.duration)) {
+              msg.duration = payload.info.duration;
+              hasField = true;
+            }
+            if (payload.info.videoData && typeof payload.info.videoData.isLive === 'boolean') {
+              msg.isLive = payload.info.videoData.isLive;
+              hasField = true;
+            }
+            if (hasField) {
+              window.UsherYtBridge.postMessage(JSON.stringify(msg));
+            }
           }
         } catch (err) {}
       });
@@ -447,6 +617,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   @override
   void dispose() {
     _cancelWatchdog();
+    _isActivelyPlaying = false;
     if (!kIsWeb) {
       (_cookieManager ?? WebViewCookieManager()).clearCookies();
       _controller?.clearCache();
@@ -481,6 +652,8 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
                     'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share',
                 referrerPolicy: 'strict-origin-when-cross-origin',
                 fit: widget.fit,
+                onLoad: _onWebIframeLoaded,
+                onMessage: _handleWebIframeMessage,
               ),
             if (_isRestricted || cleanId.isEmpty)
               PlaybackRestrictionOverlay(

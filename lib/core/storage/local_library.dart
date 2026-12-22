@@ -165,6 +165,7 @@ class LocalLibrary {
   );
   String _defaultStartTab = startTabFeed;
   bool _includeShorts = true;
+  bool _hideWatchedInFeed = true;
   bool _autoCaptionsEnabled = true;
   bool _buzzSeedEnabled = true;
   bool _starterBannerDismissed = false;
@@ -183,6 +184,7 @@ class LocalLibrary {
       Map<String, bool>.unmodifiable(_enabledProviders);
   String get defaultStartTab => _defaultStartTab;
   bool get includeShorts => _includeShorts;
+  bool get hideWatchedInFeed => _hideWatchedInFeed;
   bool get autoCaptionsEnabled => _autoCaptionsEnabled;
   bool get buzzSeedEnabled => _buzzSeedEnabled;
   bool get starterBannerDismissed => _starterBannerDismissed;
@@ -230,6 +232,13 @@ class LocalLibrary {
     await _persist();
   }
 
+  Future<void> setHideWatchedInFeed(bool hide) async {
+    await init();
+    if (_hideWatchedInFeed == hide) return;
+    _hideWatchedInFeed = hide;
+    await _persist();
+  }
+
   bool isProviderEnabled(String providerKey) {
     final key = providerKey.trim().toLowerCase();
     if (!defaultEnabledProviders.containsKey(key)) return false;
@@ -266,6 +275,7 @@ class LocalLibrary {
       _enabledProviders = Map<String, bool>.from(defaultEnabledProviders);
       _defaultStartTab = startTabFeed;
       _includeShorts = true;
+      _hideWatchedInFeed = true;
       _autoCaptionsEnabled = true;
       _buzzSeedEnabled = true;
       _starterBannerDismissed = false;
@@ -345,6 +355,7 @@ class LocalLibrary {
 
     _defaultStartTab = _normalizeStartTab(decoded['defaultStartTab']?.toString());
     _includeShorts = decoded['includeShorts'] as bool? ?? true;
+    _hideWatchedInFeed = decoded['hideWatchedInFeed'] as bool? ?? true;
     _autoCaptionsEnabled = decoded['autoCaptionsEnabled'] as bool? ?? true;
     _buzzSeedEnabled = decoded['buzzSeedEnabled'] as bool? ?? true;
     _starterBannerDismissed =
@@ -679,10 +690,135 @@ class LocalLibrary {
     }
   }
 
+  /// Extracts normalized cross-format watch identity keys (canonical video IDs
+  /// and normalized URLs) so watched items match reliably across mirror/share
+  /// URLs and Feed cards.
+  static Set<String> extractCanonicalWatchKeys(VideoItem item) {
+    final keys = <String>{};
+    final rawUrl = item.originalUrl.trim();
+    final cleanUrl = PlayerRouter.extractCleanUrl(rawUrl).trim();
+    if (cleanUrl.isNotEmpty) {
+      keys.add('url:$cleanUrl');
+    }
+
+    // 1. YouTube videoId (case-sensitive 11-char ID)
+    final ytId = PlayerRouter.extractYouTubeId(cleanUrl);
+    if (ytId != null && ytId.isNotEmpty) {
+      keys.add('yt:$ytId');
+    } else if (item.source == VideoPlatform.youtube) {
+      final rawId = item.id.trim();
+      if (rawId.startsWith('yt_') && rawId.length > 3) {
+        keys.add('yt:${rawId.substring(3)}');
+      } else if (rawId.startsWith('youtube_') && rawId.length > 8) {
+        keys.add('yt:${rawId.substring(8)}');
+      }
+    }
+
+    // 2. Odysee claim
+    final odyseeClaim = PlayerRouter.extractOdyseeClaim(cleanUrl);
+    if (odyseeClaim != null) {
+      final cName = odyseeClaim.claimName.trim().toLowerCase();
+      final cId = odyseeClaim.claimId.trim().toLowerCase();
+      keys.add('od:$cName:$cId');
+      if (cId.length >= 6) {
+        keys.add('od_prefix:$cName:${cId.substring(0, 6)}');
+      }
+    }
+    if (item.source == VideoPlatform.odysee &&
+        item.id.trim().toLowerCase().startsWith('odysee_')) {
+      final claimId = item.id.trim().substring(7).toLowerCase();
+      if (claimId.isNotEmpty) {
+        keys.add('od_id:$claimId');
+      }
+    }
+
+    // 3. Internet Archive identifier
+    final uri = Uri.tryParse(cleanUrl);
+    if (uri != null) {
+      final host = uri.host.toLowerCase();
+      final segs = uri.pathSegments;
+      if ((host == 'archive.org' || host.endsWith('.archive.org')) &&
+          segs.length >= 2) {
+        if (segs.first == 'details' ||
+            segs.first == 'embed' ||
+            segs.first == 'download') {
+          final iaId = segs[1].trim().toLowerCase();
+          if (iaId.isNotEmpty) keys.add('ia:$iaId');
+        } else {
+          final itemsIdx = segs.indexOf('items');
+          if (itemsIdx != -1 && itemsIdx + 1 < segs.length) {
+            final iaId = segs[itemsIdx + 1].trim().toLowerCase();
+            if (iaId.isNotEmpty) keys.add('ia:$iaId');
+          }
+        }
+      }
+    }
+    if (item.id.trim().toLowerCase().startsWith('ia_')) {
+      final iaId = item.id.trim().substring(3).toLowerCase();
+      if (iaId.isNotEmpty) keys.add('ia:$iaId');
+    }
+
+    // 4. PeerTube UUID / host+videoId
+    final parsedRoute =
+        cleanUrl.isNotEmpty ? PlayerRouter.parseUrl(cleanUrl) : null;
+    if (parsedRoute != null &&
+        parsedRoute.platform == VideoPlatform.peertube &&
+        parsedRoute.videoId.trim().isNotEmpty) {
+      final ptVid = parsedRoute.videoId.trim().toLowerCase();
+      final ptHost = (parsedRoute.instanceHost ?? item.instanceHost ?? '')
+          .trim()
+          .toLowerCase();
+      keys.add('pt_vid:$ptVid');
+      if (ptHost.isNotEmpty) {
+        keys.add('pt:$ptHost:$ptVid');
+      }
+    } else if (item.source == VideoPlatform.peertube) {
+      final rawId = item.id.trim().toLowerCase();
+      final ptHost = (item.instanceHost ?? '').trim().toLowerCase();
+      if (ptHost.isNotEmpty && rawId.startsWith('pt_${ptHost}_')) {
+        final uuid = rawId.substring('pt_${ptHost}_'.length);
+        if (uuid.isNotEmpty) {
+          keys.add('pt_vid:$uuid');
+          keys.add('pt:$ptHost:$uuid');
+        }
+      } else if (rawId.isNotEmpty) {
+        keys.add('pt_vid:$rawId');
+      }
+    }
+
+    // 5. Twitch channel / VOD / clip
+    if (parsedRoute != null &&
+        parsedRoute.platform == VideoPlatform.twitch &&
+        parsedRoute.videoId.trim().isNotEmpty) {
+      final twType = (parsedRoute.twitchType ?? TwitchRouteType.channel).name;
+      keys.add('tw:$twType:${parsedRoute.videoId.trim().toLowerCase()}');
+    }
+
+    return keys;
+  }
+
+  /// Returns true if [item] matches any watched entry in [history].
+  bool isWatchedVideo(VideoItem item) {
+    if (_history.isEmpty) return false;
+    final targetKeys = extractCanonicalWatchKeys(item);
+    if (targetKeys.isEmpty) return false;
+    for (final watched in _history) {
+      final watchedKeys = extractCanonicalWatchKeys(watched);
+      if (watchedKeys.any(targetKeys.contains)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   Future<void> recordWatch(VideoItem item) async {
     await init();
-    _history
-        .removeWhere((v) => v.originalUrl.trim() == item.originalUrl.trim());
+    final incomingKeys = extractCanonicalWatchKeys(item);
+    _history.removeWhere((v) {
+      if (v.originalUrl.trim() == item.originalUrl.trim()) return true;
+      if (incomingKeys.isEmpty) return false;
+      return extractCanonicalWatchKeys(v).any(incomingKeys.contains);
+    });
     _history.insert(
       0,
       item.copyWith(isBookmarked: isBookmarked(item.originalUrl)),
@@ -707,6 +843,7 @@ class LocalLibrary {
       'exportedAt': DateTime.now().toUtc().toIso8601String(),
       'defaultStartTab': _defaultStartTab,
       'includeShorts': _includeShorts,
+      'hideWatchedInFeed': _hideWatchedInFeed,
       'autoCaptionsEnabled': _autoCaptionsEnabled,
       'buzzSeedEnabled': _buzzSeedEnabled,
       'starterBannerDismissed': _starterBannerDismissed,
@@ -761,6 +898,13 @@ class LocalLibrary {
       _includeShorts = incomingIncludeShorts;
     } else if (!merge) {
       _includeShorts = true;
+    }
+
+    final incomingHideWatched = decoded['hideWatchedInFeed'];
+    if (incomingHideWatched is bool) {
+      _hideWatchedInFeed = incomingHideWatched;
+    } else if (!merge) {
+      _hideWatchedInFeed = true;
     }
 
     final incomingAutoCaptions = decoded['autoCaptionsEnabled'];

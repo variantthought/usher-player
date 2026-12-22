@@ -121,6 +121,18 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   bool _isExpandedStage = false;
   Timer? _orientationUnlockTimer;
 
+  // Real-view 50% playback tracking (or 30s live/unknown-duration fallback):
+  Timer? _realViewTicker;
+  bool _hasRecordedWatchForCurrentLoad = false;
+  bool _isActivelyPlayingMedia = false;
+  int _accumulatedActivePlayMs = 0;
+  DateTime? _activePlaySegmentStartedAt;
+  Duration _latestKnownPosition = Duration.zero;
+  Duration? _latestKnownDuration;
+  Duration? _resolvedDuration;
+  bool _isCurrentMediaLive = false;
+  VideoItem? _currentSeedItem;
+
   BoxFit get _videoBoxFit => _isFillMode ? BoxFit.cover : BoxFit.contain;
 
   void _toggleFitMode() {
@@ -205,6 +217,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   @override
   void didUpdateWidget(covariant UnifiedPlayerScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.isActiveTab &&
+        !widget.isActiveTab &&
+        !PipController.instance.isInPipMode.value) {
+      _pauseRealViewTracker();
+    }
     final incoming = widget.initialUrl?.trim() ?? '';
     final urlChanged =
         incoming.isNotEmpty && incoming != (oldWidget.initialUrl?.trim() ?? '');
@@ -214,6 +231,158 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       _urlController.text = incoming;
       _loadUrl(incoming, seedItem: widget.initialVideoItem);
     }
+  }
+
+  void _resetRealViewTracker({Duration? seedDuration}) {
+    _realViewTicker?.cancel();
+    _realViewTicker = null;
+    _hasRecordedWatchForCurrentLoad = false;
+    _isActivelyPlayingMedia = false;
+    _accumulatedActivePlayMs = 0;
+    _activePlaySegmentStartedAt = null;
+    _latestKnownPosition = Duration.zero;
+    _latestKnownDuration =
+        (seedDuration != null && seedDuration > Duration.zero)
+            ? seedDuration
+            : null;
+    _resolvedDuration = _latestKnownDuration;
+    _isCurrentMediaLive = false;
+  }
+
+  void _pauseRealViewTracker() {
+    if (_isActivelyPlayingMedia && _activePlaySegmentStartedAt != null) {
+      final deltaMs = DateTime.now()
+          .difference(_activePlaySegmentStartedAt!)
+          .inMilliseconds
+          .clamp(0, 60000);
+      _accumulatedActivePlayMs += deltaMs;
+    }
+    _isActivelyPlayingMedia = false;
+    _activePlaySegmentStartedAt = null;
+    _realViewTicker?.cancel();
+    _realViewTicker = null;
+  }
+
+  Duration _currentActiveElapsed() {
+    var totalMs = _accumulatedActivePlayMs;
+    if (_isActivelyPlayingMedia && _activePlaySegmentStartedAt != null) {
+      totalMs += DateTime.now()
+          .difference(_activePlaySegmentStartedAt!)
+          .inMilliseconds
+          .clamp(0, 60000);
+    }
+    return Duration(milliseconds: totalMs);
+  }
+
+  void _handlePlayerPlaybackState({
+    required bool isPlaying,
+    Duration? position,
+    Duration? duration,
+    bool isLive = false,
+  }) {
+    if (!mounted ||
+        _hasRecordedWatchForCurrentLoad ||
+        !_isPlaying ||
+        _restrictionUrl != null ||
+        _isTwitchDisabledForActiveRoute) {
+      _pauseRealViewTracker();
+      return;
+    }
+
+    if (isLive) {
+      _isCurrentMediaLive = true;
+    }
+    if (duration != null && duration > Duration.zero && !_isCurrentMediaLive) {
+      _latestKnownDuration = duration;
+      _resolvedDuration = duration;
+    }
+    if (position != null && position >= Duration.zero) {
+      _latestKnownPosition = position;
+    }
+
+    if (isPlaying) {
+      if (!_isActivelyPlayingMedia) {
+        _isActivelyPlayingMedia = true;
+        _activePlaySegmentStartedAt = DateTime.now();
+        _realViewTicker ??= Timer.periodic(
+          const Duration(milliseconds: 500),
+          (_) => _evaluateRealViewThreshold(),
+        );
+      }
+      _evaluateRealViewThreshold();
+    } else {
+      final hadActivePlayback =
+          _isActivelyPlayingMedia || _accumulatedActivePlayMs > 0;
+      _pauseRealViewTracker();
+      if (hadActivePlayback && _latestKnownPosition > Duration.zero) {
+        _evaluateRealViewThreshold(allowCompletionCheck: true);
+      }
+    }
+  }
+
+  void _evaluateRealViewThreshold({bool allowCompletionCheck = false}) {
+    if (!mounted ||
+        _hasRecordedWatchForCurrentLoad ||
+        _activeRoute == null ||
+        !_isPlaying ||
+        _restrictionUrl != null ||
+        _isTwitchDisabledForActiveRoute) {
+      return;
+    }
+    final activeElapsed = _currentActiveElapsed();
+    final hasActivelyPlayed =
+        _isActivelyPlayingMedia ||
+        activeElapsed > Duration.zero ||
+        allowCompletionCheck;
+    if (!hasActivelyPlayed) return;
+
+    final effectiveDuration = _latestKnownDuration ?? _resolvedDuration;
+    final effectivePosition = _latestKnownPosition >= activeElapsed
+        ? _latestKnownPosition
+        : activeElapsed;
+
+    if (LocalRecommendationService.hasReachedRealViewWatchThreshold(
+      position: effectivePosition,
+      duration: effectiveDuration,
+      activeElapsed: activeElapsed,
+      isLive: _isCurrentMediaLive,
+    )) {
+      _hasRecordedWatchForCurrentLoad = true;
+      _pauseRealViewTracker();
+      unawaited(_commitRealViewWatch(_activeRoute!, _loadNonce));
+    }
+  }
+
+  Future<void> _commitRealViewWatch(ParsedVideoRoute route, int nonce) async {
+    final lib = widget.library;
+    if (lib == null || !mounted || nonce != _loadNonce) return;
+    final effectiveRoute = _isArchiveOrgDetailsUrl(route.originalUrl)
+        ? ParsedVideoRoute(
+            platform: VideoPlatform.directStream,
+            originalUrl: route.originalUrl,
+            videoId: route.videoId,
+            instanceHost: _resolvedInstanceHost ?? 'archive.org',
+          )
+        : route;
+    try {
+      await lib.recordWatch(
+        _buildCurrentVideoItem(
+          effectiveRoute,
+          title: _resolvedTitle,
+          channelName: _resolvedChannelName,
+          channelId: _resolvedChannelId,
+          thumbnailUrl: _resolvedThumbnailUrl,
+          instanceHost: _resolvedInstanceHost,
+          description: _resolvedDescription,
+          tags: _resolvedTags,
+          isPossibleAi: _isPossibleAi,
+          duration: _latestKnownDuration ?? _resolvedDuration,
+        ),
+      );
+      if (mounted) {
+        widget.onLibraryChanged?.call();
+      }
+    } catch (_) {}
   }
 
   void _stopAiPillPulse() {
@@ -233,7 +402,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     _aiPulseStopTimer = Timer(const Duration(seconds: 10), () {
       if (!mounted) return;
       setState(() {
-        _stopAiPillPulse();
+        final seededDuration = matchingSeed?.duration ??
+        (reuseLoadedMeta ? (_latestKnownDuration ?? _resolvedDuration) : null);
+    _currentSeedItem = matchingSeed ?? (reuseLoadedMeta ? _currentSeedItem : null);
+    _resetRealViewTracker(seedDuration: seededDuration);
+    _stopAiPillPulse();
       });
     });
   }
@@ -280,6 +453,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     String? description,
     List<String>? tags,
     bool? isPossibleAi,
+    Duration? duration,
   }) {
     final label = _platformLabel(route.platform);
     final resolvedTitle = title?.trim();
@@ -319,9 +493,16 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     final effectiveDesc = description ?? _resolvedDescription;
     final effectiveTags = tags ?? _resolvedTags;
     final effectiveAi = isPossibleAi ?? _isPossibleAi;
+    final effectiveDuration =
+        duration ?? _latestKnownDuration ?? _resolvedDuration;
+    final seed = _currentSeedItem;
+    final canonicalId =
+        (seed != null && seed.originalUrl.trim() == route.originalUrl.trim() && seed.id.trim().isNotEmpty)
+            ? seed.id
+            : '${label.toLowerCase()}_${route.videoId.isNotEmpty ? route.videoId : route.originalUrl.hashCode}';
 
     return VideoItem(
-      id: '${label.toLowerCase()}_${route.videoId.isNotEmpty ? route.videoId : route.originalUrl.hashCode}',
+      id: canonicalId,
       title: cleanTitle,
       channelName: cleanChannel,
       channelId: cleanChannelId,
@@ -329,6 +510,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       originalUrl: route.originalUrl,
       streamUrl: _resolvedStreamUrl,
       instanceHost: host,
+      duration: effectiveDuration,
       description: effectiveDesc,
       tags: effectiveTags,
       source: route.platform,
@@ -813,6 +995,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
             if (res.statusCode != 200) return null;
             final decoded = jsonDecode(res.body);
             if (decoded is! Map<String, dynamic>) return null;
+            final lenSec = decoded['lengthSeconds'];
+            if (lenSec is num && lenSec > 0) {
+              _resolvedDuration ??= Duration(seconds: lenSec.round());
+              _latestKnownDuration ??= _resolvedDuration;
+            }
             return (
               title: decoded['title']?.toString().trim(),
               channelName: decoded['author']?.toString().trim(),
@@ -838,6 +1025,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
             if (res.statusCode != 200) return null;
             final decoded = jsonDecode(res.body);
             if (decoded is! Map<String, dynamic>) return null;
+            final durSec = decoded['duration'];
+            if (durSec is num && durSec > 0) {
+              _resolvedDuration ??= Duration(seconds: durSec.round());
+              _latestKnownDuration ??= _resolvedDuration;
+            }
             final uploaderUrl = decoded['uploaderUrl']?.toString().trim() ?? '';
             final chId = uploaderUrl.isNotEmpty
                 ? _extractYouTubeChannelIdFromText(uploaderUrl)
@@ -997,6 +1189,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         claimId: claimId,
       );
       if (resolved != null) {
+        if (resolved.duration != null && resolved.duration! > Duration.zero) {
+          _resolvedDuration ??= resolved.duration;
+          _latestKnownDuration ??= resolved.duration;
+        }
         return (
           title: resolved.title.trim().isNotEmpty ? resolved.title.trim() : null,
           channelName: resolved.channelName.trim().isNotEmpty
@@ -1055,6 +1251,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       if (res.statusCode == 200) {
         final decoded = jsonDecode(res.body);
         if (decoded is Map<String, dynamic>) {
+          final durSec = decoded['duration'];
+          if (durSec is num && durSec > 0) {
+            _resolvedDuration ??= Duration(seconds: durSec.round());
+            _latestKnownDuration ??= _resolvedDuration;
+          }
           final title = decoded['name']?.toString().trim();
           final channelMap = decoded['channel'] as Map<String, dynamic>?;
           final accountMap = decoded['account'] as Map<String, dynamic>?;
@@ -1337,7 +1538,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     );
     _applyAiDetectionResult(detected: detectedAi, nonce: nonce);
 
-    if (!recordHistory) return;
+    // Do NOT record watch history on initial load/tap; watch history is only
+    // committed once active playback reaches 50% (or 30s live fallback). If the
+    // threshold was already crossed before metadata finished hydrating, refresh
+    // the saved entry's enriched metadata.
+    if (!recordHistory || !_hasRecordedWatchForCurrentLoad) return;
 
     final lib = widget.library;
     if (lib == null) return;
@@ -1353,6 +1558,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           description: _resolvedDescription,
           tags: _resolvedTags,
           isPossibleAi: _isPossibleAi || detectedAi,
+          duration: _latestKnownDuration ?? _resolvedDuration,
         ),
       );
       widget.onLibraryChanged?.call();
@@ -1777,6 +1983,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
             AiContentDetector.isPossibleAiItem(matchingSeed)) ||
         (reuseLoadedMeta && _isPossibleAi);
 
+    final seededDuration = matchingSeed?.duration ??
+        (reuseLoadedMeta ? (_latestKnownDuration ?? _resolvedDuration) : null);
+    _currentSeedItem = matchingSeed ?? (reuseLoadedMeta ? _currentSeedItem : null);
+    _resetRealViewTracker(seedDuration: seededDuration);
     _stopAiPillPulse();
 
     setState(() {
@@ -2141,6 +2351,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
 
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
+        final durSec = data['duration'];
+        if (durSec is num && durSec > 0) {
+          _resolvedDuration ??= Duration(seconds: durSec.round());
+          _latestKnownDuration ??= _resolvedDuration;
+        }
         title = data['name']?.toString().trim() ?? title;
         final channelMap = data['channel'] as Map<String, dynamic>?;
         final accountMap = data['account'] as Map<String, dynamic>?;
@@ -2482,6 +2697,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
 
   Widget _buildPlayerStage() {
     if (_restrictionUrl != null) {
+      _pauseRealViewTracker();
       return PlaybackRestrictionOverlay(
         externalUrl: _restrictionUrl!,
         title: _restrictionTitle ?? PlaybackRestrictionOverlay.defaultTitle,
@@ -2489,6 +2705,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
             'This video could not start inside Usher. Tap Open in Browser to watch externally.',
         onRetry: _isUnsupportedLink ? null : () => _loadUrl(_restrictionUrl!),
         onDismiss: () {
+          _resetRealViewTracker();
           setState(() {
             _restrictionTitle = null;
             _restrictionUrl = null;
@@ -2504,7 +2721,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
             _pendingFallbackPeerTubeEmbedUrl = null;
             _pendingFallbackArchiveEmbedUrl = null;
             _isPossibleAi = false;
-            _stopAiPillPulse();
+            final seededDuration = matchingSeed?.duration ??
+        (reuseLoadedMeta ? (_latestKnownDuration ?? _resolvedDuration) : null);
+    _currentSeedItem = matchingSeed ?? (reuseLoadedMeta ? _currentSeedItem : null);
+    _resetRealViewTracker(seedDuration: seededDuration);
+    _stopAiPillPulse();
           });
         },
       );
@@ -2546,6 +2767,20 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         videoId: route.videoId,
         fit: _videoBoxFit,
         autoCaptions: widget.library?.autoCaptionsEnabled ?? true,
+        onPlaybackStateChanged: ({
+          required bool isPlaying,
+          Duration? position,
+          Duration? duration,
+          bool isLive = false,
+        }) {
+          _handlePlayerPlaybackState(
+            isPlaying: isPlaying,
+            position: position,
+            duration: duration,
+            isLive: isLive,
+          );
+        },
+        onPlaybackStopped: _pauseRealViewTracker,
       );
     }
 
@@ -2558,6 +2793,18 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         claimId: route.claimId!,
         originalUrl: route.originalUrl,
         fit: _videoBoxFit,
+        onPlaybackStateChanged: ({
+          required bool isPlaying,
+          Duration? position,
+          Duration? duration,
+        }) {
+          _handlePlayerPlaybackState(
+            isPlaying: isPlaying,
+            position: position,
+            duration: duration,
+          );
+        },
+        onPlaybackStopped: _pauseRealViewTracker,
       );
     }
 
@@ -2637,6 +2884,13 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         mediaId: route.videoId,
         originalUrl: route.originalUrl,
         fit: _videoBoxFit,
+        onPlaybackStateChanged: ({
+          required bool isPlaying,
+          required bool isLive,
+        }) {
+          _handlePlayerPlaybackState(isPlaying: isPlaying, isLive: isLive);
+        },
+        onPlaybackStopped: _pauseRealViewTracker,
       );
     }
 
@@ -2646,6 +2900,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         final embed = _pendingFallbackPeerTubeEmbedUrl!;
         fallbackHandler = () {
           if (!mounted) return;
+          _pauseRealViewTracker();
           setState(() {
             _resolvedStreamUrl = null;
             _pendingFallbackPeerTubeEmbedUrl = null;
@@ -2656,6 +2911,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         final embed = _pendingFallbackArchiveEmbedUrl!;
         fallbackHandler = () {
           if (!mounted) return;
+          _pauseRealViewTracker();
           setState(() {
             _resolvedStreamUrl = null;
             _pendingFallbackArchiveEmbedUrl = null;
@@ -2671,6 +2927,18 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         onFallbackRequested: fallbackHandler,
         fit: _videoBoxFit,
         autoCaptions: widget.library?.autoCaptionsEnabled ?? true,
+        onPlaybackStateChanged: ({
+          required bool isPlaying,
+          required Duration position,
+          required Duration duration,
+        }) {
+          _handlePlayerPlaybackState(
+            isPlaying: isPlaying,
+            position: position,
+            duration: duration,
+          );
+        },
+        onPlaybackStopped: _pauseRealViewTracker,
       );
     }
 
@@ -2683,6 +2951,18 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         originalUrl: route.originalUrl,
         instanceHost: host,
         fit: _videoBoxFit,
+        onPlaybackStateChanged: ({
+          required bool isPlaying,
+          Duration? position,
+          Duration? duration,
+        }) {
+          _handlePlayerPlaybackState(
+            isPlaying: isPlaying,
+            position: position,
+            duration: duration,
+          );
+        },
+        onPlaybackStopped: _pauseRealViewTracker,
       );
     }
 
@@ -2692,9 +2972,22 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         embedUrl: _archiveEmbedUrl!,
         originalUrl: route.originalUrl,
         fit: _videoBoxFit,
+        onPlaybackStateChanged: ({
+          required bool isPlaying,
+          Duration? position,
+          Duration? duration,
+        }) {
+          _handlePlayerPlaybackState(
+            isPlaying: isPlaying,
+            position: position,
+            duration: duration,
+          );
+        },
+        onPlaybackStopped: _pauseRealViewTracker,
       );
     }
 
+    _pauseRealViewTracker();
     // Never leave a blank black screen when an active route failed to resolve.
     return PlaybackRestrictionOverlay(
       externalUrl: route.originalUrl,
@@ -2720,6 +3013,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
 
   @override
   void dispose() {
+    _realViewTicker?.cancel();
     _orientationUnlockTimer?.cancel();
     PipController.instance.isInPipMode.removeListener(_onPipModeChanged);
     PipController.instance.setAutoPipEnabled(false);
@@ -3086,6 +3380,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                                         size: 19,
                                       ),
                                       onPressed: () {
+                                        _resetRealViewTracker();
+                                        _currentSeedItem = null;
                                         setState(() {
                                           _urlController.clear();
                                           _isPlaying = false;
@@ -3105,7 +3401,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                                           _isResolving = false;
                                           _isBoostedCurrentVideo = false;
                                           _isPossibleAi = false;
-                                          _stopAiPillPulse();
+                                          final seededDuration = matchingSeed?.duration ??
+        (reuseLoadedMeta ? (_latestKnownDuration ?? _resolvedDuration) : null);
+    _currentSeedItem = matchingSeed ?? (reuseLoadedMeta ? _currentSeedItem : null);
+    _resetRealViewTracker(seedDuration: seededDuration);
+    _stopAiPillPulse();
                                         });
                                       },
                                     ),
@@ -3114,6 +3414,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                             ),
                             onChanged: (value) {
                               final trimmed = value.trim();
+                              if (trimmed != _loadedUrl) {
+                                _pauseRealViewTracker();
+                              }
                               setState(() {
                                 if (trimmed != _loadedUrl) {
                                   _isPlaying = false;
@@ -3376,6 +3679,12 @@ class _IsolatedPeerTubeEmbedPlayer extends StatefulWidget {
   final String originalUrl;
   final String instanceHost;
   final BoxFit fit;
+  final void Function({
+    required bool isPlaying,
+    Duration? position,
+    Duration? duration,
+  })? onPlaybackStateChanged;
+  final VoidCallback? onPlaybackStopped;
 
   const _IsolatedPeerTubeEmbedPlayer({
     super.key,
@@ -3383,6 +3692,8 @@ class _IsolatedPeerTubeEmbedPlayer extends StatefulWidget {
     required this.originalUrl,
     required this.instanceHost,
     this.fit = BoxFit.contain,
+    this.onPlaybackStateChanged,
+    this.onPlaybackStopped,
   });
 
   @override
@@ -3523,6 +3834,7 @@ class _IsolatedPeerTubeEmbedPlayerState
 
   void _triggerRestriction(String message) {
     _loadWatchdog?.cancel();
+    widget.onPlaybackStopped?.call();
     if (!mounted || _isRestricted) return;
     setState(() {
       _isLoading = false;
@@ -3550,6 +3862,23 @@ class _IsolatedPeerTubeEmbedPlayerState
         _isPlayerReady = true;
         _loadWatchdog?.cancel();
         if (_isLoading) setState(() => _isLoading = false);
+        return;
+      }
+      if (event == 'progress') {
+        final isPlaying = data['isPlaying'] == true;
+        final rawPos = data['currentTime'];
+        final rawDur = data['duration'];
+        final posSec = rawPos is num ? rawPos.toDouble() : null;
+        final durSec = rawDur is num ? rawDur.toDouble() : null;
+        widget.onPlaybackStateChanged?.call(
+          isPlaying: isPlaying,
+          position: (posSec != null && posSec.isFinite && posSec >= 0)
+              ? Duration(milliseconds: (posSec * 1000).round())
+              : null,
+          duration: (durSec != null && durSec.isFinite && durSec > 0)
+              ? Duration(milliseconds: (durSec * 1000).round())
+              : null,
+        );
         return;
       }
       if (event == 'restricted') {
@@ -3611,11 +3940,31 @@ class _IsolatedPeerTubeEmbedPlayerState
               var v = videos[i];
               if (!v.__usherBound) {
                 v.__usherBound = true;
+                var emitPtProgress = function() {
+                  if (!window.UsherPeerTubeBridge) return;
+                  var dur = (typeof v.duration === 'number' && isFinite(v.duration) && v.duration > 0) ? v.duration : 0;
+                  var cur = (typeof v.currentTime === 'number' && isFinite(v.currentTime) && v.currentTime >= 0) ? v.currentTime : 0;
+                  try {
+                    window.UsherPeerTubeBridge.postMessage(JSON.stringify({
+                      event: 'progress',
+                      isPlaying: !v.paused && !v.ended && v.readyState >= 2,
+                      currentTime: v.ended && dur > 0 ? dur : cur,
+                      duration: dur
+                    }));
+                  } catch (_) {}
+                };
                 v.addEventListener('error', function() {
                   notifyRestricted('PeerTube stream failed inside Usher. Tap Open in Browser to watch externally.');
                 });
                 v.addEventListener('loadeddata', notifyReady);
-                v.addEventListener('playing', notifyReady);
+                v.addEventListener('playing', function() {
+                  notifyReady();
+                  emitPtProgress();
+                });
+                v.addEventListener('pause', emitPtProgress);
+                v.addEventListener('waiting', emitPtProgress);
+                v.addEventListener('ended', emitPtProgress);
+                v.addEventListener('timeupdate', emitPtProgress);
               }
               if (v.readyState >= 1 || (v.videoWidth > 0 && v.videoHeight > 0)) {
                 notifyReady();
@@ -3758,12 +4107,20 @@ class _IsolatedArchiveEmbedPlayer extends StatefulWidget {
   final String embedUrl;
   final String originalUrl;
   final BoxFit fit;
+  final void Function({
+    required bool isPlaying,
+    Duration? position,
+    Duration? duration,
+  })? onPlaybackStateChanged;
+  final VoidCallback? onPlaybackStopped;
 
   const _IsolatedArchiveEmbedPlayer({
     super.key,
     required this.embedUrl,
     required this.originalUrl,
     this.fit = BoxFit.contain,
+    this.onPlaybackStateChanged,
+    this.onPlaybackStopped,
   });
 
   @override
@@ -3901,6 +4258,7 @@ class _IsolatedArchiveEmbedPlayerState
 
   void _triggerRestriction(String message) {
     _loadWatchdog?.cancel();
+    widget.onPlaybackStopped?.call();
     if (!mounted || _isRestricted) return;
     setState(() {
       _isLoading = false;
@@ -3928,6 +4286,23 @@ class _IsolatedArchiveEmbedPlayerState
         _isPlayerReady = true;
         _loadWatchdog?.cancel();
         if (_isLoading) setState(() => _isLoading = false);
+        return;
+      }
+      if (event == 'progress') {
+        final isPlaying = data['isPlaying'] == true;
+        final rawPos = data['currentTime'];
+        final rawDur = data['duration'];
+        final posSec = rawPos is num ? rawPos.toDouble() : null;
+        final durSec = rawDur is num ? rawDur.toDouble() : null;
+        widget.onPlaybackStateChanged?.call(
+          isPlaying: isPlaying,
+          position: (posSec != null && posSec.isFinite && posSec >= 0)
+              ? Duration(milliseconds: (posSec * 1000).round())
+              : null,
+          duration: (durSec != null && durSec.isFinite && durSec > 0)
+              ? Duration(milliseconds: (durSec * 1000).round())
+              : null,
+        );
         return;
       }
       if (event == 'restricted') {
@@ -3994,11 +4369,31 @@ class _IsolatedArchiveEmbedPlayerState
               var v = videos[i];
               if (!v.__usherBound) {
                 v.__usherBound = true;
+                var emitIaProgress = function() {
+                  if (!window.UsherArchiveBridge) return;
+                  var dur = (typeof v.duration === 'number' && isFinite(v.duration) && v.duration > 0) ? v.duration : 0;
+                  var cur = (typeof v.currentTime === 'number' && isFinite(v.currentTime) && v.currentTime >= 0) ? v.currentTime : 0;
+                  try {
+                    window.UsherArchiveBridge.postMessage(JSON.stringify({
+                      event: 'progress',
+                      isPlaying: !v.paused && !v.ended && v.readyState >= 2,
+                      currentTime: v.ended && dur > 0 ? dur : cur,
+                      duration: dur
+                    }));
+                  } catch (_) {}
+                };
                 v.addEventListener('error', function() {
                   notifyRestricted('Internet Archive video stream failed inside Usher. Tap Open in Browser to watch externally.');
                 });
                 v.addEventListener('loadeddata', notifyReady);
-                v.addEventListener('playing', notifyReady);
+                v.addEventListener('playing', function() {
+                  notifyReady();
+                  emitIaProgress();
+                });
+                v.addEventListener('pause', emitIaProgress);
+                v.addEventListener('waiting', emitIaProgress);
+                v.addEventListener('ended', emitIaProgress);
+                v.addEventListener('timeupdate', emitIaProgress);
               }
             }
             if (mediaEl) {
