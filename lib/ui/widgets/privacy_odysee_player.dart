@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import '../../core/services/real_view_tracker.dart';
 import '../../router/player_router.dart';
 import 'android_webview_config.dart';
 import 'playback_restriction_overlay.dart';
@@ -13,6 +14,7 @@ class PrivacyOdyseePlayer extends StatefulWidget {
   final String claimId;
   final String originalUrl;
   final BoxFit fit;
+  final PlaybackProgressCallback? onPlaybackProgress;
 
   const PrivacyOdyseePlayer({
     super.key,
@@ -20,6 +22,7 @@ class PrivacyOdyseePlayer extends StatefulWidget {
     required this.claimId,
     required this.originalUrl,
     this.fit = BoxFit.contain,
+    this.onPlaybackProgress,
   });
 
   @override
@@ -190,6 +193,8 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
       _hasWebPlaybackStarted = true;
       _webWatchdog?.cancel();
     }
+    final progress = PlaybackProgress.tryParseEmbedMessage(data);
+    if (progress != null) widget.onPlaybackProgress?.call(progress);
   }
 
   void _triggerRestriction(String message) {
@@ -218,6 +223,11 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
     try {
       final data = jsonDecode(raw) as Map<String, dynamic>;
       final event = data['event']?.toString() ?? '';
+
+      if (event == 'progress') {
+        widget.onPlaybackProgress?.call(PlaybackProgress.fromBridge(data));
+        return;
+      }
 
       if (event == 'buffering') {
         _cancelWatchdog();
@@ -341,6 +351,9 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
       })();
     ''';
     try {
+      await _controller?.runJavaScript(
+        mediaProgressHookJs('UsherOdyseeBridge'),
+      );
       await _controller?.runJavaScript(js);
       await _applyMobileFitStyle();
     } catch (_) {}

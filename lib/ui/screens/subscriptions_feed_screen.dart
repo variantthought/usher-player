@@ -63,7 +63,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     ].join(',');
     final favIds =
         widget.library.favoriteChannels.map((c) => c.id).join(',');
-    return '$providers|shorts:${widget.library.includeShorts}|buzz:${widget.library.buzzSeedEnabled}|favs:$favIds';
+    return '$providers|shorts:${widget.library.includeShorts}|hideWatched:${widget.library.hideWatchedInFeed}|buzz:${widget.library.buzzSeedEnabled}|favs:$favIds';
   }
 
   @override
@@ -92,8 +92,29 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       } else if (!_isPlatformChipVisible(_selectedPlatform)) {
         _selectedPlatform = 'all';
         _loadFeed();
+      } else {
+        _removeNewlyWatched();
       }
     }
+  }
+
+  /// Drops a video from the loaded Feed as soon as it counts as watched.
+  /// Manual search results stay complete.
+  void _removeNewlyWatched() {
+    if (_activeSearchQuery.isNotEmpty) return;
+    final unwatched =
+        LocalRecommendationService.filterWatched(_items, widget.library);
+    if (unwatched.length == _items.length) return;
+    if (unwatched.isEmpty) {
+      _loadFeed();
+      return;
+    }
+    _items = _selectedPlatform == 'all'
+        ? LocalRecommendationService.enforceMaxConsecutivePerProvider(
+            unwatched,
+            maxConsecutivePerProvider: 2,
+          )
+        : unwatched;
   }
 
   Future<List<String>> _getConnectedPeerTubeHosts() async {

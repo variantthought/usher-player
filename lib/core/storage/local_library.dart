@@ -165,6 +165,7 @@ class LocalLibrary {
   );
   String _defaultStartTab = startTabFeed;
   bool _includeShorts = true;
+  bool _hideWatchedInFeed = false;
   bool _autoCaptionsEnabled = true;
   bool _buzzSeedEnabled = true;
   bool _starterBannerDismissed = false;
@@ -183,6 +184,7 @@ class LocalLibrary {
       Map<String, bool>.unmodifiable(_enabledProviders);
   String get defaultStartTab => _defaultStartTab;
   bool get includeShorts => _includeShorts;
+  bool get hideWatchedInFeed => _hideWatchedInFeed;
   bool get autoCaptionsEnabled => _autoCaptionsEnabled;
   bool get buzzSeedEnabled => _buzzSeedEnabled;
   bool get starterBannerDismissed => _starterBannerDismissed;
@@ -230,6 +232,13 @@ class LocalLibrary {
     await _persist();
   }
 
+  Future<void> setHideWatchedInFeed(bool hide) async {
+    await init();
+    if (_hideWatchedInFeed == hide) return;
+    _hideWatchedInFeed = hide;
+    await _persist();
+  }
+
   bool isProviderEnabled(String providerKey) {
     final key = providerKey.trim().toLowerCase();
     if (!defaultEnabledProviders.containsKey(key)) return false;
@@ -266,6 +275,7 @@ class LocalLibrary {
       _enabledProviders = Map<String, bool>.from(defaultEnabledProviders);
       _defaultStartTab = startTabFeed;
       _includeShorts = true;
+      _hideWatchedInFeed = false;
       _autoCaptionsEnabled = true;
       _buzzSeedEnabled = true;
       _starterBannerDismissed = false;
@@ -345,6 +355,7 @@ class LocalLibrary {
 
     _defaultStartTab = _normalizeStartTab(decoded['defaultStartTab']?.toString());
     _includeShorts = decoded['includeShorts'] as bool? ?? true;
+    _hideWatchedInFeed = decoded['hideWatchedInFeed'] as bool? ?? false;
     _autoCaptionsEnabled = decoded['autoCaptionsEnabled'] as bool? ?? true;
     _buzzSeedEnabled = decoded['buzzSeedEnabled'] as bool? ?? true;
     _starterBannerDismissed =
@@ -679,6 +690,40 @@ class LocalLibrary {
     }
   }
 
+  /// Identity keys for [item], so one video matches across its URL variants
+  /// (for example youtu.be and watch?v= links). Twitch channels have no keys:
+  /// watching one live stream must not hide the channel's later streams.
+  static Set<String> watchKeysFor(VideoItem item) {
+    final keys = <String>{};
+    for (final raw in [item.originalUrl, item.streamUrl ?? '']) {
+      final route = PlayerRouter.parseUrl(raw);
+      final url = route.originalUrl;
+      if (url.isEmpty) continue;
+      if (route.platform == VideoPlatform.twitch &&
+          route.twitchType == TwitchRouteType.channel) {
+        return const <String>{};
+      }
+
+      keys.add('url:$url');
+      final segments = Uri.tryParse(url)?.pathSegments ?? const <String>[];
+      final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
+      if (route.platform == VideoPlatform.youtube) {
+        keys.add('youtube:${route.videoId}');
+      } else if (route.platform == VideoPlatform.peertube) {
+        keys.add('peertube:$host:${route.videoId}');
+      } else if ((host == 'archive.org' || host.endsWith('.archive.org')) &&
+          segments.length >= 2 &&
+          const {'details', 'embed', 'download'}.contains(segments.first)) {
+        keys.add('archive:${segments[1]}');
+      }
+    }
+    return keys;
+  }
+
+  /// Identity keys of every watched video in [history].
+  Set<String> get watchedKeys =>
+      {for (final item in history) ...watchKeysFor(item)};
+
   Future<void> recordWatch(VideoItem item) async {
     await init();
     _history
@@ -707,6 +752,7 @@ class LocalLibrary {
       'exportedAt': DateTime.now().toUtc().toIso8601String(),
       'defaultStartTab': _defaultStartTab,
       'includeShorts': _includeShorts,
+      'hideWatchedInFeed': _hideWatchedInFeed,
       'autoCaptionsEnabled': _autoCaptionsEnabled,
       'buzzSeedEnabled': _buzzSeedEnabled,
       'starterBannerDismissed': _starterBannerDismissed,
@@ -761,6 +807,13 @@ class LocalLibrary {
       _includeShorts = incomingIncludeShorts;
     } else if (!merge) {
       _includeShorts = true;
+    }
+
+    final incomingHideWatched = decoded['hideWatchedInFeed'];
+    if (incomingHideWatched is bool) {
+      _hideWatchedInFeed = incomingHideWatched;
+    } else if (!merge) {
+      _hideWatchedInFeed = false;
     }
 
     final incomingAutoCaptions = decoded['autoCaptionsEnabled'];

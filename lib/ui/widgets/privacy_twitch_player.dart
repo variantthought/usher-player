@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import '../../core/services/real_view_tracker.dart';
 import '../../router/player_router.dart';
 import 'android_webview_config.dart';
 import 'playback_restriction_overlay.dart';
@@ -13,6 +14,7 @@ class PrivacyTwitchPlayer extends StatefulWidget {
   final String mediaId;
   final String originalUrl;
   final BoxFit fit;
+  final PlaybackProgressCallback? onPlaybackProgress;
 
   const PrivacyTwitchPlayer({
     super.key,
@@ -20,6 +22,7 @@ class PrivacyTwitchPlayer extends StatefulWidget {
     required this.mediaId,
     required this.originalUrl,
     this.fit = BoxFit.contain,
+    this.onPlaybackProgress,
   });
 
   @override
@@ -37,6 +40,7 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
   WebViewController? _controller;
   WebViewCookieManager? _cookieManager;
   Timer? _loadWatchdog;
+  Timer? _liveProgressTimer;
 
   int _loadGeneration = 0;
   int _webReloadNonce = 0;
@@ -159,6 +163,7 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.routeType != widget.routeType ||
         oldWidget.mediaId.trim() != widget.mediaId.trim()) {
+      _stopLiveProgress();
       if (kIsWeb) {
         setState(() {
           _isLoading = false;
@@ -178,8 +183,60 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
     _loadWatchdog = null;
   }
 
+  void _stopLiveProgress() {
+    _liveProgressTimer?.cancel();
+    _liveProgressTimer = null;
+  }
+
+  /// Reports playback from the state messages the Twitch player posts to its
+  /// parent page. Loading the embed alone never counts as playback. Clips post
+  /// no state, so they report nothing.
+  void _handlePlayerMessage(dynamic message) {
+    if (message is! Map || message['params'] is! Map) return;
+    final params = message['params'] as Map;
+    final playback = params['playback']?.toString().toLowerCase();
+    if (playback == null) return;
+    final isPlaying = playback == 'playing';
+
+    if (widget.routeType == TwitchRouteType.channel) {
+      _reportLiveProgress(isPlaying: isPlaying);
+      return;
+    }
+    widget.onPlaybackProgress?.call(
+      PlaybackProgress(
+        isPlaying: isPlaying,
+        position: PlaybackProgress.parseSeconds(params['currentTime']),
+        duration: PlaybackProgress.parseSeconds(params['duration']),
+      ),
+    );
+  }
+
+  /// Live streams have no usable position, so a timer samples the playing time.
+  void _reportLiveProgress({required bool isPlaying}) {
+    widget.onPlaybackProgress?.call(
+      PlaybackProgress(isPlaying: isPlaying, isLive: true),
+    );
+    if (!isPlaying) {
+      _stopLiveProgress();
+      return;
+    }
+    _liveProgressTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+      widget.onPlaybackProgress?.call(
+        const PlaybackProgress(isPlaying: true, isLive: true),
+      );
+    });
+  }
+
+  void _handleWebIframeMessage(String origin, String data) {
+    if (!mounted || origin != 'https://player.twitch.tv') return;
+    try {
+      _handlePlayerMessage(jsonDecode(data));
+    } catch (_) {}
+  }
+
   void _triggerRestriction(String message) {
     _cancelWatchdog();
+    _stopLiveProgress();
     if (!mounted || _isRestricted) return;
     setState(() {
       _isLoading = false;
@@ -209,6 +266,10 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
         if (_isLoading) {
           setState(() => _isLoading = false);
         }
+        return;
+      }
+      if (event == 'player') {
+        _handlePlayerMessage(data['message']);
         return;
       }
       if (event == 'error') {
@@ -283,6 +344,23 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
       frame.addEventListener('load', function() {
         post({ event: 'loaded' });
       });
+      window.addEventListener('message', function(event) {
+        if (event.origin !== 'https://player.twitch.tv') return;
+        try {
+          var message = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+          if (!message || !message.params || typeof message.params.playback === 'undefined') return;
+          post({
+            event: 'player',
+            message: {
+              params: {
+                playback: message.params.playback,
+                currentTime: message.params.currentTime,
+                duration: message.params.duration
+              }
+            }
+          });
+        } catch (_) {}
+      });
       frame.addEventListener('error', function() {
         post({ event: 'error', reason: 'Twitch embed failed to load inside Usher. Tap Open in Browser to watch externally.' });
       });
@@ -319,6 +397,7 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
     }
     final generation = ++_loadGeneration;
     _cancelWatchdog();
+    _stopLiveProgress();
     final cleanId = widget.mediaId.trim();
 
     if (mounted) {
@@ -351,6 +430,7 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
   @override
   void dispose() {
     _cancelWatchdog();
+    _stopLiveProgress();
     if (!kIsWeb) {
       _cookieManager?.clearCookies();
       _controller?.clearCache();
@@ -393,6 +473,7 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
                 title: 'Twitch video player',
                 allow: 'autoplay; fullscreen; picture-in-picture; encrypted-media',
                 fit: widget.fit,
+                onMessage: _handleWebIframeMessage,
               ),
             if (cleanId.isEmpty || _isRestricted)
               PlaybackRestrictionOverlay(

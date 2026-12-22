@@ -4,6 +4,7 @@ import 'dart:ui' show PlatformDispatcher;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import '../../core/services/real_view_tracker.dart';
 import 'android_webview_config.dart';
 import 'playback_restriction_overlay.dart';
 import 'web_iframe_view.dart';
@@ -12,12 +13,14 @@ class PrivacyYtPlayer extends StatefulWidget {
   final String videoId;
   final BoxFit fit;
   final bool autoCaptions;
+  final PlaybackProgressCallback? onPlaybackProgress;
 
   const PrivacyYtPlayer({
     super.key,
     required this.videoId,
     this.fit = BoxFit.contain,
     this.autoCaptions = true,
+    this.onPlaybackProgress,
   });
 
   /// Builds YouTube embed query parameters for phone-language Auto-CC
@@ -58,6 +61,8 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   bool _isRestricted = false;
   bool _isBuffering = false;
   bool _hasStartedPlaying = false;
+  bool _isPlayingNow = false;
+  bool _isLive = false;
   String _restrictionMessage =
       'This YouTube video cannot play inside Usher because the creator, copyright holder, or region restricted third-party playback.';
 
@@ -238,11 +243,62 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     });
   }
 
+  /// Reports playback from a YouTube `info` payload. YouTube sends only the
+  /// fields that changed, so the last player state is kept between payloads.
+  void _reportPlayerInfo(dynamic info) {
+    if (info is! Map) return;
+    final state = int.tryParse(info['playerState']?.toString() ?? '');
+    if (state != null) _isPlayingNow = state == 1;
+    final videoData = info['videoData'];
+    if (videoData is Map && videoData['isLive'] is bool) {
+      _isLive = videoData['isLive'] as bool;
+    }
+    if (state == null && info['currentTime'] == null) return;
+    widget.onPlaybackProgress?.call(
+      PlaybackProgress(
+        isPlaying: _isPlayingNow,
+        position: PlaybackProgress.parseSeconds(info['currentTime']),
+        duration: PlaybackProgress.parseSeconds(info['duration']),
+        isLive: _isLive,
+      ),
+    );
+  }
+
+  /// Web build: asks the YouTube iframe to start sending playback updates.
+  Future<void> _requestWebPlayerUpdates() async {
+    for (final delayMs in const [0, 350, 1200]) {
+      await Future<void>.delayed(Duration(milliseconds: delayMs));
+      if (!mounted) return;
+      _webIframeKey.currentState?.postMessage(
+        '{"event":"listening","id":1,"channel":"widget"}',
+        targetOrigin: 'https://www.youtube-nocookie.com',
+      );
+    }
+  }
+
+  void _handleWebIframeMessage(String origin, String data) {
+    if (!mounted || origin != 'https://www.youtube-nocookie.com') return;
+    try {
+      final decoded = jsonDecode(data);
+      if (decoded is! Map) return;
+      if (decoded['event'] == 'onStateChange') {
+        _reportPlayerInfo({'playerState': decoded['info']});
+      } else {
+        _reportPlayerInfo(decoded['info']);
+      }
+    } catch (_) {}
+  }
+
   void _handleBridgeMessage(String raw) {
     if (!mounted) return;
     try {
       final data = jsonDecode(raw) as Map<String, dynamic>;
       final event = data['event']?.toString() ?? '';
+
+      if (event == 'info') {
+        _reportPlayerInfo(data['info']);
+        return;
+      }
 
       if (event == 'state') {
         final stateCode = int.tryParse(data['state']?.toString() ?? '');
@@ -412,11 +468,28 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
         setTimeout(function() { sendHandshake(false); }, 1200);
         setTimeout(function() { sendHandshake(false); }, 2500);
       });
+      function postInfo(info) {
+        if (!info || (typeof info.playerState === 'undefined' && typeof info.currentTime === 'undefined')) return;
+        window.UsherYtBridge.postMessage(JSON.stringify({
+          event: 'info',
+          info: {
+            playerState: info.playerState,
+            currentTime: info.currentTime,
+            duration: info.duration,
+            videoData: info.videoData ? { isLive: info.videoData.isLive } : undefined
+          }
+        }));
+      }
       window.addEventListener('message', function(event) {
         if (!event.data) return;
         try {
           var payload = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
           if (!payload || !window.UsherYtBridge) return;
+          if (payload.event === 'onStateChange') {
+            postInfo({ playerState: payload.info });
+          } else if (payload.event === 'infoDelivery' || payload.event === 'initialDelivery') {
+            postInfo(payload.info);
+          }
           if (payload.event === 'onError') {
             window.UsherYtBridge.postMessage(JSON.stringify({
               event: 'error',
@@ -481,6 +554,8 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
                     'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share',
                 referrerPolicy: 'strict-origin-when-cross-origin',
                 fit: widget.fit,
+                onLoad: _requestWebPlayerUpdates,
+                onMessage: _handleWebIframeMessage,
               ),
             if (_isRestricted || cleanId.isEmpty)
               PlaybackRestrictionOverlay(

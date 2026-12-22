@@ -205,6 +205,20 @@ class LocalRecommendationService {
     return dur != null && dur.inSeconds > 0 && dur.inSeconds <= 60;
   }
 
+  /// Drops watched videos from [items] when `hideWatchedInFeed` is on.
+  static List<VideoItem> filterWatched(
+    List<VideoItem> items,
+    LocalLibrary library,
+  ) {
+    if (!library.hideWatchedInFeed || items.isEmpty) return items;
+    final watchedKeys = library.watchedKeys;
+    if (watchedKeys.isEmpty) return items;
+    return items
+        .where((item) =>
+            !LocalLibrary.watchKeysFor(item).any(watchedKeys.contains))
+        .toList();
+  }
+
   /// Strips generic broadcast and filler stop-words from extracted tokens.
   static List<String> stripBroadcastStopWords(Iterable<String> tokens) {
     return tokens
@@ -1289,7 +1303,10 @@ class LocalRecommendationService {
         ),
     ];
 
-    final groups = await Future.wait(futures);
+    final groups = [
+      for (final group in await Future.wait(futures))
+        filterWatched(group, library),
+    ];
     final disliked = _dislikedSet();
     final combined = <VideoItem>[];
     final seenUrls = <String>{};
@@ -1472,13 +1489,17 @@ class LocalRecommendationService {
             limit: providerPageLimit,
           );
 
-    final results = await Future.wait<List<VideoItem>>([
+    final fetched = await Future.wait<List<VideoItem>>([
       tier2Future,
       extraTier2Future,
       tier3Future,
       tier4Future,
       tier5Future,
     ]);
+    // Filter before the channel caps below, so unwatched videos fill the slots.
+    final results = [
+      for (final group in fetched) filterWatched(group, library),
+    ];
 
     final disliked = _dislikedSet();
     final favoriteUploads = <VideoItem>[];

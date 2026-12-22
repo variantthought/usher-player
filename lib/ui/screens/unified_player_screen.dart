@@ -9,6 +9,7 @@ import '../../core/models/video_item.dart';
 import '../../core/services/ai_content_detector.dart';
 import '../../core/services/local_recommendation_service.dart';
 import '../../core/services/pip_controller.dart';
+import '../../core/services/real_view_tracker.dart';
 import '../../core/storage/local_library.dart';
 import '../../providers/odysee_provider.dart';
 import '../../router/player_router.dart';
@@ -120,6 +121,12 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   bool _isFillMode = false;
   bool _isExpandedStage = false;
   Timer? _orientationUnlockTimer;
+
+  // A video joins watch history only after 50% real playback.
+  RealViewTracker _viewTracker = RealViewTracker();
+  bool _isWatchRecorded = false;
+  VideoItem? _loadedSeedItem;
+  ParsedVideoRoute? _historyRoute;
 
   BoxFit get _videoBoxFit => _isFillMode ? BoxFit.cover : BoxFit.contain;
 
@@ -268,6 +275,41 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       case VideoPlatform.unknown:
         return 'WEB';
     }
+  }
+
+  void _handlePlaybackProgress(int nonce, PlaybackProgress progress) {
+    if (!mounted || nonce != _loadNonce || _isWatchRecorded) return;
+    if (!_viewTracker.addProgress(progress)) return;
+    _isWatchRecorded = true;
+    unawaited(_recordRealView());
+  }
+
+  Future<void> _recordRealView() async {
+    final lib = widget.library;
+    final route = _historyRoute ?? _activeRoute;
+    if (lib == null || route == null) return;
+    final current = _buildCurrentVideoItem(
+      route,
+      title: _resolvedTitle,
+      channelName: _resolvedChannelName,
+      channelId: _resolvedChannelId,
+      thumbnailUrl: _resolvedThumbnailUrl,
+      instanceHost: _resolvedInstanceHost,
+    );
+    // Keep the Feed item's own URL and id, so the Feed recognizes the video.
+    final seed = _loadedSeedItem;
+    final watched = seed == null
+        ? current
+        : seed.copyWith(
+            channelId: seed.channelId ?? current.channelId,
+            description: current.description,
+            tags: current.tags,
+            isPossibleAi: current.isPossibleAi,
+          );
+    try {
+      await lib.recordWatch(watched.copyWith(duration: _viewTracker.duration));
+      if (mounted) widget.onLibraryChanged?.call();
+    } catch (_) {}
   }
 
   VideoItem _buildCurrentVideoItem(
@@ -1338,25 +1380,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     _applyAiDetectionResult(detected: detectedAi, nonce: nonce);
 
     if (!recordHistory) return;
-
-    final lib = widget.library;
-    if (lib == null) return;
-    try {
-      await lib.recordWatch(
-        _buildCurrentVideoItem(
-          route,
-          title: _resolvedTitle,
-          channelName: _resolvedChannelName,
-          channelId: _resolvedChannelId,
-          thumbnailUrl: _resolvedThumbnailUrl,
-          instanceHost: _resolvedInstanceHost,
-          description: _resolvedDescription,
-          tags: _resolvedTags,
-          isPossibleAi: _isPossibleAi || detectedAi,
-        ),
-      );
-      widget.onLibraryChanged?.call();
-    } catch (_) {}
+    _historyRoute = route;
+    // Playback can pass 50% before the metadata arrives: save the full details.
+    if (_isWatchRecorded) await _recordRealView();
   }
 
   Future<void> _toggleBookmark() async {
@@ -1778,6 +1804,13 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         (reuseLoadedMeta && _isPossibleAi);
 
     _stopAiPillPulse();
+
+    _loadedSeedItem =
+        matchingSeed ?? (reuseLoadedMeta ? _loadedSeedItem : null);
+    _historyRoute = null;
+    _isWatchRecorded = false;
+    _viewTracker =
+        RealViewTracker(expectedDuration: _loadedSeedItem?.duration);
 
     setState(() {
       _ytPlayerKey = GlobalKey<PrivacyYtPlayerState>();
@@ -2481,6 +2514,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   }
 
   Widget _buildPlayerStage() {
+    final nonce = _loadNonce;
+    void onProgress(PlaybackProgress progress) =>
+        _handlePlaybackProgress(nonce, progress);
+
     if (_restrictionUrl != null) {
       return PlaybackRestrictionOverlay(
         externalUrl: _restrictionUrl!,
@@ -2546,6 +2583,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         videoId: route.videoId,
         fit: _videoBoxFit,
         autoCaptions: widget.library?.autoCaptionsEnabled ?? true,
+        onPlaybackProgress: onProgress,
       );
     }
 
@@ -2558,6 +2596,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         claimId: route.claimId!,
         originalUrl: route.originalUrl,
         fit: _videoBoxFit,
+        onPlaybackProgress: onProgress,
       );
     }
 
@@ -2637,6 +2676,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         mediaId: route.videoId,
         originalUrl: route.originalUrl,
         fit: _videoBoxFit,
+        onPlaybackProgress: onProgress,
       );
     }
 
@@ -2671,6 +2711,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         onFallbackRequested: fallbackHandler,
         fit: _videoBoxFit,
         autoCaptions: widget.library?.autoCaptionsEnabled ?? true,
+        onPlaybackProgress: onProgress,
       );
     }
 
@@ -2683,6 +2724,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         originalUrl: route.originalUrl,
         instanceHost: host,
         fit: _videoBoxFit,
+        onPlaybackProgress: onProgress,
       );
     }
 
@@ -2692,6 +2734,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         embedUrl: _archiveEmbedUrl!,
         originalUrl: route.originalUrl,
         fit: _videoBoxFit,
+        onPlaybackProgress: onProgress,
       );
     }
 
@@ -3376,6 +3419,7 @@ class _IsolatedPeerTubeEmbedPlayer extends StatefulWidget {
   final String originalUrl;
   final String instanceHost;
   final BoxFit fit;
+  final PlaybackProgressCallback? onPlaybackProgress;
 
   const _IsolatedPeerTubeEmbedPlayer({
     super.key,
@@ -3383,6 +3427,7 @@ class _IsolatedPeerTubeEmbedPlayer extends StatefulWidget {
     required this.originalUrl,
     required this.instanceHost,
     this.fit = BoxFit.contain,
+    this.onPlaybackProgress,
   });
 
   @override
@@ -3552,6 +3597,10 @@ class _IsolatedPeerTubeEmbedPlayerState
         if (_isLoading) setState(() => _isLoading = false);
         return;
       }
+      if (event == 'progress') {
+        widget.onPlaybackProgress?.call(PlaybackProgress.fromBridge(data));
+        return;
+      }
       if (event == 'restricted') {
         final reason = data['reason']?.toString().trim();
         _triggerRestriction(
@@ -3641,6 +3690,9 @@ class _IsolatedPeerTubeEmbedPlayerState
       })();
     ''';
     try {
+      await _controller?.runJavaScript(
+        mediaProgressHookJs('UsherPeerTubeBridge'),
+      );
       await _controller?.runJavaScript(js);
       await _applyMobileFitStyle();
     } catch (_) {}
@@ -3758,12 +3810,14 @@ class _IsolatedArchiveEmbedPlayer extends StatefulWidget {
   final String embedUrl;
   final String originalUrl;
   final BoxFit fit;
+  final PlaybackProgressCallback? onPlaybackProgress;
 
   const _IsolatedArchiveEmbedPlayer({
     super.key,
     required this.embedUrl,
     required this.originalUrl,
     this.fit = BoxFit.contain,
+    this.onPlaybackProgress,
   });
 
   @override
@@ -3930,6 +3984,10 @@ class _IsolatedArchiveEmbedPlayerState
         if (_isLoading) setState(() => _isLoading = false);
         return;
       }
+      if (event == 'progress') {
+        widget.onPlaybackProgress?.call(PlaybackProgress.fromBridge(data));
+        return;
+      }
       if (event == 'restricted') {
         final reason = data['reason']?.toString().trim();
         _triggerRestriction(
@@ -4019,6 +4077,9 @@ class _IsolatedArchiveEmbedPlayerState
       })();
     ''';
     try {
+      await _controller?.runJavaScript(
+        mediaProgressHookJs('UsherArchiveBridge'),
+      );
       await _controller?.runJavaScript(js);
       await _applyMobileFitStyle();
     } catch (_) {}

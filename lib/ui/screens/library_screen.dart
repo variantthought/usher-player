@@ -208,6 +208,23 @@ class _LibraryScreenState extends State<LibraryScreen>
     );
   }
 
+  Future<void> _setHideWatchedInFeed(bool hide) async {
+    await widget.library.setHideWatchedInFeed(hide);
+    if (!mounted) return;
+    setState(() {});
+    widget.onPreferencesChanged?.call();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          hide
+              ? 'Watched videos hidden from Feed.'
+              : 'Watched videos will appear in Feed.',
+        ),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
   Future<void> _setProviderEnabled(String key, bool enabled) async {
     await widget.library.setProviderEnabled(key, enabled);
     if (!mounted) return;
@@ -631,6 +648,25 @@ class _LibraryScreenState extends State<LibraryScreen>
                 ),
                 value: widget.library.includeShorts,
                 onChanged: _setIncludeShorts,
+              ),
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                activeThumbColor: Colors.amber,
+                title: const Text(
+                  'Hide Watched in Feed',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                subtitle: const Text(
+                  'Hide videos in your History from Feed. A video joins History after you play half of it (30s for live).',
+                  style: TextStyle(color: Colors.white54, fontSize: 11.5),
+                ),
+                value: widget.library.hideWatchedInFeed,
+                onChanged: _setHideWatchedInFeed,
               ),
               SwitchListTile(
                 dense: true,

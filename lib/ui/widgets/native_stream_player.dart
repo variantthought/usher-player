@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:video_player/video_player.dart';
+import '../../core/services/real_view_tracker.dart';
 import 'playback_restriction_overlay.dart';
 
 class NativeStreamPlayer extends StatefulWidget {
@@ -14,6 +15,7 @@ class NativeStreamPlayer extends StatefulWidget {
   final VoidCallback? onFallbackRequested;
   final BoxFit fit;
   final bool autoCaptions;
+  final PlaybackProgressCallback? onPlaybackProgress;
 
   const NativeStreamPlayer({
     super.key,
@@ -22,6 +24,7 @@ class NativeStreamPlayer extends StatefulWidget {
     this.onFallbackRequested,
     this.fit = BoxFit.contain,
     this.autoCaptions = true,
+    this.onPlaybackProgress,
   });
 
   @override
@@ -133,7 +136,15 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
           _handleFailure(
             'Playback was blocked or interrupted by the streaming source. Tap Open in Browser to watch externally.',
           );
+          return;
         }
+        widget.onPlaybackProgress?.call(
+          PlaybackProgress(
+            isPlaying: val.isPlaying,
+            position: val.position,
+            duration: val.duration,
+          ),
+        );
       });
 
       final fallbackUrl = (widget.originalUrl != null &&
