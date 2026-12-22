@@ -29,6 +29,9 @@ class _FakeLibrary extends LocalLibrary {
   bool isProviderEnabled(String providerKey) => !disabled.contains(providerKey);
 }
 
+/// A mirror from the service's second group, tried after `yewtu.be`.
+const _backupMirror = 'inv.perditum.com';
+
 /// Fake providers. Titles carry the search text and page, so tests can see
 /// which block and cursor a card came from.
 class _FakeWeb {
@@ -39,15 +42,21 @@ class _FakeWeb {
   /// When set, YouTube search returns page 1 for every page.
   bool youTubeIgnoresPage = false;
 
+  /// When true, a backup YouTube mirror serves real later pages.
+  bool hasBackupMirror = false;
+
+  /// Providers whose topic searches find nothing.
+  Set<String> noTopics = {};
+
   _FakeWeb({this.dry = const {}, this.videosPerPage = 30});
 
   Future<http.Response> handle(http.Request r) async {
     final host = r.url.host;
     final q = r.url.queryParameters;
-    if (host == 'yewtu.be') {
+    if (host == 'yewtu.be' || (hasBackupMirror && host == _backupMirror)) {
       if (dry.contains('youtube')) return http.Response('[]', 200);
       if (r.url.path.endsWith('/trending')) return http.Response('[]', 200);
-      final page = youTubeIgnoresPage ? 1 : int.parse(q['page']!);
+      final page = youTubeIgnoresPage && host == 'yewtu.be' ? 1 : int.parse(q['page']!);
       final kind = q['sort_by'] == 'upload_date' ? 'browse' : 'topic';
       calls.add('youtube|$kind|${q['q']}|${q['page']}');
       return _json([
@@ -116,6 +125,11 @@ class _FakeWeb {
       final query = q['q']!;
       final kind = query == 'mediatype:(movies)' ? 'browse' : 'topic';
       calls.add('archive|$kind|$query|${q['page']}');
+      if (kind == 'topic' && noTopics.contains('archive')) {
+        return _json({
+          'response': {'docs': []},
+        });
+      }
       return _json({
         'response': {
           'docs': [
@@ -201,9 +215,8 @@ void main() {
           );
           feed.addAll(cards);
         }
-        for (var i = 0; i < feed.length; i++) {
-          expect(_kind(feed[i]), i % 12 < 8 ? 'browse' : 'topic');
-        }
+        // Liked topics come before general discovery in both blocks.
+        expect(feed.map(_kind).toSet(), {'topic'});
         _expectNoRepeats(feed);
         expect(session.hasMore, isTrue);
       });
@@ -250,20 +263,28 @@ void main() {
           await session.nextPage();
         }
       });
-      final archivePages = web.calls
-          .where((c) => c.startsWith('archive|browse'))
-          .map((c) => int.parse(c.split('|').last))
-          .toList();
-      expect(archivePages.length, greaterThan(2));
-      expect(archivePages, [for (var i = 1; i <= archivePages.length; i++) i]);
-      final peerTubeOffsets = web.calls
-          .where((c) => c.startsWith('peertube|browse'))
-          .map((c) => int.parse(c.split('|').last))
-          .toList();
-      expect(
-        peerTubeOffsets,
-        [for (var i = 0; i < peerTubeOffsets.length; i++) i * 30],
-      );
+      final cursors = <String, List<int>>{};
+      for (final call in web.calls) {
+        final split = call.lastIndexOf('|');
+        cursors
+            .putIfAbsent(call.substring(0, split), () => [])
+            .add(int.parse(call.substring(split + 1)));
+      }
+      for (final provider in ['archive', 'peertube']) {
+        final searches =
+            cursors.entries.where((e) => e.key.startsWith('$provider|'));
+        expect(searches.any((e) => e.value.length > 1), isTrue);
+        for (final search in searches) {
+          expect(
+            search.value,
+            [
+              for (var i = 0; i < search.value.length; i++)
+                provider == 'archive' ? i + 1 : i * 30,
+            ],
+            reason: search.key,
+          );
+        }
+      }
       expect(web.calls.toSet().length, web.calls.length);
     });
 
@@ -280,6 +301,84 @@ void main() {
         expect(feed.skip(feed.length - 9).map(_provider),
             isNot(contains('youtube')));
       });
+    });
+
+    test('tries another YouTube mirror when a later page only repeats',
+        () async {
+      final web = _FakeWeb(videosPerPage: 6)
+        ..youTubeIgnoresPage = true
+        ..hasBackupMirror = true;
+      await _withSession(_FakeLibrary(), web, (session, _) async {
+        final feed = <VideoItem>[];
+        for (var page = 0; page < 14; page++) {
+          feed.addAll(await session.nextPage());
+        }
+        _expectNoRepeats(feed);
+        expect(feed.skip(feed.length - 9).map(_provider), contains('youtube'));
+      });
+    });
+
+    test('Block B uses discovery when a provider finds no topics', () async {
+      final web = _FakeWeb()..noTopics = {'archive'};
+      await _withSession(_FakeLibrary(), web, (session, _) async {
+        final cards = await session.nextPage();
+        expect(cards.map(_provider).toList(), [..._fullCycle, ..._fullCycle]);
+        expect(
+          cards.where((v) => _provider(v) == 'archive').map(_kind).toSet(),
+          {'browse'},
+        );
+      });
+    });
+
+    test('Block A empties each source before using the next one', () {
+      Map<String, List<VideoItem>> source(String name, int count) => {
+            'youtube': [
+              for (var i = 0; i < count; i++)
+                VideoItem(
+                  id: '$name$i',
+                  title: name,
+                  channelName: '$name channel $i',
+                  source: VideoPlatform.youtube,
+                  originalUrl: 'https://videos.example/$name$i',
+                ),
+            ],
+          };
+      final cards = LocalRecommendationService.composeFeedCycles(
+        blockA: [
+          source('favorite', 1),
+          source('like', 2),
+          source('bookmark', 1),
+          source('habit', 1),
+          source('discovery', 3),
+        ],
+        interest: [source('random', 3)],
+        seenVideoIds: {},
+        channelCounts: {},
+        cycles: 3,
+      );
+      expect(cards.map((v) => v.title), [
+        'favorite', 'like', 'random', //
+        'like', 'bookmark', 'random',
+        'habit', 'discovery', 'random',
+      ]);
+    });
+
+    test('ranks boosted topics ahead of watch-history habits', () {
+      final library = _FakeLibrary()
+        ..boostedTopics = ['astronomy']
+        ..history = [
+          VideoItem(
+            id: 'h',
+            title: 'Dovetail joinery woodworking',
+            channelName: 'Someone',
+            source: VideoPlatform.youtube,
+            originalUrl: 'https://youtu.be/aaaaaaaaaaa',
+          ),
+        ];
+      final tiers =
+          LocalRecommendationService(library: library).deriveInterestTiers();
+      expect(tiers['astronomy'], 0);
+      expect(tiers.values, contains(2));
     });
 
     test('ends when every provider is out of videos', () async {
