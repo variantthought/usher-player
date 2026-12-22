@@ -13,9 +13,6 @@ class PrivacyTwitchPlayer extends StatefulWidget {
   final String mediaId;
   final String originalUrl;
   final BoxFit fit;
-  final void Function({required bool isPlaying, required bool isLive})?
-      onPlaybackStateChanged;
-  final VoidCallback? onPlaybackStopped;
 
   const PrivacyTwitchPlayer({
     super.key,
@@ -23,8 +20,6 @@ class PrivacyTwitchPlayer extends StatefulWidget {
     required this.mediaId,
     required this.originalUrl,
     this.fit = BoxFit.contain,
-    this.onPlaybackStateChanged,
-    this.onPlaybackStopped,
   });
 
   @override
@@ -185,7 +180,6 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
 
   void _triggerRestriction(String message) {
     _cancelWatchdog();
-    widget.onPlaybackStopped?.call();
     if (!mounted || _isRestricted) return;
     setState(() {
       _isLoading = false;
@@ -215,10 +209,6 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
         if (_isLoading) {
           setState(() => _isLoading = false);
         }
-        widget.onPlaybackStateChanged?.call(
-          isPlaying: true,
-          isLive: widget.routeType == TwitchRouteType.channel,
-        );
         return;
       }
       if (event == 'error') {

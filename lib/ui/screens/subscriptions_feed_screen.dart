@@ -63,57 +63,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     ].join(',');
     final favIds =
         widget.library.favoriteChannels.map((c) => c.id).join(',');
-    return '$providers|shorts:${widget.library.includeShorts}|hideWatched:${widget.library.hideWatchedInFeed}|buzz:${widget.library.buzzSeedEnabled}|favs:$favIds';
-  }
-
-  bool _shouldHideWatchedInCurrentView(VideoItem item) {
-    if (!widget.library.hideWatchedInFeed) return false;
-    if (_activeSearchQuery.isNotEmpty && _selectedPlatform != 'all') {
-      return false;
-    }
-    return widget.library.isWatchedVideo(item);
-  }
-
-  void _evictWatchedAndRebalanceInPlace() {
-    if (!widget.library.hideWatchedInFeed || _items.isEmpty) return;
-    final remaining = _items
-        .where((item) => !_shouldHideWatchedInCurrentView(item))
-        .toList();
-    if (remaining.length == _items.length) return;
-
-    if (remaining.isEmpty) {
-      _loadFeed();
-      return;
-    }
-
-    final List<VideoItem> rebalanced;
-    if (_selectedPlatform == 'twitch') {
-      rebalanced = remaining;
-    } else if (_isFreshBrowseFeed) {
-      rebalanced = _selectedPlatform == 'all'
-          ? LocalRecommendationService.enforceMaxConsecutivePerProvider(
-              remaining,
-              maxConsecutivePerProvider: 2,
-            )
-          : remaining;
-    } else {
-      final interleaved = LocalRecommendationService.interleaveProviderBuckets(
-        remaining,
-        maxConsecutivePerProvider: 2,
-        dislikedTopics: widget.library.dislikedTopics,
-        favorites: widget.library.favoriteChannels,
-      );
-      rebalanced = _selectedPlatform == 'all'
-          ? LocalRecommendationService.enforceMaxConsecutivePerProvider(
-              interleaved,
-              maxConsecutivePerProvider: 2,
-            )
-          : interleaved;
-    }
-
-    setState(() {
-      _items = rebalanced;
-    });
+    return '$providers|shorts:${widget.library.includeShorts}|buzz:${widget.library.buzzSeedEnabled}|favs:$favIds';
   }
 
   @override
@@ -142,13 +92,6 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       } else if (!_isPlatformChipVisible(_selectedPlatform)) {
         _selectedPlatform = 'all';
         _loadFeed();
-      } else if (_isFreshBrowseFeed &&
-          _activeSearchQuery.isEmpty &&
-          _recommendationService.hasLocalTasteSignals) {
-        // First real 50% watch / taste signal retires cold-start seed immediately.
-        _loadFeed();
-      } else {
-        _evictWatchedAndRebalanceInPlace();
       }
     }
   }
@@ -284,7 +227,6 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
           continue;
         }
         if (widget.library.isBlockedVideo(item)) continue;
-        if (_shouldHideWatchedInCurrentView(item)) continue;
         if (!widget.library.includeShorts &&
             LocalRecommendationService.isShortVideo(item)) {
           continue;
@@ -387,7 +329,6 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       for (final item in results) {
         if (!_isItemAllowedByProviderSettings(item)) continue;
         if (widget.library.isBlockedVideo(item)) continue;
-        if (_shouldHideWatchedInCurrentView(item)) continue;
         if (!widget.library.includeShorts &&
             LocalRecommendationService.isShortVideo(item)) {
           continue;

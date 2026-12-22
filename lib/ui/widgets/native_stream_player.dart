@@ -14,12 +14,6 @@ class NativeStreamPlayer extends StatefulWidget {
   final VoidCallback? onFallbackRequested;
   final BoxFit fit;
   final bool autoCaptions;
-  final void Function({
-    required bool isPlaying,
-    required Duration position,
-    required Duration duration,
-  })? onPlaybackStateChanged;
-  final VoidCallback? onPlaybackStopped;
 
   const NativeStreamPlayer({
     super.key,
@@ -28,8 +22,6 @@ class NativeStreamPlayer extends StatefulWidget {
     this.onFallbackRequested,
     this.fit = BoxFit.contain,
     this.autoCaptions = true,
-    this.onPlaybackStateChanged,
-    this.onPlaybackStopped,
   });
 
   @override
@@ -68,7 +60,6 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
 
   void _handleFailure(String message) {
     _stallWatchdog?.cancel();
-    widget.onPlaybackStopped?.call();
     if (!mounted) return;
     if (widget.onFallbackRequested != null && !_didInvokeFallback) {
       _didInvokeFallback = true;
@@ -139,23 +130,10 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
           _stallWatchdog?.cancel();
         }
         if (val.hasError) {
-          widget.onPlaybackStopped?.call();
           _handleFailure(
             'Playback was blocked or interrupted by the streaming source. Tap Open in Browser to watch externally.',
           );
-          return;
         }
-        if (_isRestricted) {
-          widget.onPlaybackStopped?.call();
-          return;
-        }
-        final activelyPlaying =
-            val.isInitialized && val.isPlaying && !val.isBuffering;
-        widget.onPlaybackStateChanged?.call(
-          isPlaying: activelyPlaying,
-          position: val.position,
-          duration: val.duration,
-        );
       });
 
       final fallbackUrl = (widget.originalUrl != null &&

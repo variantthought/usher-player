@@ -208,23 +208,6 @@ class _LibraryScreenState extends State<LibraryScreen>
     );
   }
 
-  Future<void> _setHideWatchedInFeed(bool hide) async {
-    await widget.library.setHideWatchedInFeed(hide);
-    if (!mounted) return;
-    setState(() {});
-    widget.onPreferencesChanged?.call();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          hide
-              ? 'Watched videos hidden in Feed (still saved in History).'
-              : 'Watched videos will stay visible in Feed.',
-        ),
-        duration: const Duration(seconds: 2),
-      ),
-    );
-  }
-
   Future<void> _setProviderEnabled(String key, bool enabled) async {
     await widget.library.setProviderEnabled(key, enabled);
     if (!mounted) return;
@@ -630,25 +613,6 @@ class _LibraryScreenState extends State<LibraryScreen>
               const SizedBox(height: 12),
               const Divider(color: Colors.white12, height: 1),
               const SizedBox(height: 6),
-              SwitchListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                activeThumbColor: Colors.amber,
-                title: const Text(
-                  'Hide Watched in Feed',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                subtitle: const Text(
-                  'Auto-hide videos watched to 50% (or 30s live) to free up 2x2 discovery slots. History stays intact.',
-                  style: TextStyle(color: Colors.white54, fontSize: 11.5),
-                ),
-                value: widget.library.hideWatchedInFeed,
-                onChanged: _setHideWatchedInFeed,
-              ),
               SwitchListTile(
                 dense: true,
                 contentPadding: EdgeInsets.zero,

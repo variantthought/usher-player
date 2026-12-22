@@ -13,12 +13,6 @@ class PrivacyOdyseePlayer extends StatefulWidget {
   final String claimId;
   final String originalUrl;
   final BoxFit fit;
-  final void Function({
-    required bool isPlaying,
-    Duration? position,
-    Duration? duration,
-  })? onPlaybackStateChanged;
-  final VoidCallback? onPlaybackStopped;
 
   const PrivacyOdyseePlayer({
     super.key,
@@ -26,8 +20,6 @@ class PrivacyOdyseePlayer extends StatefulWidget {
     required this.claimId,
     required this.originalUrl,
     this.fit = BoxFit.contain,
-    this.onPlaybackStateChanged,
-    this.onPlaybackStopped,
   });
 
   @override
@@ -197,13 +189,11 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
     if (PlaybackRestrictionOverlay.isWebEmbedPlaybackAdvancingMessage(data)) {
       _hasWebPlaybackStarted = true;
       _webWatchdog?.cancel();
-      widget.onPlaybackStateChanged?.call(isPlaying: true);
     }
   }
 
   void _triggerRestriction(String message) {
     _cancelWatchdog();
-    widget.onPlaybackStopped?.call();
     if (!mounted || _isRestricted || _isBuffering) return;
     setState(() {
       _isLoading = false;
@@ -233,7 +223,6 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
         _cancelWatchdog();
         _isBuffering = true;
         _isPlayerReady = true;
-        widget.onPlaybackStateChanged?.call(isPlaying: false);
         if (_isLoading || _isRestricted) {
           setState(() {
             _isLoading = false;
@@ -243,45 +232,7 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
         return;
       }
 
-      if (event == 'playing') {
-        _cancelWatchdog();
-        _isBuffering = false;
-        _isPlayerReady = true;
-        widget.onPlaybackStateChanged?.call(isPlaying: true);
-        if (_isLoading || _isRestricted) {
-          setState(() {
-            _isLoading = false;
-            _isRestricted = false;
-          });
-        }
-        return;
-      }
-
-      if (event == 'paused') {
-        _isBuffering = false;
-        widget.onPlaybackStateChanged?.call(isPlaying: false);
-        return;
-      }
-
-      if (event == 'progress') {
-        final isPlaying = data['isPlaying'] == true;
-        final rawPos = data['currentTime'];
-        final rawDur = data['duration'];
-        final posSec = rawPos is num ? rawPos.toDouble() : null;
-        final durSec = rawDur is num ? rawDur.toDouble() : null;
-        widget.onPlaybackStateChanged?.call(
-          isPlaying: isPlaying,
-          position: (posSec != null && posSec.isFinite && posSec >= 0)
-              ? Duration(milliseconds: (posSec * 1000).round())
-              : null,
-          duration: (durSec != null && durSec.isFinite && durSec > 0)
-              ? Duration(milliseconds: (durSec * 1000).round())
-              : null,
-        );
-        return;
-      }
-
-      if (event == 'ready') {
+      if (event == 'ready' || event == 'playing') {
         _cancelWatchdog();
         _isBuffering = false;
         _isPlayerReady = true;
@@ -349,29 +300,15 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
               var v = videos[i];
               if (!v.__usherBound) {
                 v.__usherBound = true;
-                var emitProgress = function() {
-                  var dur = (typeof v.duration === 'number' && isFinite(v.duration) && v.duration > 0) ? v.duration : 0;
-                  var cur = (typeof v.currentTime === 'number' && isFinite(v.currentTime) && v.currentTime >= 0) ? v.currentTime : 0;
-                  post({
-                    event: 'progress',
-                    isPlaying: !v.paused && !v.ended && v.readyState >= 2,
-                    currentTime: v.ended && dur > 0 ? dur : cur,
-                    duration: dur
-                  });
-                };
                 v.addEventListener('waiting', function() {
                   post({ event: 'buffering' });
                 });
-                v.addEventListener('pause', emitProgress);
-                v.addEventListener('ended', emitProgress);
-                v.addEventListener('timeupdate', emitProgress);
                 v.addEventListener('loadstart', notifyReady);
                 v.addEventListener('loadedmetadata', notifyReady);
                 v.addEventListener('loadeddata', notifyReady);
                 v.addEventListener('canplay', notifyReady);
                 v.addEventListener('playing', function() {
                   post({ event: 'playing' });
-                  emitProgress();
                 });
               }
               if (v.readyState >= 1 || (v.videoWidth > 0 && v.videoHeight > 0)) {
