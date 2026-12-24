@@ -29,10 +29,18 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        // One fixed key for every build, so a new APK installs as an update.
+        getByName("debug") {
+            storeFile = file("usher.p12")
+            storePassword = "android"
+            keyAlias = "usher"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
         }
     }
