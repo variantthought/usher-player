@@ -1,39 +1,13 @@
 {
-  "manifest_version": 3,
-  "name": "Usher — Video Streaming Concierge",
-  "version": "1.0.3",
-  "description": "Ad-free, privacy-focused multi-platform video player.",
-  "icons": {
-    "192": "icons/Icon-192.png",
-    "512": "icons/Icon-512.png"
-  },
-  "action": {
-    "default_popup": "index.html",
-    "default_icon": "favicon.png"
-  },
-  "permissions": [
-    "declarativeNetRequest"
-  ],
-  "host_permissions": [
-    "*://*.youtube-nocookie.com/*",
-    "*://*.youtube.com/*",
-    "https://archive.org/*",
-    "https://*.archive.org/*",
-    "https://pipedapi.kavin.rocks/*",
-    "https://api.na-backend.odysee.com/*",
-    "https://yewtu.be/*",
-    "https://invidious.nerdvpn.de/*"
-  ],
-  "declarative_net_request": {
-    "rule_resources": [
-      {
-        "id": "yt_referer",
-        "enabled": true,
-        "path": "rules.json"
-      }
-    ]
-  },
-  "content_security_policy": {
-    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; img-src 'self' data: blob: https://archive.org https://*.archive.org https://i.ytimg.com https:;"
-  }
+  "name": "Usher Web",
+  "short_name": "Usher",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "icons": [
+    {"src": "icons/Icon-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "icons/Icon-512.png", "sizes": "512x512", "type": "image/png"},
+    {"src": "icons/Icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ]
 }

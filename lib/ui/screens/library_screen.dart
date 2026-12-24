@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/models/video_item.dart';
@@ -934,9 +935,20 @@ class _LibraryScreenState extends State<LibraryScreen>
           ),
         ),
         const SizedBox(height: 16),
+        if (kIsWeb)
+          const Padding(
+            padding: EdgeInsets.only(bottom: 14),
+            child: Text(
+              'Your history and preferences are saved in this browser only. Refreshing keeps them. Clearing the browser\'s data erases them, so export a backup from time to time.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.amber, fontSize: 12.5),
+            ),
+          ),
         const Center(
           child: Text(
-            'Usher Free v1.0.4.1 (CC 0.0.3) • Apache 2.0',
+            kIsWeb
+                ? 'Usher Web v0.1 (from app v1.0.4.1) • Apache 2.0'
+                : 'Usher Free v1.0.4.1 (CC 0.0.3) • Apache 2.0',
             style: TextStyle(
               color: Colors.white38,
               fontSize: 11.5,

@@ -2,86 +2,36 @@
 <html lang="en">
 <head>
   <base href="$FLUTTER_BASE_HREF">
-
   <meta charset="UTF-8">
-  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="referrer" content="strict-origin-when-cross-origin">
-  <meta name="description" content="Ad-free, privacy-focused multi-platform video player.">
-
-  <!-- Favicon -->
+  <meta name="description" content="Usher: one player for YouTube, PeerTube, Odysee, Twitch and Internet Archive.">
+  <meta name="theme-color" content="#000000">
   <link rel="icon" type="image/png" href="favicon.png">
-
-  <title>Usher — Video Streaming Concierge</title>
+  <link rel="apple-touch-icon" href="icons/Icon-192.png">
   <link rel="manifest" href="manifest.json">
-
+  <title>Usher Web</title>
   <style>
-    * {
-      box-sizing: border-box;
-    }
-
-    html, body {
-      margin: 0;
-      padding: 0;
-      background-color: #000000;
-      color: #ffffff;
-      overflow: hidden;
-      width: 440px;
-      height: 600px;
-      min-width: 400px;
-      min-height: 540px;
-    }
-
-    html.usher-full-tab,
-    html.usher-full-tab body {
-      width: 100%;
-      height: 100%;
-      min-width: 0;
-      min-height: 0;
-    }
-
-    #usher-open-tab-btn {
-      position: fixed;
-      top: 12px;
-      right: 52px;
-      z-index: 2147483647;
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      padding: 5px 10px;
-      border-radius: 999px;
-      border: 1px solid rgba(255, 193, 7, 0.55);
-      background: rgba(18, 18, 18, 0.92);
-      color: #ffc107;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      font-size: 11.5px;
-      font-weight: 600;
-      line-height: 1;
-      letter-spacing: 0.2px;
-      cursor: pointer;
-      transition: background-color 0.15s ease, border-color 0.15s ease;
-    }
-
-    #usher-open-tab-btn:hover {
-      background: rgba(255, 193, 7, 0.16);
-      border-color: #ffc107;
-    }
-
-    html.usher-full-tab #usher-open-tab-btn {
-      display: none;
-    }
+    html, body { margin: 0; height: 100%; background: #000; color: #fff; overflow: hidden;
+      font-family: system-ui, sans-serif; }
+    #loading { position: fixed; inset: 0; display: grid; place-items: center; color: #ffc107; font-size: 18px; }
+    #keep { position: fixed; z-index: 2147483647; left: 12px; right: 12px; bottom: 92px; max-width: 520px;
+      margin: 0 auto; padding: 14px 16px; background: #1e1e1e; border: 1px solid #ffc107; border-radius: 12px;
+      font-size: 15px; line-height: 1.45; }
+    #keep[hidden] { display: none; }
+    #keep button { display: block; margin: 10px 0 0 auto; padding: 9px 18px; border: 0; border-radius: 8px;
+      background: #ffc107; color: #111; font: inherit; font-weight: 600; cursor: pointer; }
   </style>
 </head>
 <body>
-  <button
-    id="usher-open-tab-btn"
-    type="button"
-    title="Open Usher in a full browser tab"
-    aria-label="Open Usher in a full browser tab">
-    &#x2197; Full Tab
-  </button>
-
-  <script src="extension_shell.js" defer></script>
+  <div id="loading">Loading Usher…</div>
+  <div id="keep" role="status" hidden>
+    Your history and preferences are saved in this browser only. Refreshing the page keeps them.
+    Clearing the browser's data, or using a private window, erases them.
+    To keep a copy, use Library &gt; Export JSON Backup.
+    <button id="keep-ok" type="button">Got it</button>
+  </div>
+  <script src="web_shell.js" defer></script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>
