@@ -1,0 +1,29 @@
+name: Publish Usher Web
+on:
+  push:
+    branches: [ web ]
+permissions:
+  contents: write
+concurrency: publish-web
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+      - run: flutter pub get
+      - run: flutter build web --no-web-resources-cdn --base-href /usher-player/app/
+      - uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: site
+      - name: Publish beside the test page
+        run: |
+          rm -rf site/app && cp -r build/web site/app
+          cd site
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A app
+          git diff --cached --quiet || { git commit -qm "Usher Web from ${GITHUB_SHA::7}"; git push; }
