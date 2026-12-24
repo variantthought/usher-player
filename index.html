@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="robots" content="noindex">
+<title>Usher Web Player: test page</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0e0e0e;color:#f2f2f2;font:16px/1.45 system-ui,sans-serif}
+main{max-width:960px;margin:0 auto;padding:16px}
+h1{font-size:22px;margin:4px 0}h1 span{color:#ffc107}
+p{margin:4px 0 14px;color:#b9b9b9}
+#stage{aspect-ratio:16/9;background:#000;border:1px solid #333;border-radius:10px;overflow:hidden;display:grid;place-items:center;color:#999;text-align:center}
+#stage iframe{width:100%;height:100%;border:0}
+#now{min-height:24px;margin:8px 0 14px;overflow-wrap:anywhere}
+form{display:flex;gap:8px;margin:0 0 10px;flex-wrap:wrap}
+input{flex:1 1 220px;min-width:0;padding:11px;border-radius:8px;border:1px solid #555;background:#1b1b1b;color:#fff;font:inherit}
+button{font:inherit;cursor:pointer}
+form button{padding:11px 18px;border:0;border-radius:8px;background:#ffc107;color:#111;font-weight:600}
+:focus-visible{outline:2px solid #ffc107;outline-offset:2px}
+section{margin:22px 0}h2{font-size:18px;margin:0}
+.st{font-size:15px;margin:2px 0 8px;color:#b9b9b9}.ok{color:#7ddc8a}.bad{color:#ff9d8a}
+.row{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px}
+.card{padding:0;background:#1b1b1b;border:1px solid #333;border-radius:8px;color:#fff;text-align:left;overflow:hidden}
+.card:hover{border-color:#ffc107}
+.card img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;background:#000}
+.card span{display:block;padding:8px;font-size:14px;overflow-wrap:anywhere}
+</style>
+</head>
+<body><main>
+<h1><span>Usher</span> Web Player: test page</h1>
+<p>Tap one video from each site and see if it plays.</p>
+<div id="stage">Choose a video below</div>
+<div id="now" aria-live="polite"></div>
+<form id="paste"><input id="link" aria-label="Video link" placeholder="Paste a video link"><button>Play</button></form>
+<form id="find"><input id="q" aria-label="Search" value="nature documentary"><button>Search</button></form>
+<div id="out"></div>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), enc=encodeURIComponent;
+const EMBED={
+ youtube:v=>`https://www.youtube-nocookie.com/embed/${enc(v.id)}?autoplay=1&playsinline=1&rel=0`,
+ peertube:v=>`https://${v.host}/videos/embed/${enc(v.id)}?autoplay=1`,
+ dailymotion:v=>`https://geo.dailymotion.com/player.html?video=${enc(v.id)}`,
+ archive:v=>`https://archive.org/embed/${enc(v.id)}`};
+const NAME={youtube:'YouTube',peertube:'PeerTube',dailymotion:'Dailymotion',archive:'Archive'};
+function play(v){
+ const f=document.createElement('iframe');
+ f.allow='autoplay; fullscreen; encrypted-media; picture-in-picture';f.allowFullscreen=true;
+ f.referrerPolicy='strict-origin-when-cross-origin';f.title=v.title;f.src=EMBED[v.site](v);
+ $('stage').replaceChildren(f);$('now').textContent=`${NAME[v.site]}: ${v.title}`;
+ $('stage').scrollIntoView({behavior:'smooth',block:'nearest'});
+}
+async function get(url,text){
+ const c=new AbortController(),t=setTimeout(()=>c.abort(),9000);
+ try{const r=await fetch(url,{signal:c.signal,credentials:'omit'});if(!r.ok)throw Error('HTTP '+r.status);return text?await r.text():await r.json()}
+ finally{clearTimeout(t)}
+}
+// Same YouTube helper sites as the app.
+const PIPED=['pipedapi.kavin.rocks','pipedapi.adminforge.de','api.piped.private.coffee','pipedapi.drgns.space','api.piped.projectsegfau.lt'];
+const INVID=['yewtu.be','inv.nadeko.net','invidious.nerdvpn.de','iv.datura.network','inv.perditum.com'];
+const need=a=>{if(!a.length)throw Error('no results');return a};
+const SEARCH={
+ async youtube(q){
+  const tries=[...PIPED.map(async h=>{const d=await get(`https://${h}/search?q=${enc(q)}&filter=videos`);
+    return{via:h,items:need((d.items||[]).filter(i=>i.url).map(i=>({id:new URL(i.url,'https://x').searchParams.get('v'),title:i.title})).filter(i=>i.id))}}),
+   ...INVID.map(async h=>{const d=await get(`https://${h}/api/v1/search?q=${enc(q)}&type=video`);
+    return{via:h,items:need(d.filter(i=>i.videoId).map(i=>({id:i.videoId,title:i.title})))}})];
+  let r;try{r=await Promise.any(tries)}catch(e){throw Error(`all ${tries.length} helper sites refused or failed`)}
+  r.items.forEach(i=>i.img=`https://i.ytimg.com/vi/${enc(i.id)}/hqdefault.jpg`);return r},
+ async peertube(q){const d=await get(`https://sepiasearch.org/api/v1/search/videos?search=${enc(q)}&count=8&nsfw=false`);
+  return{items:need(d.data.map(v=>{const host=new URL(v.url).host;return{id:v.uuid,host,title:v.name,img:v.thumbnailUrl||`https://${host}${v.thumbnailPath}`}}))}},
+ async dailymotion(q){const d=await get(`https://api.dailymotion.com/videos?search=${enc(q)}&fields=id,title,thumbnail_240_url&limit=8`);
+  return{items:need(d.list.map(v=>({id:v.id,title:v.title,img:v.thumbnail_240_url})))}},
+ async archive(q){const d=await get(`https://archive.org/advancedsearch.php?q=${enc(`mediatype:movies AND (${q})`)}&fl[]=identifier&fl[]=title&rows=8&output=json`);
+  return{items:need(d.response.docs.map(v=>({id:v.identifier,title:String(v.title||v.identifier),img:`https://archive.org/services/img/${enc(v.identifier)}`})))}}};
+const NEWS=['https://feeds.bbci.co.uk/news/world/rss.xml','https://rss.nytimes.com/services/xml/rss/nyt/World.xml','https://www.france24.com/fr/rss','https://rss.dw.com/xml/rss-de-all'];
+function section(title){
+ const s=document.createElement('section'),h=document.createElement('h2'),p=document.createElement('div'),r=document.createElement('div');
+ h.textContent=title;p.className='st';p.textContent='Searching…';r.className='row';s.append(h,p,r);$('out').append(s);
+ return{row:r,set(ok,t){p.className='st '+(ok?'ok':'bad');p.textContent=t}}}
+let run=0;
+async function search(q){
+ const me=++run;$('out').replaceChildren();
+ const jobs=Object.keys(SEARCH).map(async site=>{
+  const s=section(NAME[site]);
+  try{const r=await SEARCH[site](q);if(me!==run)return;
+   s.set(true,'Search works'+(r.via?` (through ${r.via})`:''));
+   r.items.slice(0,4).forEach(i=>{i.site=site;const b=document.createElement('button'),im=new Image(),t=document.createElement('span');
+    b.type='button';b.className='card';im.alt='';im.loading='lazy';im.src=i.img;t.textContent=i.title;b.append(im,t);b.onclick=()=>play(i);s.row.append(b)})}
+  catch(e){s.set(false,'Search blocked or failed: '+(e.name==='AbortError'?'no answer':e.message));
+   if(site==='youtube'){const v={site,id:'aqz-KE-bpKQ',title:'Big Buck Bunny'},b=document.createElement('button'),t=document.createElement('span');
+    b.type='button';b.className='card';t.textContent='Play a sample YouTube video';b.append(t);b.onclick=()=>play(v);s.row.append(b)}}});
+ const n=section('News headlines');
+ jobs.push(Promise.all(NEWS.map(async u=>{try{await get(u,true);return null}catch{return new URL(u).host}})).then(x=>{
+  const bad=x.filter(Boolean);n.set(!bad.length,bad.length?`${NEWS.length-bad.length} of ${NEWS.length} readable. Blocked: ${bad.join(', ')}`:'All readable')}));
+ await Promise.all(jobs);
+}
+function parse(raw){
+ let u;try{u=new URL(/^https?:/i.test(raw)?raw:'https://'+raw)}catch{return null}
+ const h=u.hostname.replace(/^(www|m)\./,''),p=u.pathname.split('/').filter(Boolean),mk=(site,id,x)=>id?{site,id,title:raw,...x}:null;
+ if(h==='youtu.be')return mk('youtube',p[0]);
+ if(h==='youtube.com')return mk('youtube',u.searchParams.get('v')||(['shorts','embed','live'].includes(p[0])?p[1]:null));
+ if(h==='dai.ly')return mk('dailymotion',p[0]);
+ if(h==='dailymotion.com')return mk('dailymotion',p[0]==='video'?p[1]:null);
+ if(h==='archive.org')return mk('archive',['details','embed'].includes(p[0])?p[1]:null);
+ if(p[0]==='w'&&p[1]!=='p')return mk('peertube',p[1],{host:u.host});
+ if(p[0]==='videos'&&['watch','embed'].includes(p[1]))return mk('peertube',p[2],{host:u.host});
+ return null}
+$('paste').onsubmit=e=>{e.preventDefault();const v=parse($('link').value.trim());
+ if(v)play(v);else $('now').textContent='This link is not a YouTube, PeerTube, Dailymotion or Archive video.'};
+$('find').onsubmit=e=>{e.preventDefault();const q=$('q').value.trim();if(q)search(q)};
+search($('q').value);
+</script></body></html>
