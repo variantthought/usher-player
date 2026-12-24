@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <base href="/usher-player/app/">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="description" content="Usher: one player for YouTube, PeerTube, Odysee, Twitch and Internet Archive.">
+  <meta name="theme-color" content="#000000">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+  <link rel="manifest" href="manifest.json">
+  <title>Usher Web</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #000; color: #fff; overflow: hidden;
+      font-family: system-ui, sans-serif; }
+    #loading { position: fixed; inset: 0; display: grid; place-items: center; color: #ffc107; font-size: 18px; }
+    #keep { position: fixed; z-index: 2147483647; left: 12px; right: 12px; bottom: 92px; max-width: 520px;
+      margin: 0 auto; padding: 14px 16px; background: #1e1e1e; border: 1px solid #ffc107; border-radius: 12px;
+      font-size: 15px; line-height: 1.45; }
+    #keep[hidden] { display: none; }
+    #keep button { display: block; margin: 10px 0 0 auto; padding: 9px 18px; border: 0; border-radius: 8px;
+      background: #ffc107; color: #111; font: inherit; font-weight: 600; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div id="loading">Loading Usher…</div>
+  <div id="keep" role="status" hidden>
+    Your history and preferences are saved in this browser only. Refreshing the page keeps them.
+    Clearing the browser's data, or using a private window, erases them.
+    To keep a copy, use Library &gt; Export JSON Backup.
+    <button id="keep-ok" type="button">Got it</button>
+  </div>
+  <script src="web_shell.js" defer></script>
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>
