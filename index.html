@@ -16,6 +16,13 @@ p{margin:4px 0 14px;color:#b9b9b9}
 #stage iframe{width:100%;height:100%;border:0}
 #now{min-height:24px;margin:8px 0 14px;overflow-wrap:anywhere}
 form{display:flex;gap:8px;margin:0 0 10px;flex-wrap:wrap}
+input::placeholder{color:#a8a8a8;opacity:1}
+#past{display:flex;flex-wrap:wrap;gap:8px}
+.chip{display:flex;border:1px solid #555;border-radius:999px;background:#1b1b1b;overflow:hidden;max-width:100%}
+.chip button{background:none;border:0;color:#fff;padding:9px 6px 9px 14px;font-size:15px;overflow-wrap:anywhere;text-align:left}
+.chip button+button{color:#b9b9b9;padding:9px 13px 9px 7px}
+.chip button:hover{color:#ffc107}.chip button:focus-visible{outline-offset:-3px;border-radius:999px}
+#sug{margin-top:10px;font-size:15px;color:#b9b9b9;overflow-wrap:anywhere}
 input{flex:1 1 220px;min-width:0;padding:11px;border-radius:8px;border:1px solid #555;background:#1b1b1b;color:#fff;font:inherit}
 button{font:inherit;cursor:pointer}
 form button{padding:11px 18px;border:0;border-radius:8px;background:#ffc107;color:#111;font-weight:600}
@@ -35,7 +42,9 @@ section{margin:22px 0}h2{font-size:18px;margin:0}
 <div id="stage">Choose a video below</div>
 <div id="now" aria-live="polite"></div>
 <form id="paste"><input id="link" aria-label="Video link" placeholder="Paste a video link"><button>Play</button></form>
-<form id="find"><input id="q" aria-label="Search" value="nature documentary"><button>Search</button></form>
+<form id="find"><input id="q" type="search" enterkeyhint="search" autocomplete="off" aria-label="Preferred topic" placeholder="Preferred topic"><button>Search</button></form>
+<div id="past" aria-label="Past topics"></div>
+<div id="sug"></div>
 <div id="out"></div>
 </main>
 <script>
@@ -112,6 +121,18 @@ function parse(raw){
  return null}
 $('paste').onsubmit=e=>{e.preventDefault();const v=parse($('link').value.trim());
  if(v)play(v);else $('now').textContent='This link is not a YouTube, PeerTube, Dailymotion or Archive video.'};
-$('find').onsubmit=e=>{e.preventDefault();const q=$('q').value.trim();if(q)search(q)};
-search($('q').value);
+// Past topics stay in this browser only.
+const KEY='usher.web.topics';let topics=[];
+try{const t=JSON.parse(localStorage.getItem(KEY));if(Array.isArray(t))topics=t.filter(x=>typeof x==='string').slice(0,8)}catch{}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(topics))}catch{}};
+function drawPast(){$('past').replaceChildren(...topics.map(t=>{
+ const c=document.createElement('div'),a=document.createElement('button'),x=document.createElement('button');
+ c.className='chip';a.type=x.type='button';a.textContent=t;x.textContent='✕';x.setAttribute('aria-label','Remove '+t);
+ a.onclick=()=>go(t);x.onclick=()=>{topics=topics.filter(y=>y!==t);save();drawPast()};c.append(a,x);return c}))}
+function go(q){topics=[q,...topics.filter(t=>t.toLowerCase()!==q.toLowerCase())].slice(0,8);save();drawPast();
+ $('q').value='';$('sug').textContent=`Results for: ${q}`;search(q)}
+$('find').onsubmit=e=>{e.preventDefault();const q=$('q').value.trim();if(q){$('q').blur();go(q)}};
+drawPast();
+if(topics.length){$('sug').textContent=`Suggested from your past topics: "${topics[0]}"`;search(topics[0])}
+else{$('sug').textContent='Sample videos. Type a topic you like to see your own.';search('nature documentary')}
 </script></body></html>
