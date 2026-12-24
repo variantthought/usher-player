@@ -117,7 +117,7 @@ class ProVisionScreen extends StatelessWidget {
           const SizedBox(height: 14),
           const Center(
             child: Text(
-              'Usher Free v1.0.4 (CC 0.0.3) • com.usherplayer',
+              'Usher Free v1.0.4.1 (CC 0.0.3) • com.usherplayer',
               style: TextStyle(
                 color: Colors.white38,
                 fontSize: 11.5,
