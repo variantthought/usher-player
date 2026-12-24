@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../core/models/video_item.dart';
 import '../../core/services/ai_content_detector.dart';
@@ -38,12 +39,16 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   List<VideoItem> _items = [];
 
   /// Every video already shown in this Feed, across cycles and Load More pages.
-  /// Replaced on refresh, so new Feeds start clean.
+  /// Replaced on refresh; [LocalLibrary.wasShownInFeed] covers earlier Feeds.
   Set<String> _seenVideoIds = <String>{};
 
   /// Set while the "All" Feed runs the 12-card cycle; null for searches,
   /// single-provider chips and the starter Feed.
   FeedCycleSession? _feedCycle;
+
+  /// False while another tab covers the Feed, which stays built underneath.
+  bool _isTabVisible = true;
+  Timer? _feedMemorySaveTimer;
   final Set<String> _boostedUrls = <String>{};
   final Set<String> _dismissedUrls = <String>{};
   bool _isLoading = true;
@@ -205,6 +210,9 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     });
 
     try {
+      // Favorites, topics and the Feed's memory must be loaded first.
+      await widget.library.init();
+      if (!mounted || generation != _loadGeneration) return;
       final queryText = (explicitQuery ?? _searchController.text).trim();
       final isFreshBrowse =
           queryText.isEmpty && !_recommendationService.hasLocalTasteSignals;
@@ -243,13 +251,32 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
 
       final seenVideoIds = <String>{};
       if (_selectedPlatform == 'all' && queryText.isEmpty && !isFreshBrowse) {
-        final cycle = _recommendationService.startFeedCycle(
-          seenVideoIds: seenVideoIds,
-          connectedPeerTubeHosts: connectedHosts,
-          fetchExtraTier2: fetchExtraTier2,
-          isAllowed: (item) => !_dismissedUrls.contains(item.originalUrl),
-        );
-        final firstPage = await cycle.nextPage();
+        var skippedShown = false;
+        bool wasShown(VideoItem item) {
+          final shown = widget.library.wasShownInFeed(
+            LocalRecommendationService.videoIdentityKeys(item),
+          );
+          if (shown) skippedShown = true;
+          return shown;
+        }
+
+        FeedCycleSession startCycle({required bool skipShown}) =>
+            _recommendationService.startFeedCycle(
+              seenVideoIds: seenVideoIds,
+              connectedPeerTubeHosts: connectedHosts,
+              fetchExtraTier2: fetchExtraTier2,
+              isAllowed: (item) =>
+                  !_dismissedUrls.contains(item.originalUrl) &&
+                  !(skipShown && wasShown(item)),
+            );
+        var cycle = startCycle(skipShown: true);
+        var firstPage = await cycle.nextPage();
+        if (!mounted || generation != _loadGeneration) return;
+        if (firstPage.isEmpty && skippedShown) {
+          // Nothing new right now: older videos are better than an empty Feed.
+          cycle = startCycle(skipShown: false);
+          firstPage = await cycle.nextPage();
+        }
         if (!mounted || generation != _loadGeneration) return;
         _lastFeedConfigSignature = _computeFeedConfigSignature();
         setState(() {
@@ -769,18 +796,41 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     );
   }
 
+  /// Remembers a card of the "All" Feed once it is drawn, so videos the user
+  /// never scrolled to can still come up later.
+  void _rememberShown(VideoItem item) {
+    if (_feedCycle == null || !_isTabVisible) return;
+    final keys = LocalRecommendationService.videoIdentityKeys(item);
+    if (!widget.library.markShownInFeed(keys)) return;
+    _feedMemorySaveTimer?.cancel();
+    _feedMemorySaveTimer = Timer(const Duration(seconds: 2), _saveFeedMemory);
+  }
+
+  Future<void> _saveFeedMemory() async {
+    try {
+      await widget.library.saveFeedMemory();
+    } catch (_) {
+      // The Feed still works; these videos may just come back after a restart.
+    }
+  }
+
   void _handleCardTap(VideoItem item) {
     widget.onPlayVideo(item);
   }
 
   @override
   void dispose() {
+    if (_feedMemorySaveTimer?.isActive ?? false) {
+      _feedMemorySaveTimer!.cancel();
+      _saveFeedMemory();
+    }
     _searchController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    _isTabVisible = Visibility.of(context);
     final showTwitchChip = _canShowTwitchInFeed;
     final showYouTubeChip = widget.library.isProviderEnabled('youtube');
     final showPeerTubeChip = widget.library.isProviderEnabled('peertube');
@@ -1178,6 +1228,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   }
 
   Widget _buildVideoCard(VideoItem item, {bool isGridCard = false}) {
+    _rememberShown(item);
     final badge = _badgeStyle(item);
     final formatTag = _formatTagStyle(item);
     final durationLabel = _formatDuration(item);

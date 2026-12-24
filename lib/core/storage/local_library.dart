@@ -143,6 +143,10 @@ class BlockedChannel {
 class LocalLibrary {
   static const int _maxHistoryEntries = 200;
   static const int _maxTopicEntries = 50;
+  static const int _maxFeedMemoryEntries = 3000;
+
+  /// How long the "All" Feed avoids a video after showing it.
+  static const Duration feedMemoryWindow = Duration(days: 30);
 
   static const String startTabFeed = 'feed';
   static const String startTabPlayer = 'player';
@@ -172,7 +176,11 @@ class LocalLibrary {
   bool _buzzSeedEnabled = true;
   bool _starterBannerDismissed = false;
   int _explicitInteractionCount = 0;
-  bool _loaded = false;
+
+  /// Identity key of each video shown in the "All" Feed, with the time it was
+  /// shown (milliseconds since epoch), oldest first.
+  final Map<String, int> _feedMemory = {};
+  Future<void>? _initFuture;
 
   List<VideoItem> get bookmarks => List.unmodifiable(_bookmarks);
   List<VideoItem> get history => List.unmodifiable(_history);
@@ -269,8 +277,9 @@ class LocalLibrary {
 
   String? _webMemorySnapshot;
 
-  Future<void> init() async {
-    if (_loaded) return;
+  Future<void> init() => _initFuture ??= _load();
+
+  Future<void> _load() async {
     try {
       final raw = kIsWeb
           ? (await platform_storage.readLibraryJson() ?? _webMemorySnapshot)
@@ -294,8 +303,7 @@ class LocalLibrary {
       _buzzSeedEnabled = true;
       _starterBannerDismissed = false;
       _explicitInteractionCount = 0;
-    } finally {
-      _loaded = true;
+      _feedMemory.clear();
     }
   }
 
@@ -381,10 +389,21 @@ class LocalLibrary {
     _explicitInteractionCount = rawInteractionCount is num
         ? rawInteractionCount.toInt().clamp(0, 1000000)
         : 0;
+
+    _feedMemory.clear();
+    final rawFeedMemory = decoded['feedMemory'];
+    if (rawFeedMemory is Map) {
+      for (final entry in rawFeedMemory.entries) {
+        final shownAt = entry.value;
+        if (shownAt is num) {
+          _feedMemory[entry.key.toString()] = shownAt.toInt();
+        }
+      }
+    }
   }
 
   Future<void> _persist() async {
-    final serialized = exportToJsonString();
+    final serialized = _serialize(includeFeedMemory: true);
     if (kIsWeb) {
       _webMemorySnapshot = serialized;
     }
@@ -756,13 +775,55 @@ class LocalLibrary {
     await _persist();
   }
 
+  /// Clears the watch history and the Feed's memory of shown videos.
   Future<void> clearHistory() async {
     await init();
     _history.clear();
+    _feedMemory.clear();
     await _persist();
   }
 
-  String exportToJsonString() {
+  bool _isRecentlyShown(int? shownAt, DateTime now) =>
+      shownAt != null &&
+      now.millisecondsSinceEpoch - shownAt < feedMemoryWindow.inMilliseconds;
+
+  /// Whether the "All" Feed showed the video with these identity [keys] within
+  /// [feedMemoryWindow].
+  bool wasShownInFeed(Set<String> keys, {DateTime? now}) {
+    if (_feedMemory.isEmpty) return false;
+    final time = now ?? DateTime.now();
+    return keys.any((k) => _isRecentlyShown(_feedMemory[k], time));
+  }
+
+  /// Remembers a shown video by its identity [keys]. Returns false when it was
+  /// already remembered. Call [saveFeedMemory] to keep it across restarts.
+  bool markShownInFeed(Set<String> keys, {DateTime? now}) {
+    final time = now ?? DateTime.now();
+    if (keys.isEmpty || wasShownInFeed(keys, now: time)) return false;
+    // A video ID covers all URL variants, so URLs are kept only without one.
+    final ids = keys.where((k) => !k.startsWith('url:')).toList();
+    for (final key in ids.isEmpty ? keys : ids) {
+      _feedMemory.remove(key);
+      _feedMemory[key] = time.millisecondsSinceEpoch;
+    }
+    return true;
+  }
+
+  Future<void> saveFeedMemory() async {
+    await init();
+    final now = DateTime.now();
+    _feedMemory.removeWhere((_, shownAt) => !_isRecentlyShown(shownAt, now));
+    final excess = _feedMemory.length - _maxFeedMemoryEntries;
+    if (excess > 0) {
+      _feedMemory.keys.take(excess).toList().forEach(_feedMemory.remove);
+    }
+    await _persist();
+  }
+
+  /// The user's backup. Leaves out the Feed's memory of shown videos.
+  String exportToJsonString() => _serialize(includeFeedMemory: false);
+
+  String _serialize({required bool includeFeedMemory}) {
     final payload = {
       'app': 'usher',
       'schemaVersion': 3,
@@ -782,6 +843,7 @@ class LocalLibrary {
       'boostedTopics': _boostedTopics,
       'dislikedTopics': _dislikedTopics,
       'blockedChannels': _blockedChannels.map((c) => c.toJson()).toList(),
+      if (includeFeedMemory) 'feedMemory': _feedMemory,
     };
     return const JsonEncoder.withIndent('  ').convert(payload);
   }

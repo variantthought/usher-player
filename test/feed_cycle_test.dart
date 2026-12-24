@@ -438,6 +438,71 @@ void main() {
     });
   });
 
+  group('Feed memory', () {
+    test('a new Feed leaves out videos shown in an earlier one', () async {
+      final library = _FakeLibrary();
+      bool isNew(VideoItem v) => !library
+          .wasShownInFeed(LocalRecommendationService.videoIdentityKeys(v));
+
+      Future<List<VideoItem>> newFeed() => http.runWithClient(
+            () => LocalRecommendationService(library: library)
+                .startFeedCycle(
+                  seenVideoIds: <String>{},
+                  isAllowed: isNew,
+                  random: Random(7),
+                )
+                .nextPage(),
+            () => MockClient(_FakeWeb().handle),
+          );
+
+      final all = <VideoItem>[];
+      for (var visit = 0; visit < 4; visit++) {
+        final feed = await newFeed();
+        expect(
+          feed.map(_provider).toList(),
+          [..._fullCycle, ..._fullCycle],
+          reason: 'visit $visit',
+        );
+        for (final v in feed) {
+          library.markShownInFeed(
+            LocalRecommendationService.videoIdentityKeys(v),
+          );
+        }
+        all.addAll(feed);
+      }
+      _expectNoRepeats(all);
+    });
+
+    test('forgets a video after 30 days and matches URL variants', () {
+      final library = LocalLibrary();
+      final shownAt = DateTime(2026, 1, 1);
+      const saved = {'url:https://youtu.be/dQw4w9WgXcQ', 'youtube:dQw4w9WgXcQ'};
+      const variant = {'url:https://m.youtube.com/x', 'youtube:dQw4w9WgXcQ'};
+
+      expect(library.markShownInFeed(saved, now: shownAt), isTrue);
+      expect(library.markShownInFeed(variant, now: shownAt), isFalse);
+      expect(
+        library.wasShownInFeed(
+          variant,
+          now: shownAt.add(const Duration(days: 29)),
+        ),
+        isTrue,
+      );
+      expect(
+        library.wasShownInFeed(
+          variant,
+          now: shownAt.add(const Duration(days: 31)),
+        ),
+        isFalse,
+      );
+    });
+
+    test('stays out of the exported backup', () {
+      final library = LocalLibrary()..markShownInFeed({'youtube:dQw4w9WgXcQ'});
+      expect(library.exportToJsonString(), isNot(contains('dQw4w9WgXcQ')));
+    });
+  });
+
   test('videoIdentityKeys matches URL variants of one video', () {
     VideoItem video(String url) => VideoItem(
           id: url,

@@ -4414,7 +4414,8 @@ class FeedCycleSession {
   /// 2 cycles of 12 cards.
   static const int cyclesPerPage = 2;
 
-  static const int _maxFetchRounds = 2;
+  // Extra rounds reach past pages whose videos were all shown on earlier days.
+  static const int _maxFetchRounds = 4;
   static const int _queriesPerRound = 2;
   static const int _blockACardsPerPage = 4;
   // One page uses up to 6 per provider (4 in Block A and 2 in Block B); the
