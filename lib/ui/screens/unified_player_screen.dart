@@ -1671,11 +1671,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     if (item == null || !mounted) return;
 
     if (choice == DontLikeChoice.lessLikeThis) {
-      final keywords = LocalRecommendationService(library: lib)
-          .extractTopicKeywordsForVideo(item);
-      if (keywords.isNotEmpty) {
-        await lib.dislikeTopics(keywords);
-      }
+      await lib.dislikeFamily(
+        LocalRecommendationService(library: lib)
+            .extractWordFamilyForVideo(item),
+      );
       if (!mounted) return;
       setState(() => _isBoostedCurrentVideo = false);
       widget.onLibraryChanged?.call();
