@@ -2060,10 +2060,13 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           if (entry['private']?.toString().toLowerCase() == 'true') continue;
           final name = entry['name']?.toString() ?? '';
           final lower = name.toLowerCase();
-          if (lower.endsWith('.mp4')) {
+          // Prefer the copy Archive makes for streaming (.ia.mp4): it starts
+          // sooner than the original upload.
+          if (lower.endsWith('.ia.mp4')) {
             mp4File = name;
-            if (!lower.contains('.ia.mp4')) break;
+            break;
           }
+          if (lower.endsWith('.mp4')) mp4File ??= name;
         }
 
         if (mp4File != null && mp4File.isNotEmpty) {
@@ -3973,10 +3976,10 @@ class _IsolatedArchiveEmbedPlayerState
 
   void _startLoadWatchdog() {
     _loadWatchdog?.cancel();
-    _loadWatchdog = Timer(const Duration(seconds: 10), () {
+    _loadWatchdog = Timer(const Duration(seconds: 25), () {
       if (!mounted || _isPlayerReady || _isRestricted) return;
       _triggerRestriction(
-        'Internet Archive playback timed out or was blocked inside Usher. Tap Open in Browser to watch externally.',
+        'Internet Archive is not sending this video. Tap Open in Browser to watch externally.',
       );
     });
   }
@@ -3993,7 +3996,13 @@ class _IsolatedArchiveEmbedPlayerState
         return;
       }
       if (event == 'progress') {
-        widget.onPlaybackProgress?.call(PlaybackProgress.fromBridge(data));
+        final progress = PlaybackProgress.fromBridge(data);
+        if (_isRestricted &&
+            progress.isPlaying &&
+            (progress.position ?? Duration.zero) > Duration.zero) {
+          setState(() => _isRestricted = false);
+        }
+        widget.onPlaybackProgress?.call(progress);
         return;
       }
       if (event == 'restricted') {

@@ -111,7 +111,7 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
         uri,
         httpHeaders: kIsWeb ? const <String, String>{} : headers,
       );
-      await videoCtrl.initialize().timeout(const Duration(seconds: 12));
+      await videoCtrl.initialize().timeout(const Duration(seconds: 30));
 
       if (!mounted || _isRestricted) {
         await videoCtrl.dispose();
@@ -136,6 +136,11 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
         if (val.position > Duration.zero) {
           _hasProgressed = true;
           _stallWatchdog?.cancel();
+          // A slow film can start after the "blocked" message went up. Show the
+          // picture again, so it never plays as sound behind the message.
+          if (_isRestricted && val.isPlaying && !val.hasError) {
+            setState(() => _isRestricted = false);
+          }
         }
         if (val.hasError) {
           _handleFailure(
@@ -218,7 +223,7 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
       });
 
       // Guard against streams that initialize headers but stall on a black frame.
-      _stallWatchdog = Timer(const Duration(seconds: 10), () {
+      _stallWatchdog = Timer(const Duration(seconds: 30), () {
         if (!mounted || _hasProgressed || _isRestricted) return;
         final val = _videoController?.value;
         if (val == null ||
