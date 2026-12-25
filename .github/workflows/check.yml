@@ -16,3 +16,14 @@ jobs:
       - run: flutter analyze --no-fatal-infos --no-fatal-warnings
       - if: always()
         run: flutter test
+      - if: always()
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: base
+      - if: always()
+        run: |
+          python3 tool_tmp/patch.py test/free_v1_upgrades_test.dart
+          flutter test -r expanded test/free_v1_upgrades_test.dart 2>&1 | sed 's/^/NEWCODE /' || true
+          mv base /tmp/base && cp test/free_v1_upgrades_test.dart /tmp/base/test/ && cd /tmp/base && flutter pub get >/dev/null
+          flutter test -r expanded test/free_v1_upgrades_test.dart 2>&1 | sed 's/^/OLDCODE /' || true
