@@ -3,6 +3,7 @@ import 'package:usher_player/core/models/video_item.dart';
 import 'package:usher_player/core/services/local_recommendation_service.dart';
 import 'package:usher_player/core/services/word_families.dart';
 import 'package:usher_player/core/storage/local_library.dart';
+import 'package:usher_player/router/player_router.dart';
 
 VideoItem _video(String title, [int n = 0]) => VideoItem(
       id: 'v$n',
