@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/models/video_item.dart';
+import '../../core/services/source_health.dart';
 import '../../core/storage/local_library.dart';
 import '../../providers/peertube_provider.dart';
 import '../widgets/usher_network_thumbnail.dart';
@@ -24,6 +25,12 @@ class LibraryScreen extends StatefulWidget {
   @override
   State<LibraryScreen> createState() => _LibraryScreenState();
 }
+
+/// Shown when Odysee is turned on, and under its switch.
+final String odyseeWarning = isHostedWeb
+    ? "Odysee's feed is not available on the web version. "
+        'You can still paste an Odysee link.'
+    : 'Odysee videos can be slow to start, and some may not play.';
 
 class _LibraryScreenState extends State<LibraryScreen>
     with SingleTickerProviderStateMixin {
@@ -229,6 +236,14 @@ class _LibraryScreenState extends State<LibraryScreen>
     await widget.library.setProviderEnabled(key, enabled);
     if (!mounted) return;
     setState(() {});
+    if (key == 'odysee' && enabled) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(odyseeWarning),
+          duration: const Duration(seconds: 6),
+        ),
+      );
+    }
     widget.onPreferencesChanged?.call();
   }
 
@@ -258,6 +273,67 @@ class _LibraryScreenState extends State<LibraryScreen>
           : null,
       value: enabled,
       onChanged: (val) => _setProviderEnabled(providerKey, val),
+    );
+  }
+
+  Widget _buildSourceHealthCard() {
+    final log = widget.library.sourceHealthLog;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1A1A1A),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.white12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Source Health',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'When a source gave no videos, and why. Stays on this device.',
+            style: TextStyle(color: Colors.white60, fontSize: 12.5),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            log.isEmpty ? 'No problems recorded.' : log.take(8).join('\n'),
+            style: const TextStyle(
+              color: Colors.white70,
+              fontSize: 12,
+              height: 1.5,
+            ),
+          ),
+          if (log.isNotEmpty)
+            Row(
+              children: [
+                TextButton(
+                  onPressed: () async {
+                    await Clipboard.setData(ClipboardData(text: log.join('\n')));
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Source Health copied')),
+                    );
+                  },
+                  child: const Text('Copy'),
+                ),
+                TextButton(
+                  onPressed: () async {
+                    await widget.library.clearSourceHealth();
+                    if (mounted) setState(() {});
+                  },
+                  child: const Text('Clear'),
+                ),
+              ],
+            ),
+        ],
+      ),
     );
   }
 
@@ -747,6 +823,7 @@ class _LibraryScreenState extends State<LibraryScreen>
               _buildProviderSwitchTile(
                 providerKey: 'odysee',
                 title: 'Odysee',
+                subtitle: odyseeWarning,
               ),
               _buildProviderSwitchTile(
                 providerKey: 'archive',
@@ -761,6 +838,9 @@ class _LibraryScreenState extends State<LibraryScreen>
             ],
           ),
         ),
+        const SizedBox(height: 14),
+
+        _buildSourceHealthCard(),
         const SizedBox(height: 14),
 
         // 3. Taste & Blocked Channels
@@ -936,7 +1016,7 @@ class _LibraryScreenState extends State<LibraryScreen>
         const SizedBox(height: 16),
         const Center(
           child: Text(
-            'Usher Free v1.0.4.4 (CC 0.0.3) • Apache 2.0',
+            'Usher Free v1.0.4.5 (CC 0.0.3) • Apache 2.0',
             style: TextStyle(
               color: Colors.white38,
               fontSize: 11.5,

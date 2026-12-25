@@ -8,6 +8,7 @@ import '../../router/player_router.dart';
 import '../models/video_item.dart';
 import '../storage/local_library.dart';
 import 'ai_content_detector.dart';
+import 'source_health.dart';
 import 'word_families.dart';
 
 class LocalRecommendationService {
@@ -137,13 +138,16 @@ class LocalRecommendationService {
   static final RegExp _quotedPhraseRegex = RegExp(r'["“]([^"”]+)["”]');
 
   final LocalLibrary library;
-  final OdyseeProvider _odyseeProvider;
+  final SourceHealth health;
+  late final OdyseeProvider _odyseeProvider;
   List<String>? _cachedDynamicInvidious;
 
   LocalRecommendationService({
     required this.library,
     OdyseeProvider? odyseeProvider,
-  }) : _odyseeProvider = odyseeProvider ?? OdyseeProvider();
+  }) : health = SourceHealth() {
+    _odyseeProvider = odyseeProvider ?? OdyseeProvider(health: health);
+  }
 
   Map<String, String> get _headers => const {
         'User-Agent': _browserUserAgent,
@@ -409,6 +413,10 @@ class LocalRecommendationService {
 
     return capped;
   }
+
+  /// The source a Feed card counts for: `youtube`, `peertube`, `odysee`,
+  /// `archive` or `twitch`.
+  static String sourceKeyOf(VideoItem item) => _providerBucketKey(item);
 
   static String _providerBucketKey(VideoItem item) {
     if (item.instanceHost == 'archive.org' ||
@@ -1335,7 +1343,12 @@ class LocalRecommendationService {
             page: page,
           );
         case 'odysee':
-          return _odyseeProvider.searchVideos(query, limit: limit, page: page);
+          return _odyseeProvider.searchVideos(
+            query,
+            limit: limit,
+            page: page,
+            holdNewUploads: true,
+          );
         case 'archive':
           return _searchInternetArchive(
             query,
@@ -1958,7 +1971,11 @@ class LocalRecommendationService {
     if ((normalizedFilter == 'all' || normalizedFilter == 'odysee') &&
         library.isProviderEnabled('odysee')) {
       futures.add(
-        _odyseeProvider.fetchRecentVideos(limit: limit, page: page),
+        _odyseeProvider.fetchRecentVideos(
+          limit: limit,
+          page: page,
+          holdNewUploads: true,
+        ),
       );
     }
     if ((normalizedFilter == 'all' || normalizedFilter == 'archive') &&
@@ -2047,6 +2064,8 @@ class LocalRecommendationService {
           upstreamQuery,
           limit: limit,
           page: page,
+          // A search the user typed shows everything.
+          holdNewUploads: recentOnly,
         ),
       );
     }
@@ -2091,9 +2110,16 @@ class LocalRecommendationService {
   Future<List<VideoItem>> _guardProvider(
     Future<List<VideoItem>> Function() run, {
     Duration timeout = const Duration(seconds: 15),
+    String? source,
   }) async {
     try {
-      return await run().timeout(timeout, onTimeout: () => const <VideoItem>[]);
+      return await run().timeout(
+        timeout,
+        onTimeout: () {
+          if (source != null) health.failed(source, 'too slow');
+          return const <VideoItem>[];
+        },
+      );
     } catch (_) {
       return const <VideoItem>[];
     }
@@ -2113,7 +2139,10 @@ class LocalRecommendationService {
     required String query,
     required int page,
   }) async {
-    final mirrorItems = await _guardProvider(mirrorFetch);
+    final mirrorItems = await _guardProvider(
+      mirrorFetch,
+      source: 'youtube',
+    );
     if (mirrorItems.isNotEmpty || page > 1) return mirrorItems;
 
     final favorites = library.favoriteChannels
@@ -3440,6 +3469,7 @@ class LocalRecommendationService {
     bool Function(VideoItem item)? isNew,
   }) async {
     var repeated = const <VideoItem>[];
+    void onAnswer() => health.answered('youtube');
     Future<List<VideoItem>> firstUseful(List<Future<List<VideoItem>>> batch) {
       return _firstNonEmpty([
         for (final future in batch)
@@ -3460,10 +3490,17 @@ class LocalRecommendationService {
               limit: limit,
               page: page,
               sortByDate: sortByDate,
+              onAnswer: onAnswer,
             ),
           ),
       ..._pipedInstances.take(3).map(
-            (b) => _queryPipedMirror(b, query, limit: limit, page: page),
+            (b) => _queryPipedMirror(
+              b,
+              query,
+              limit: limit,
+              page: page,
+              onAnswer: onAnswer,
+            ),
           ),
     ];
     final primaryResult = await firstUseful(primaryBatch);
@@ -3479,10 +3516,17 @@ class LocalRecommendationService {
               limit: limit,
               page: page,
               sortByDate: sortByDate,
+              onAnswer: onAnswer,
             ),
           ),
       ..._pipedInstances.skip(3).map(
-            (b) => _queryPipedMirror(b, query, limit: limit, page: page),
+            (b) => _queryPipedMirror(
+              b,
+              query,
+              limit: limit,
+              page: page,
+              onAnswer: onAnswer,
+            ),
           ),
       ...dynamicInvidious.map(
             (b) => _queryInvidiousMirror(
@@ -3491,10 +3535,14 @@ class LocalRecommendationService {
               limit: limit,
               page: page,
               sortByDate: sortByDate,
+              onAnswer: onAnswer,
             ),
           ),
     ];
     final fallbackResult = await firstUseful(fallbackBatch);
+    if (fallbackResult.isEmpty && !health.hasAnswered('youtube')) {
+      health.failed('youtube', 'no helper site answered');
+    }
     // Every mirror repeats this page: return it so the caller moves past it.
     return fallbackResult.isNotEmpty ? fallbackResult : repeated;
   }
@@ -3566,6 +3614,7 @@ class LocalRecommendationService {
     String query, {
     int limit = providerPageLimit,
     int page = 1,
+    void Function()? onAnswer,
   }) async {
     final encoded = Uri.encodeQueryComponent(query);
     try {
@@ -3588,6 +3637,7 @@ class LocalRecommendationService {
 
       final decoded = jsonDecode(res.body);
       if (decoded is Map<String, dynamic>) {
+        if (decoded['items'] is List) onAnswer?.call();
         final nextPage = decoded['nextpage']?.toString().trim();
         if (nextPage != null && nextPage.isNotEmpty) {
           _pipedNextPageTokens[_pipedTokenKey(base, query, page + 1)] =
@@ -3662,6 +3712,7 @@ class LocalRecommendationService {
     int limit = providerPageLimit,
     int page = 1,
     bool sortByDate = false,
+    void Function()? onAnswer,
   }) async {
     final encoded = Uri.encodeQueryComponent(query);
     final safePage = page < 1 ? 1 : page;
@@ -3677,6 +3728,7 @@ class LocalRecommendationService {
 
       final items = jsonDecode(res.body);
       if (items is! List) return const [];
+      onAnswer?.call();
 
       return _parseInvidiousVideoList(items, limit: limit);
     } catch (_) {
@@ -3728,8 +3780,11 @@ class LocalRecommendationService {
       final res = await http
           .get(sepiaUri, headers: _headers)
           .timeout(const Duration(seconds: 7));
-      if (res.statusCode == 200) {
+      if (res.statusCode != 200) {
+        health.failed('peertube', SourceHealth.reasonForStatus(res.statusCode));
+      } else {
         final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+        health.answered('peertube');
         final data = decoded['data'] as List<dynamic>? ?? const [];
         for (final raw in data) {
           final item = _parsePeerTubeSearchItem(raw, fallbackHost: '');
@@ -3739,7 +3794,9 @@ class LocalRecommendationService {
           if (results.length >= limit) return results;
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      health.failed('peertube', SourceHealth.reasonFor(e));
+    }
 
     if (results.isNotEmpty) return results;
 
@@ -3779,6 +3836,7 @@ class LocalRecommendationService {
           if (res.statusCode != 200) return const <VideoItem>[];
 
           final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+          health.answered('peertube');
           final data = decoded['data'] as List<dynamic>? ?? const [];
 
           final hostItems = <VideoItem>[];
@@ -3958,13 +4016,21 @@ class LocalRecommendationService {
       final res = await http
           .get(uri, headers: _headers)
           .timeout(const Duration(seconds: 8));
-      if (res.statusCode != 200) return const [];
+      if (res.statusCode != 200) {
+        health.failed('archive', SourceHealth.reasonForStatus(res.statusCode));
+        return const [];
+      }
 
       final decoded = jsonDecode(res.body);
-      if (decoded is! Map<String, dynamic>) return const [];
-
-      final response = decoded['response'] as Map<String, dynamic>?;
-      final docs = response?['docs'] as List<dynamic>? ?? const [];
+      final response = decoded is Map<String, dynamic>
+          ? decoded['response'] as Map<String, dynamic>?
+          : null;
+      if (response == null) {
+        health.failed('archive', 'unexpected answer');
+        return const [];
+      }
+      health.answered('archive');
+      final docs = response['docs'] as List<dynamic>? ?? const [];
 
       final results = <VideoItem>[];
       for (final raw in docs) {
@@ -4008,7 +4074,8 @@ class LocalRecommendationService {
         if (results.length >= rows) break;
       }
       return results;
-    } catch (_) {
+    } catch (e) {
+      health.failed('archive', SourceHealth.reasonFor(e));
       return const [];
     }
   }
@@ -4265,6 +4332,7 @@ class LocalRecommendationService {
           query,
           limit: perProviderLimit,
           page: page,
+          holdNewUploads: true,
         ),
       );
     }
@@ -4494,10 +4562,20 @@ class FeedCycleSession {
       interest: [_randomTopics, _randomDiscovery],
       seenVideoIds: _seenVideoIds,
       channelCounts: _channelCounts,
-      cycles: cyclesPerPage,
+      cycles: _cyclesForPage(),
       favorites: _library.favoriteChannels,
       isEligible: isEligible,
     );
+  }
+
+  /// More cycles when a source does not answer, so the others keep the page
+  /// about as long as usual.
+  int _cyclesForPage() {
+    final enabled = _enabledProviders.toList();
+    final failures = _service.health.failures;
+    final working = enabled.where((p) => !failures.containsKey(p)).length;
+    if (working == 0 || working == enabled.length) return cyclesPerPage;
+    return min((cyclesPerPage * enabled.length / working).ceil(), 6);
   }
 
   bool _hasCards(Map<String, List<VideoItem>> pools) {

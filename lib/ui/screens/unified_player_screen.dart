@@ -1759,6 +1759,23 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     );
   }
 
+  void _showOdyseeNoticeOnce() {
+    final library = widget.library;
+    if (library == null) return;
+    library.init().then((_) {
+      if (!mounted || library.odyseeNoticeShown) return;
+      library.markOdyseeNoticeShown().catchError((_) {});
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Odysee videos can be slow to start, and some may not play.',
+          ),
+          duration: Duration(seconds: 6),
+        ),
+      );
+    });
+  }
+
   Future<void> _loadUrl(
     String rawInput, {
     VideoItem? seedItem,
@@ -1771,6 +1788,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     final isArchiveOrg = route.platform == VideoPlatform.unknown &&
         _isArchiveOrgDetailsUrl(route.originalUrl);
     final nonce = ++_loadNonce;
+    if (route.platform == VideoPlatform.odysee) _showOdyseeNoticeOnce();
 
     final matchingSeed = (seedItem != null &&
             (seedItem.originalUrl.trim() == route.originalUrl ||

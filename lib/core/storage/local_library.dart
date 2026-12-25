@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import '../../router/player_router.dart';
+import '../services/source_health.dart';
 import '../services/word_families.dart';
 import '../models/video_item.dart';
 import '../services/caption_language.dart';
@@ -145,6 +146,7 @@ class LocalLibrary {
   static const int _maxHistoryEntries = 200;
   static const int _maxTopicEntries = 50;
   static const int _maxFeedMemoryEntries = 3000;
+  static const int _maxHealthLines = 100;
 
   /// How long the "All" Feed avoids a video after showing it.
   static const Duration feedMemoryWindow = Duration(days: 30);
@@ -169,9 +171,18 @@ class LocalLibrary {
   /// Taps on "Less Like This" per disliked topic. A topic not listed has 1.
   final Map<String, int> _dislikeStrengths = {};
   List<BlockedChannel> _blockedChannels = [];
-  Map<String, bool> _enabledProviders = Map<String, bool>.from(
-    defaultEnabledProviders,
-  );
+  Map<String, bool> _enabledProviders = _initialProviders();
+
+  /// Odysee starts off on the hosted web player, where its feed is refused.
+  static Map<String, bool> _initialProviders() => {
+        ...defaultEnabledProviders,
+        if (isHostedWeb) 'odysee': false,
+      };
+
+  /// "Source Health": one line per Feed load in which a source gave nothing,
+  /// newest first. Stays on the device and out of the backup.
+  List<String> _sourceHealthLog = [];
+  bool _odyseeNoticeShown = false;
   String _defaultStartTab = startTabFeed;
   bool _includeShorts = true;
   bool _hideWatchedInFeed = false;
@@ -193,6 +204,8 @@ class LocalLibrary {
   List<String> get boostedTopics => List.unmodifiable(_boostedTopics);
   List<String> get dislikedTopics => List.unmodifiable(_dislikedTopics);
   int dislikeStrength(String topic) => _dislikeStrengths[topic] ?? 1;
+  List<String> get sourceHealthLog => List.unmodifiable(_sourceHealthLog);
+  bool get odyseeNoticeShown => _odyseeNoticeShown;
   List<BlockedChannel> get blockedChannels =>
       List.unmodifiable(_blockedChannels);
   Map<String, bool> get enabledProviders =>
@@ -241,6 +254,27 @@ class LocalLibrary {
     await init();
     if (_buzzSeedEnabled == enabled) return;
     _buzzSeedEnabled = enabled;
+    await _persist();
+  }
+
+  Future<void> addSourceHealth(List<String> lines) async {
+    if (lines.isEmpty) return;
+    await init();
+    _sourceHealthLog =
+        [...lines, ..._sourceHealthLog].take(_maxHealthLines).toList();
+    await _persist();
+  }
+
+  Future<void> clearSourceHealth() async {
+    await init();
+    _sourceHealthLog = [];
+    await _persist();
+  }
+
+  Future<void> markOdyseeNoticeShown() async {
+    await init();
+    if (_odyseeNoticeShown) return;
+    _odyseeNoticeShown = true;
     await _persist();
   }
 
@@ -300,7 +334,7 @@ class LocalLibrary {
       _dislikedTopics = [];
       _dislikeStrengths.clear();
       _blockedChannels = [];
-      _enabledProviders = Map<String, bool>.from(defaultEnabledProviders);
+      _enabledProviders = _initialProviders();
       _defaultStartTab = startTabFeed;
       _includeShorts = true;
       _hideWatchedInFeed = false;
@@ -382,7 +416,7 @@ class LocalLibrary {
             (c.channelId != null && c.channelId!.isNotEmpty))
         .toList();
 
-    _enabledProviders = Map<String, bool>.from(defaultEnabledProviders);
+    _enabledProviders = _initialProviders();
     final rawProviders = decoded['enabledProviders'];
     if (rawProviders is Map) {
       for (final entry in rawProviders.entries) {
@@ -393,6 +427,11 @@ class LocalLibrary {
       }
     }
 
+    _sourceHealthLog = [
+      for (final line in decoded['sourceHealth'] as List<dynamic>? ?? const [])
+        line.toString(),
+    ];
+    _odyseeNoticeShown = decoded['odyseeNoticeShown'] as bool? ?? false;
     _defaultStartTab = _normalizeStartTab(decoded['defaultStartTab']?.toString());
     _includeShorts = decoded['includeShorts'] as bool? ?? true;
     _hideWatchedInFeed = decoded['hideWatchedInFeed'] as bool? ?? false;
@@ -914,7 +953,11 @@ class LocalLibrary {
           if (dislikeStrength(topic) > 1) topic: dislikeStrength(topic),
       },
       'blockedChannels': _blockedChannels.map((c) => c.toJson()).toList(),
-      if (includeFeedMemory) 'feedMemory': _feedMemory,
+      if (includeFeedMemory) ...{
+        'feedMemory': _feedMemory,
+        'sourceHealth': _sourceHealthLog,
+        'odyseeNoticeShown': _odyseeNoticeShown,
+      },
     };
     return const JsonEncoder.withIndent('  ').convert(payload);
   }
@@ -1011,7 +1054,7 @@ class LocalLibrary {
     final rawIncomingProviders = decoded['enabledProviders'];
     if (rawIncomingProviders is Map) {
       if (!merge) {
-        _enabledProviders = Map<String, bool>.from(defaultEnabledProviders);
+        _enabledProviders = _initialProviders();
       }
       for (final entry in rawIncomingProviders.entries) {
         final key = entry.key.toString().trim().toLowerCase();

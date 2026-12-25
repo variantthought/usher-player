@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../core/models/video_item.dart';
+import '../core/services/source_health.dart';
 
 class OdyseeProvider {
   static const String _claimSearchUrl =
@@ -11,10 +12,21 @@ class OdyseeProvider {
       'Mozilla/5.0 (Linux; Android 13; SM-N986B) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 
-  final http.Client _httpClient;
+  /// Odysee needs some time to get a new upload ready to play.
+  static const Duration newUploadHold = Duration(hours: 1);
 
-  OdyseeProvider({http.Client? httpClient})
-      : _httpClient = httpClient ?? http.Client();
+  final http.Client _httpClient;
+  final SourceHealth? _health;
+
+  OdyseeProvider({http.Client? httpClient, SourceHealth? health})
+      : _httpClient = httpClient ?? http.Client(),
+        _health = health;
+
+  /// Asks for videos released at least [newUploadHold] ago.
+  static String _releasedBeforeHold() {
+    final latest = DateTime.now().subtract(newUploadHold);
+    return '<${latest.millisecondsSinceEpoch ~/ 60000 * 60}';
+  }
 
   Map<String, String> get _headers => const {
         'Content-Type': 'application/json',
@@ -23,10 +35,12 @@ class OdyseeProvider {
       };
 
   /// Fetches recent ongoing video uploads across Odysee, sorted newest-first
-  /// by release_time, paginated by [page].
+  /// by release_time, paginated by [page]. [holdNewUploads] leaves out videos
+  /// newer than [newUploadHold].
   Future<List<VideoItem>> fetchRecentVideos({
     int limit = 10,
     int page = 1,
+    bool holdNewUploads = false,
   }) async {
     if (limit <= 0) return const [];
     final safePage = page < 1 ? 1 : page;
@@ -36,6 +50,7 @@ class OdyseeProvider {
       'claim_type': const ['stream'],
       'stream_types': const ['video'],
       'order_by': const ['release_time'],
+      if (holdNewUploads) 'release_time': _releasedBeforeHold(),
       'has_source': true,
       'no_totals': true,
     };
@@ -48,10 +63,15 @@ class OdyseeProvider {
     String query, {
     int limit = 10,
     int page = 1,
+    bool holdNewUploads = false,
   }) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) {
-      return fetchRecentVideos(limit: limit, page: page);
+      return fetchRecentVideos(
+        limit: limit,
+        page: page,
+        holdNewUploads: holdNewUploads,
+      );
     }
 
     final safePage = page < 1 ? 1 : page;
@@ -62,6 +82,7 @@ class OdyseeProvider {
       'claim_type': const ['stream'],
       'stream_types': const ['video'],
       'order_by': const ['release_time'],
+      if (holdNewUploads) 'release_time': _releasedBeforeHold(),
       'has_source': true,
       'no_totals': true,
     };
@@ -187,13 +208,21 @@ class OdyseeProvider {
           .post(Uri.parse(_claimSearchUrl), headers: _headers, body: body)
           .timeout(const Duration(seconds: 8));
 
-      if (res.statusCode != 200) return const [];
+      if (res.statusCode != 200) {
+        _health?.failed('odysee', SourceHealth.reasonForStatus(res.statusCode));
+        return const [];
+      }
 
       final decoded = jsonDecode(res.body);
-      if (decoded is! Map<String, dynamic>) return const [];
-
-      final result = decoded['result'] as Map<String, dynamic>?;
-      final items = result?['items'] as List<dynamic>? ?? const [];
+      final result = decoded is Map<String, dynamic>
+          ? decoded['result'] as Map<String, dynamic>?
+          : null;
+      if (result == null) {
+        _health?.failed('odysee', 'unexpected answer');
+        return const [];
+      }
+      _health?.answered('odysee');
+      final items = result['items'] as List<dynamic>? ?? const [];
 
       final parsed = <VideoItem>[];
       final seenUrls = <String>{};
@@ -211,7 +240,8 @@ class OdyseeProvider {
       }
 
       return parsed;
-    } catch (_) {
+    } catch (e) {
+      _health?.failed('odysee', SourceHealth.reasonFor(e));
       return const [];
     }
   }

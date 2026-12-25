@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../core/models/video_item.dart';
 import '../../core/services/ai_content_detector.dart';
 import '../../core/services/local_recommendation_service.dart';
+import '../../core/services/source_health.dart';
 import '../../core/storage/local_library.dart';
 import '../../core/storage/secure_vault.dart';
 import '../../providers/peertube_provider.dart';
@@ -57,6 +58,9 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   int _currentPage = 1;
   int _loadGeneration = 0;
   String? _errorMessage;
+
+  /// One line about sources that gave nothing, or null when all is well.
+  String? _sourceNotice;
   String _selectedPlatform = 'all';
   String _activeTopicLabel = '';
   String _activeSearchQuery = '';
@@ -195,6 +199,57 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   bool get _showLoadMoreFooter =>
       _canPaginateFeed && (_hasMoreResults || _isLoadingMore);
 
+  /// Explains missing sources in [_sourceNotice] and keeps a line for each in
+  /// the Library's Source Health record. Call inside setState.
+  void _reportSources(List<VideoItem> shown, {required bool isSearch}) {
+    final health = _recommendationService.health;
+    final counts = <String, int>{};
+    for (final item in shown) {
+      final key = LocalRecommendationService.sourceKeyOf(item);
+      counts[key] = (counts[key] ?? 0) + 1;
+    }
+    final asked = SourceHealth.names.keys.where(
+      (key) =>
+          widget.library.isProviderEnabled(key) &&
+          (_selectedPlatform == 'all' || _selectedPlatform == key),
+    );
+    final silent = <String>[];
+    final nothingNew = <String>[];
+    final lines = <String>[];
+    final now = DateTime.now();
+    String two(int n) => n.toString().padLeft(2, '0');
+    final time = '${now.year}-${two(now.month)}-${two(now.day)} '
+        '${two(now.hour)}:${two(now.minute)}';
+
+    for (final key in asked) {
+      final name = SourceHealth.names[key]!;
+      final reason = health.failures[key];
+      final count = counts[key] ?? 0;
+      if (reason != null) {
+        silent.add(name);
+        lines.add('$time  $name: $reason, $count videos');
+      } else if (count == 0 && !isSearch && health.hasAnswered(key)) {
+        nothingNew.add(name);
+        lines.add('$time  $name: answered, nothing new, 0 videos');
+      }
+    }
+    widget.library.addSourceHealth(lines).catchError((_) {});
+
+    if (silent.length > 1 && silent.length == asked.length) {
+      _sourceNotice =
+          'No source answered. Check your internet connection, then tap to retry.';
+    } else if (isHostedWeb && silent.length == 1 && silent.first == 'Odysee') {
+      _sourceNotice = "Odysee's feed is not available on the web version. "
+          'You can still paste an Odysee link.';
+    } else if (silent.isNotEmpty) {
+      _sourceNotice = '${silent.join(', ')} did not answer. Tap to retry.';
+    } else if (nothingNew.isNotEmpty) {
+      _sourceNotice = 'No new ${nothingNew.join(', ')} videos right now.';
+    } else {
+      _sourceNotice = null;
+    }
+  }
+
   Future<void> _loadFeed({String? explicitQuery}) async {
     if (!mounted) return;
     if (!_isPlatformChipVisible(_selectedPlatform)) {
@@ -207,7 +262,9 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       _hasMoreResults = false;
       _currentPage = 1;
       _errorMessage = null;
+      _sourceNotice = null;
     });
+    _recommendationService.health.beginLoad();
 
     try {
       // Favorites, topics and the Feed's memory must be loaded first.
@@ -289,6 +346,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
           _currentPage = 1;
           _hasMoreResults = firstPage.isNotEmpty && cycle.hasMore;
           _isLoading = false;
+          _reportSources(firstPage, isSearch: false);
         });
         return;
       }
@@ -372,6 +430,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         _hasMoreResults =
             _selectedPlatform != 'twitch' && balancedCombined.isNotEmpty;
         _isLoading = false;
+        _reportSources(balancedCombined, isSearch: queryText.isNotEmpty);
       });
     } catch (e) {
       if (!mounted || generation != _loadGeneration) return;
@@ -1071,6 +1130,33 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                         ),
                       ],
                     ),
+            ),
+
+          if (_sourceNotice != null && !_isLoading)
+            InkWell(
+              onTap: () => _loadFeed(),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(14, 2, 14, 4),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.info_outline_rounded,
+                      size: 14,
+                      color: Colors.amber,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        _sourceNotice!,
+                        style: const TextStyle(
+                          color: Colors.amber,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
 
           // Thumbnail Card Feed
