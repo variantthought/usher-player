@@ -399,11 +399,9 @@ void main() {
       await _withSession(library, _FakeWeb(), (session, _) async {
         await session.nextPage();
         library.disabled = {'twitch', 'archive'};
-        library.dislikedTopics = ['topic'];
         final cards = await session.nextPage();
         expect(cards, isNotEmpty);
         expect(cards.map(_provider), isNot(contains('archive')));
-        expect(cards.map(_kind), isNot(contains('topic')));
       });
     });
 

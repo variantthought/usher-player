@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import '../../router/player_router.dart';
+import '../services/word_families.dart';
 import '../models/video_item.dart';
 import '../services/caption_language.dart';
 import 'library_storage_stub.dart'
@@ -164,6 +165,9 @@ class LocalLibrary {
   List<FavoriteChannel> _favoriteChannels = [];
   List<String> _boostedTopics = [];
   List<String> _dislikedTopics = [];
+
+  /// Taps on "Less Like This" per disliked topic. A topic not listed has 1.
+  final Map<String, int> _dislikeStrengths = {};
   List<BlockedChannel> _blockedChannels = [];
   Map<String, bool> _enabledProviders = Map<String, bool>.from(
     defaultEnabledProviders,
@@ -188,6 +192,7 @@ class LocalLibrary {
       List.unmodifiable(_favoriteChannels);
   List<String> get boostedTopics => List.unmodifiable(_boostedTopics);
   List<String> get dislikedTopics => List.unmodifiable(_dislikedTopics);
+  int dislikeStrength(String topic) => _dislikeStrengths[topic] ?? 1;
   List<BlockedChannel> get blockedChannels =>
       List.unmodifiable(_blockedChannels);
   Map<String, bool> get enabledProviders =>
@@ -293,6 +298,7 @@ class LocalLibrary {
       _favoriteChannels = [];
       _boostedTopics = [];
       _dislikedTopics = [];
+      _dislikeStrengths.clear();
       _blockedChannels = [];
       _enabledProviders = Map<String, bool>.from(defaultEnabledProviders);
       _defaultStartTab = startTabFeed;
@@ -331,6 +337,15 @@ class LocalLibrary {
     return result;
   }
 
+  Map<String, int> _parseStrengths(dynamic raw) => {
+        if (raw is Map)
+          for (final entry in raw.entries)
+            if (entry.value is num)
+              entry.key.toString().trim().toLowerCase(): (entry.value as num)
+                  .toInt()
+                  .clamp(1, DislikedFamilies.maxStrength),
+      };
+
   void _hydrateFromJson(String rawJson) {
     final decoded = jsonDecode(rawJson) as Map<String, dynamic>;
     final rawBookmarks = decoded['bookmarks'] as List<dynamic>? ?? const [];
@@ -356,6 +371,9 @@ class LocalLibrary {
 
     _boostedTopics = _parseTopics(decoded['boostedTopics']);
     _dislikedTopics = _parseTopics(decoded['dislikedTopics']);
+    _dislikeStrengths
+      ..clear()
+      ..addAll(_parseStrengths(decoded['dislikeStrengths']));
 
     _blockedChannels = rawBlocked
         .map((e) => BlockedChannel.fromJson(e as Map<String, dynamic>))
@@ -684,6 +702,11 @@ class LocalLibrary {
       changed = true;
     }
     if (!changed) return;
+    // Liking a family's words again ends its "Less Like This".
+    final boostedWords = WordFamily.wordsOf(topics.join(' '));
+    _dislikedTopics.removeWhere(
+      (t) => t.contains(' ') && WordFamily(t).matches(boostedWords),
+    );
     if (_boostedTopics.length > _maxTopicEntries) {
       _boostedTopics = _boostedTopics.sublist(0, _maxTopicEntries);
     }
@@ -718,10 +741,54 @@ class LocalLibrary {
     await _persist();
   }
 
+  /// "Less Like This": lowers the word family made of [words]. When it shares at
+  /// least two words with a family already lowered, that one is lowered further.
+  Future<void> dislikeFamily(Iterable<String> words) async {
+    await init();
+    final topic = words
+        .map((w) => w.trim().toLowerCase())
+        .where((w) => w.length >= 2)
+        .toSet()
+        .join(' ');
+    if (topic.isEmpty) return;
+    final family = WordFamily(topic);
+
+    final known = _dislikedTopics
+        .where((t) =>
+            t == topic || (t.contains(' ') && WordFamily(t).matches(family.words)))
+        .firstOrNull;
+    final saved = known ?? topic;
+    if (known != null) {
+      final strength = dislikeStrength(known) + 1;
+      _dislikeStrengths[known] = strength > DislikedFamilies.maxStrength
+          ? DislikedFamilies.maxStrength
+          : strength;
+    } else {
+      _dislikeStrengths.remove(topic);
+    }
+    _dislikedTopics.remove(saved);
+    _dislikedTopics.insert(0, saved);
+    if (_dislikedTopics.length > _maxTopicEntries) {
+      _dislikedTopics = _dislikedTopics.sublist(0, _maxTopicEntries);
+    }
+
+    // End "More My Kind" for the family, but not for one shared word.
+    final boostedWords = WordFamily.wordsOf(_boostedTopics.join(' '));
+    if (family.matches(boostedWords)) {
+      _boostedTopics.removeWhere(
+        (t) => WordFamily.wordsOf(t).every(family.words.contains),
+      );
+    }
+
+    _explicitInteractionCount++;
+    await _persist();
+  }
+
   Future<void> removeDislikedTopic(String topic) async {
     await init();
     final clean = topic.trim().toLowerCase();
     if (_dislikedTopics.remove(clean)) {
+      _dislikeStrengths.remove(clean);
       await _persist();
     }
   }
@@ -842,6 +909,10 @@ class LocalLibrary {
       'favoriteChannels': _favoriteChannels.map((c) => c.toJson()).toList(),
       'boostedTopics': _boostedTopics,
       'dislikedTopics': _dislikedTopics,
+      'dislikeStrengths': {
+        for (final topic in _dislikedTopics)
+          if (dislikeStrength(topic) > 1) topic: dislikeStrength(topic),
+      },
       'blockedChannels': _blockedChannels.map((c) => c.toJson()).toList(),
       if (includeFeedMemory) 'feedMemory': _feedMemory,
     };
@@ -949,6 +1020,13 @@ class LocalLibrary {
         }
       }
     }
+
+    if (!merge) _dislikeStrengths.clear();
+    _parseStrengths(decoded['dislikeStrengths']).forEach((topic, strength) {
+      if (strength > dislikeStrength(topic)) {
+        _dislikeStrengths[topic] = strength;
+      }
+    });
 
     if (!merge) {
       _bookmarks = incomingBookmarks;

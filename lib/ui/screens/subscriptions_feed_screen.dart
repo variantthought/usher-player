@@ -754,10 +754,9 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     if (choice == null || !mounted) return;
 
     if (choice == DontLikeChoice.lessLikeThis) {
-      final keywords = _recommendationService.extractTopicKeywordsForVideo(item);
-      if (keywords.isNotEmpty) {
-        await widget.library.dislikeTopics(keywords);
-      }
+      await widget.library.dislikeFamily(
+        _recommendationService.extractWordFamilyForVideo(item),
+      );
       if (!mounted) return;
       setState(() {
         _dismissedUrls.add(item.originalUrl);
