@@ -31641,7 +31641,7 @@ r=s.b[0]
 r.toString
 q=A.aa("[.,;:!?)\\]]+$",!0,!1)
 return A.bw(r,q,"")},
-aYr(a,b){return"https://odysee.com/$/embed/"+A.dZ(2,B.c.q(a),B.M,!1)+"/"+A.dZ(2,B.c.q(b),B.M,!1)},
+aYr(a,b){return"https://odysee.com/$/embed/"+A.dZ(2,B.c.q(a),B.M,!1)+":"+A.dZ(2,B.c.q(b),B.M,!1)},
 Um(a){var s,r,q,p,o,n,m=null,l=null
 try{l=A.iQ(a,0,a.length,B.M,!1)}catch(s){l=a}r=B.c.q(B.b.gS(J.Op(l,"?")))
 q=r.length
