@@ -123,6 +123,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   bool _isExpandedStage = false;
   Timer? _orientationUnlockTimer;
 
+  /// How long a video may take to start before Usher says it is slow.
+  static const Duration _slowStartAfter = Duration(seconds: 10);
+  Timer? _slowStartTimer;
+  bool _isSlowStart = false;
+
   // A video joins watch history only after 50% real playback.
   RealViewTracker _viewTracker = RealViewTracker();
   bool _isWatchRecorded = false;
@@ -278,7 +283,51 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     }
   }
 
+  /// Says that a video is slow when nothing plays after [_slowStartAfter].
+  /// Works for every provider.
+  void _watchForSlowStart(int nonce) {
+    _slowStartTimer?.cancel();
+    _slowStartTimer = Timer(_slowStartAfter, () {
+      if (!mounted || nonce != _loadNonce) return;
+      if (!_isPlaying || _restrictionUrl != null) return;
+      // These framed players never tell the web page that a video plays.
+      final isSilentFrame = kIsWeb &&
+          (_activeRoute?.platform == VideoPlatform.odysee ||
+              _peerTubeEmbedUrl != null ||
+              _archiveEmbedUrl != null);
+      if (!isSilentFrame) setState(() => _isSlowStart = true);
+    });
+  }
+
+  void _endSlowStart() {
+    _slowStartTimer?.cancel();
+    if (_isSlowStart && mounted) setState(() => _isSlowStart = false);
+  }
+
+  String get _slowStartMessage {
+    final route = _activeRoute;
+    final site = switch (route?.platform) {
+      VideoPlatform.youtube => 'YouTube',
+      VideoPlatform.peertube => 'PeerTube',
+      VideoPlatform.odysee => 'Odysee',
+      VideoPlatform.twitch => 'Twitch',
+      _ when route != null &&
+              Uri.tryParse(route.originalUrl)?.host.endsWith('archive.org') ==
+                  true =>
+        'Internet Archive',
+      _ => 'This site',
+    };
+    return '$site is taking a while to start this video. Please wait.';
+  }
+
   void _handlePlaybackProgress(int nonce, PlaybackProgress progress) {
+    if (mounted &&
+        nonce == _loadNonce &&
+        progress.isPlaying &&
+        (progress.isLive ||
+            (progress.position ?? Duration.zero) > Duration.zero)) {
+      _endSlowStart();
+    }
     if (!mounted || nonce != _loadNonce || _isWatchRecorded) return;
     if (!_viewTracker.addProgress(progress)) return;
     _isWatchRecorded = true;
@@ -1830,7 +1879,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     _viewTracker =
         RealViewTracker(expectedDuration: _loadedSeedItem?.duration);
 
+    _slowStartTimer?.cancel();
+    if (autoPlay) _watchForSlowStart(nonce);
+
     setState(() {
+      _isSlowStart = false;
       _ytPlayerKey = GlobalKey<PrivacyYtPlayerState>();
       _loadedUrl = trimmed;
       _isPlaying = autoPlay;
@@ -2537,6 +2590,28 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     );
   }
 
+  Widget _buildSlowStartNotice() {
+    return IgnorePointer(
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: Container(
+          margin: const EdgeInsets.all(10),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          decoration: BoxDecoration(
+            color: const Color(0xE61F1B12),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: Colors.amber.withValues(alpha: 0.5)),
+          ),
+          child: Text(
+            _slowStartMessage,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: Colors.amber, fontSize: 12.5),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildPlayerStage() {
     final nonce = _loadNonce;
     void onProgress(PlaybackProgress progress) =>
@@ -2791,6 +2866,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
 
   @override
   void dispose() {
+    _slowStartTimer?.cancel();
     _orientationUnlockTimer?.cancel();
     PipController.instance.isInPipMode.removeListener(_onPipModeChanged);
     PipController.instance.setAutoPipEnabled(false);
@@ -2972,7 +3048,20 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                   height: stageHeight,
                   decoration: const BoxDecoration(color: Color(0xFF000000)),
                   clipBehavior: Clip.hardEdge,
-                  child: _buildPlayerStage(),
+                  child: NotificationListener<PlaybackBlockedNotification>(
+                    onNotification: (_) {
+                      _endSlowStart();
+                      return true;
+                    },
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        _buildPlayerStage(),
+                        if (_isSlowStart && _isPlaying && !isInPipMode)
+                          _buildSlowStartNotice(),
+                      ],
+                    ),
+                  ),
                 ),
                 if (isExpanded)
                   Container(

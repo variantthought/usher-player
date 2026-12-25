@@ -4,6 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'web_iframe_view.dart';
 
+/// Sent up the tree when a "cannot play" message is on screen.
+class PlaybackBlockedNotification extends Notification {}
+
 class PlaybackRestrictionOverlay extends StatelessWidget {
   static const MethodChannel _browserChannel =
       MethodChannel('com.usherplayer/browser');
@@ -131,6 +134,9 @@ class PlaybackRestrictionOverlay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (context.mounted) PlaybackBlockedNotification().dispatch(context);
+    });
     return Container(
       width: double.infinity,
       height: double.infinity,
