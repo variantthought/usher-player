@@ -128,6 +128,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   Timer? _slowStartTimer;
   bool _isSlowStart = false;
 
+  /// Captions are wanted, but none were found for this video.
+  bool _areCaptionsMissing = false;
+
   // A video joins watch history only after 50% real playback.
   RealViewTracker _viewTracker = RealViewTracker();
   bool _isWatchRecorded = false;
@@ -317,7 +320,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         'Internet Archive',
       _ => 'This site',
     };
-    return '$site is taking a while to start this video. Please wait.';
+    return '$site is taking a while to start this video.\nPlease wait.';
   }
 
   void _handlePlaybackProgress(int nonce, PlaybackProgress progress) {
@@ -1884,6 +1887,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
 
     setState(() {
       _isSlowStart = false;
+      _areCaptionsMissing = false;
       _ytPlayerKey = GlobalKey<PrivacyYtPlayerState>();
       _loadedUrl = trimmed;
       _isPlaying = autoPlay;
@@ -2602,10 +2606,14 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
             borderRadius: BorderRadius.circular(8),
             border: Border.all(color: Colors.amber.withValues(alpha: 0.5)),
           ),
-          child: Text(
-            _slowStartMessage,
-            textAlign: TextAlign.center,
-            style: const TextStyle(color: Colors.amber, fontSize: 12.5),
+          // Shrinks on narrow screens, so each sentence stays on one line.
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              _slowStartMessage,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.amber, fontSize: 12.5),
+            ),
           ),
         ),
       ),
@@ -2813,7 +2821,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         onFallbackRequested: fallbackHandler,
         fit: _videoBoxFit,
         autoCaptions: _areCaptionsOn,
-        onCaptionsMissing: _noteMissingCaptions,
+        onCaptionsMissing: () => _handleCaptionsMissing(nonce),
         captionLanguage: widget.library?.captionLanguageOverride,
         onPlaybackProgress: onProgress,
       );
@@ -2890,21 +2898,47 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       _activeRoute?.platform != VideoPlatform.odysee &&
       _activeRoute?.platform != VideoPlatform.twitch;
 
-  /// Shown once per app start, and each time the user turns captions on.
+  /// The site's own framed player handles captions itself, so only Usher's own
+  /// player can know that there are none.
+  bool get _hasNoCaptions =>
+      _canHaveCaptions &&
+      _areCaptionsOn &&
+      _areCaptionsMissing &&
+      _resolvedStreamUrl != null;
+
+  /// The note comes up by itself once per app start, and on every tap of the
+  /// button while the video has no captions.
   static bool _wasMissingCaptionsNoted = false;
 
-  void _noteMissingCaptions() {
-    if (!mounted || _wasMissingCaptionsNoted) return;
+  void _handleCaptionsMissing(int nonce) {
+    if (!mounted || nonce != _loadNonce) return;
+    setState(() => _areCaptionsMissing = true);
+    if (!_wasMissingCaptionsNoted) _showNoCaptionsNote();
+  }
+
+  void _showNoCaptionsNote() {
     _wasMissingCaptionsNoted = true;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text(
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: const Text(
           kIsWeb
-              ? 'This video has no captions.'
-              : "This video has no captions. Your phone's Live Caption may "
-                  'help: phone Settings > Accessibility.',
+              ? 'No captions were found for this video. On a phone, Live '
+                  'Caption may help: phone Settings > Accessibility.'
+              : "No captions were found for this video. Your phone's Live "
+                  'Caption may help.',
         ),
-        duration: Duration(seconds: 6),
+        duration: const Duration(seconds: 8),
+        persist: false,
+        // A web page is not allowed to open the phone's settings.
+        action: kIsWeb
+            ? null
+            : SnackBarAction(
+                label: 'Open settings',
+                textColor: Colors.amber,
+                onPressed: PlaybackRestrictionOverlay.openAccessibilitySettings,
+              ),
       ),
     );
   }
@@ -2916,21 +2950,28 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     if (turnOn) _wasMissingCaptionsNoted = false;
     await library.setCaptionsEnabledFor(turnOn, youTube: _isYouTubeRoute);
     if (!mounted) return;
-    setState(() {});
+    setState(() => _areCaptionsMissing = false);
     widget.onLibraryChanged?.call();
   }
 
   Widget _buildCaptionsButton({bool compact = false}) {
-    final isOn = _areCaptionsOn && _canHaveCaptions;
+    final hasNone = _hasNoCaptions;
+    final isOn = _areCaptionsOn && _canHaveCaptions && !hasNone;
     return Tooltip(
       message: !_canHaveCaptions
           ? 'No captions for this site'
-          : (isOn ? 'Captions on. Tap to turn off' : 'Captions off. Tap to turn on'),
+          : hasNone
+              ? 'No captions found for this video'
+              : (isOn
+                  ? 'Captions on. Tap to turn off'
+                  : 'Captions off. Tap to turn on'),
       child: SizedBox(
         height: compact ? 38 : 46,
         width: compact ? 40 : 44,
         child: OutlinedButton(
-          onPressed: _canHaveCaptions ? _toggleCaptions : null,
+          onPressed: !_canHaveCaptions
+              ? null
+              : (hasNone ? _showNoCaptionsNote : _toggleCaptions),
           style: OutlinedButton.styleFrom(
             padding: EdgeInsets.zero,
             backgroundColor: isOn
@@ -2941,14 +2982,19 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
               borderRadius: BorderRadius.circular(10),
             ),
           ),
-          child: Icon(
-            isOn
-                ? Icons.closed_caption_rounded
-                : Icons.closed_caption_disabled_rounded,
-            color: isOn
-                ? Colors.amber
-                : (_canHaveCaptions ? Colors.white70 : Colors.white24),
-            size: compact ? 19 : 21,
+          child: Badge(
+            isLabelVisible: hasNone,
+            smallSize: 7,
+            backgroundColor: Colors.amber,
+            child: Icon(
+              isOn || hasNone
+                  ? Icons.closed_caption_rounded
+                  : Icons.closed_caption_disabled_rounded,
+              color: isOn
+                  ? Colors.amber
+                  : (_canHaveCaptions ? Colors.white70 : Colors.white24),
+              size: compact ? 19 : 21,
+            ),
           ),
         ),
       ),

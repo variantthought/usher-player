@@ -15,6 +15,13 @@ class PlaybackRestrictionOverlay extends StatelessWidget {
   static const String extensionRestrictionMessage =
       'This video cannot be loaded in the extension due to provider restrictions.';
 
+  /// Live Caption is found there on most phones. No app can turn it on itself.
+  static Future<void> openAccessibilitySettings() async {
+    try {
+      await _browserChannel.invokeMethod<bool>('openAccessibilitySettings');
+    } catch (_) {}
+  }
+
   static bool isWebEmbedErrorMessage(String data) {
     final lower = data.toLowerCase();
     if (lower.contains('102630') ||
