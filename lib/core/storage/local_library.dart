@@ -187,6 +187,9 @@ class LocalLibrary {
   bool _includeShorts = true;
   bool _hideWatchedInFeed = false;
   bool _autoCaptionsEnabled = true;
+
+  /// YouTube has captions of its own, so its choice is kept apart.
+  bool _youTubeCaptionsEnabled = true;
   String? _captionLanguageOverride;
   bool _buzzSeedEnabled = true;
   bool _starterBannerDismissed = false;
@@ -237,8 +240,29 @@ class LocalLibrary {
 
   Future<void> setAutoCaptionsEnabled(bool enabled) async {
     await init();
-    if (_autoCaptionsEnabled == enabled) return;
+    if (_autoCaptionsEnabled == enabled && _youTubeCaptionsEnabled == enabled) {
+      return;
+    }
     _autoCaptionsEnabled = enabled;
+    _youTubeCaptionsEnabled = enabled;
+    await _persist();
+  }
+
+  bool captionsEnabledFor({required bool youTube}) =>
+      youTube ? _youTubeCaptionsEnabled : _autoCaptionsEnabled;
+
+  /// The player's CC button: changes YouTube or all other sources.
+  Future<void> setCaptionsEnabledFor(
+    bool enabled, {
+    required bool youTube,
+  }) async {
+    await init();
+    if (captionsEnabledFor(youTube: youTube) == enabled) return;
+    if (youTube) {
+      _youTubeCaptionsEnabled = enabled;
+    } else {
+      _autoCaptionsEnabled = enabled;
+    }
     await _persist();
   }
 
@@ -339,6 +363,7 @@ class LocalLibrary {
       _includeShorts = true;
       _hideWatchedInFeed = false;
       _autoCaptionsEnabled = true;
+      _youTubeCaptionsEnabled = true;
       _captionLanguageOverride = null;
       _buzzSeedEnabled = true;
       _starterBannerDismissed = false;
@@ -436,6 +461,8 @@ class LocalLibrary {
     _includeShorts = decoded['includeShorts'] as bool? ?? true;
     _hideWatchedInFeed = decoded['hideWatchedInFeed'] as bool? ?? false;
     _autoCaptionsEnabled = decoded['autoCaptionsEnabled'] as bool? ?? true;
+    _youTubeCaptionsEnabled =
+        decoded['youTubeCaptionsEnabled'] as bool? ?? _autoCaptionsEnabled;
     _captionLanguageOverride = normalizeCaptionLanguage(
       decoded['captionLanguageOverride']?.toString(),
     );
@@ -938,6 +965,7 @@ class LocalLibrary {
       'includeShorts': _includeShorts,
       'hideWatchedInFeed': _hideWatchedInFeed,
       'autoCaptionsEnabled': _autoCaptionsEnabled,
+      'youTubeCaptionsEnabled': _youTubeCaptionsEnabled,
       'captionLanguageOverride': _captionLanguageOverride,
       'buzzSeedEnabled': _buzzSeedEnabled,
       'starterBannerDismissed': _starterBannerDismissed,
@@ -1013,8 +1041,11 @@ class LocalLibrary {
     final incomingAutoCaptions = decoded['autoCaptionsEnabled'];
     if (incomingAutoCaptions is bool) {
       _autoCaptionsEnabled = incomingAutoCaptions;
+      _youTubeCaptionsEnabled =
+          decoded['youTubeCaptionsEnabled'] as bool? ?? incomingAutoCaptions;
     } else if (!merge) {
       _autoCaptionsEnabled = true;
+      _youTubeCaptionsEnabled = true;
     }
 
     if (!merge || decoded.containsKey('captionLanguageOverride')) {

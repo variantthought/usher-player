@@ -20,6 +20,9 @@ class NativeStreamPlayer extends StatefulWidget {
   final String? captionLanguage;
   final PlaybackProgressCallback? onPlaybackProgress;
 
+  /// Called when captions are on but the video has none.
+  final VoidCallback? onCaptionsMissing;
+
   const NativeStreamPlayer({
     super.key,
     required this.streamUrl,
@@ -29,6 +32,7 @@ class NativeStreamPlayer extends StatefulWidget {
     this.autoCaptions = true,
     this.captionLanguage,
     this.onPlaybackProgress,
+    this.onCaptionsMissing,
   });
 
   @override
@@ -58,12 +62,94 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
   @override
   void didUpdateWidget(covariant NativeStreamPlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.streamUrl.trim() != widget.streamUrl.trim() ||
-        oldWidget.autoCaptions != widget.autoCaptions ||
-        oldWidget.captionLanguage != widget.captionLanguage) {
+    if (oldWidget.streamUrl.trim() != widget.streamUrl.trim()) {
       _disposeControllers();
       _initPlayer();
+    } else if (oldWidget.autoCaptions != widget.autoCaptions ||
+        oldWidget.captionLanguage != widget.captionLanguage) {
+      _applyCaptions();
     }
+  }
+
+  /// Turns captions on or off while the video keeps playing. Before the player
+  /// is ready there is nothing to do: [_initPlayer] checks the choice again.
+  Future<void> _applyCaptions() async {
+    final video = _videoController;
+    final uri = Uri.tryParse(widget.streamUrl.trim());
+    if (video == null || uri == null) return;
+    final wanted = widget.autoCaptions;
+    final subtitles = await _loadAutoSubtitles(uri, video);
+    if (!mounted || video != _videoController || wanted != widget.autoCaptions) {
+      return;
+    }
+    if (!wanted) await video.setClosedCaptionFile(null);
+    if (!mounted || video != _videoController) return;
+    final previous = _chewieController;
+    setState(() {
+      _chewieController = _buildChewieController(
+        video,
+        subtitles,
+        autoPlay: video.value.isPlaying,
+      );
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => previous?.dispose());
+  }
+
+  ChewieController _buildChewieController(
+    VideoPlayerController controller,
+    Subtitles? subtitles, {
+    required bool autoPlay,
+  }) {
+    final original = widget.originalUrl?.trim() ?? '';
+    final fallbackUrl =
+        original.isNotEmpty ? original : widget.streamUrl.trim();
+    final videoSize = controller.value.size;
+    final naturalAspectRatio = (videoSize.width > 0 && videoSize.height > 0)
+        ? (videoSize.width / videoSize.height)
+        : (controller.value.aspectRatio > 0
+            ? controller.value.aspectRatio
+            : (16 / 9));
+    return ChewieController(
+      videoPlayerController: controller,
+      subtitle: subtitles,
+      showSubtitles: subtitles != null,
+      subtitleBuilder: (context, text) => Container(
+        padding: const EdgeInsets.all(4),
+        child: Text(
+          text.toString(),
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 14,
+            backgroundColor: Color(0x99000000),
+          ),
+        ),
+      ),
+      aspectRatio: naturalAspectRatio,
+      autoPlay: autoPlay,
+      looping: false,
+      allowFullScreen: true,
+      allowMuting: true,
+      placeholder: const ColoredBox(color: Color(0xFF000000)),
+      materialProgressColors: ChewieProgressColors(
+        playedColor: Colors.amber,
+        handleColor: Colors.amberAccent,
+        bufferedColor: Colors.white24,
+        backgroundColor: Colors.white12,
+      ),
+      errorBuilder: (context, errorMessage) {
+        return PlaybackRestrictionOverlay(
+          externalUrl: fallbackUrl,
+          title: PlaybackRestrictionOverlay.defaultTitle,
+          message:
+              'This stream could not play inside Usher. Tap Open in Browser to watch externally.',
+          onRetry: () {
+            _disposeControllers();
+            _initPlayer();
+          },
+        );
+      },
+    );
   }
 
   void _handleFailure(String message) {
@@ -157,70 +243,24 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
         );
       });
 
-      final fallbackUrl = (widget.originalUrl != null &&
-              widget.originalUrl!.trim().isNotEmpty)
-          ? widget.originalUrl!.trim()
-          : widget.streamUrl.trim();
-
-      final videoSize = activeCtrl.value.size;
-      final naturalAspectRatio = (videoSize.width > 0 && videoSize.height > 0)
-          ? (videoSize.width / videoSize.height)
-          : (activeCtrl.value.aspectRatio > 0
-              ? activeCtrl.value.aspectRatio
-              : (16 / 9));
-
+      final captionsWanted = widget.autoCaptions;
       final subtitles = await _loadAutoSubtitles(uri, activeCtrl);
       if (!mounted || _isRestricted) {
         await videoCtrl.dispose();
         return;
       }
 
-      final chewieCtrl = ChewieController(
-        videoPlayerController: activeCtrl,
-        subtitle: subtitles,
-        showSubtitles: subtitles != null,
-        subtitleBuilder: (context, text) => Container(
-          padding: const EdgeInsets.all(4),
-          child: Text(
-            text.toString(),
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 14,
-              backgroundColor: Color(0x99000000),
-            ),
-          ),
-        ),
-        aspectRatio: naturalAspectRatio,
+      final chewieCtrl = _buildChewieController(
+        activeCtrl,
+        subtitles,
         autoPlay: true,
-        looping: false,
-        allowFullScreen: true,
-        allowMuting: true,
-        placeholder: const ColoredBox(color: Color(0xFF000000)),
-        materialProgressColors: ChewieProgressColors(
-          playedColor: Colors.amber,
-          handleColor: Colors.amberAccent,
-          bufferedColor: Colors.white24,
-          backgroundColor: Colors.white12,
-        ),
-        errorBuilder: (context, errorMessage) {
-          return PlaybackRestrictionOverlay(
-            externalUrl: fallbackUrl,
-            title: PlaybackRestrictionOverlay.defaultTitle,
-            message:
-                'This stream could not play inside Usher. Tap Open in Browser to watch externally.',
-            onRetry: () {
-              _disposeControllers();
-              _initPlayer();
-            },
-          );
-        },
       );
 
       setState(() {
         _videoController = activeCtrl;
         _chewieController = chewieCtrl;
       });
+      if (captionsWanted != widget.autoCaptions) unawaited(_applyCaptions());
 
       // Guard against streams that initialize headers but stall on a black frame.
       _stallWatchdog = Timer(const Duration(seconds: 30), () {
@@ -302,6 +342,17 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
     VideoPlayerController ctrl,
   ) async {
     if (!widget.autoCaptions) return null;
+    final subtitles = await _fetchSubtitles(streamUri, ctrl);
+    if (subtitles == null && mounted && widget.autoCaptions) {
+      widget.onCaptionsMissing?.call();
+    }
+    return subtitles;
+  }
+
+  Future<Subtitles?> _fetchSubtitles(
+    Uri streamUri,
+    VideoPlayerController ctrl,
+  ) async {
     try {
       final lang = resolveCaptionLanguage(widget.captionLanguage);
       final candidates = await _findSubtitleUrls(streamUri, lang);
@@ -372,7 +423,8 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
     return null;
   }
 
-  /// Caption tracks in [lang] from the PeerTube captions API, or null when the
+  /// Caption tracks in [lang] from the PeerTube captions API, else one in the
+  /// spoken language (the one PeerTube generated itself), or null when the
   /// original URL is not a PeerTube video page.
   Future<List<String>?> _findPeerTubeCaptionUrls(String lang) async {
     final orig = widget.originalUrl?.trim() ?? '';
@@ -398,6 +450,8 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
           ? (decoded['data'] as List<dynamic>? ?? const [])
           : const <dynamic>[];
       final matching = <String>[];
+      String? generated;
+      String? first;
       for (final entry in data) {
         if (entry is! Map<String, dynamic>) continue;
         final path = (entry['captionPath'] ?? entry['fileUrl'])?.toString().trim() ?? '';
@@ -405,6 +459,8 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
         final fullUrl = path.startsWith('http')
             ? path
             : 'https://${origUri.host}${path.startsWith('/') ? '' : '/'}$path';
+        first ??= fullUrl;
+        if (entry['automaticallyGenerated'] == true) generated ??= fullUrl;
         final langMap = entry['language'];
         final entryLang = langMap is Map<String, dynamic>
             ? (langMap['id']?.toString().trim().toLowerCase() ?? '')
@@ -413,7 +469,9 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
           matching.add(fullUrl);
         }
       }
-      return matching;
+      if (matching.isNotEmpty) return matching;
+      final other = generated ?? first;
+      return [if (other != null) other];
     } catch (_) {
       return const [];
     }
@@ -634,7 +692,10 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
                   ? _buildCoverModePlayer(_videoController!)
                   : ColoredBox(
                       color: const Color(0xFF000000),
-                      child: Chewie(controller: _chewieController!),
+                      child: Chewie(
+                        key: ObjectKey(_chewieController),
+                        controller: _chewieController!,
+                      ),
                     ),
             )
           else if (!_isRestricted)

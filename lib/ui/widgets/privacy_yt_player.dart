@@ -62,6 +62,10 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   bool _hasStartedPlaying = false;
   bool _isPlayingNow = false;
   bool _isLive = false;
+
+  /// Where the video was, so changing the captions does not restart it.
+  Duration _lastPosition = Duration.zero;
+  int _startAtSeconds = 0;
   final Set<String> _webCaptionEvents = <String>{};
   String _restrictionMessage =
       'This YouTube video cannot play inside Usher because the creator, copyright holder, or region restricted third-party playback.';
@@ -201,6 +205,9 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     if (oldWidget.videoId.trim() != widget.videoId.trim() ||
         oldWidget.autoCaptions != widget.autoCaptions ||
         oldWidget.captionLanguage != widget.captionLanguage) {
+      final isSameVideo = oldWidget.videoId.trim() == widget.videoId.trim();
+      _startAtSeconds = isSameVideo && !_isLive ? _lastPosition.inSeconds : 0;
+      if (!isSameVideo) _lastPosition = Duration.zero;
       if (kIsWeb) {
         final cleanId = widget.videoId.trim();
         setState(() {
@@ -255,10 +262,12 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
       _isLive = videoData['isLive'] as bool;
     }
     if (state == null && info['currentTime'] == null) return;
+    final position = PlaybackProgress.parseSeconds(info['currentTime']);
+    if (position != null && position > Duration.zero) _lastPosition = position;
     widget.onPlaybackProgress?.call(
       PlaybackProgress(
         isPlaying: _isPlayingNow,
-        position: PlaybackProgress.parseSeconds(info['currentTime']),
+        position: position,
         duration: PlaybackProgress.parseSeconds(info['duration']),
         isLive: _isLive,
       ),
@@ -441,6 +450,8 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     _startPlaybackWatchdog();
   }
 
+  String _startParam() => _startAtSeconds > 0 ? '&start=$_startAtSeconds' : '';
+
   String _captionParams() =>
       PrivacyYtPlayer.buildCaptionQueryParams(
         autoCaptions: widget.autoCaptions,
@@ -473,7 +484,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
 <body>
   <iframe
     id="usher-yt-frame"
-    src="https://www.youtube-nocookie.com/embed/$encodedId?autoplay=1&enablejsapi=1&playsinline=1&rel=0&modestbranding=1&origin=$_appOrigin${_captionParams()}"
+    src="https://www.youtube-nocookie.com/embed/$encodedId?autoplay=1&enablejsapi=1&playsinline=1&rel=0&modestbranding=1&origin=$_appOrigin${_captionParams()}${_startParam()}"
     referrerpolicy="strict-origin-when-cross-origin"
     allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
     allowfullscreen>
@@ -600,7 +611,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
 
     if (kIsWeb) {
       final embedUrl =
-          'https://www.youtube-nocookie.com/embed/$encodedId?autoplay=1&enablejsapi=1&playsinline=1&rel=0${_captionParams()}';
+          'https://www.youtube-nocookie.com/embed/$encodedId?autoplay=1&enablejsapi=1&playsinline=1&rel=0${_captionParams()}${_startParam()}';
       return Container(
         width: double.infinity,
         height: double.infinity,
