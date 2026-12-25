@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:usher_player/core/models/video_item.dart';
 import 'package:usher_player/core/services/local_recommendation_service.dart';
@@ -20,6 +23,17 @@ int _shown(DislikedFamilies families, String title) => [
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  // A new empty folder per test, in place of the phone's storage.
+  setUp(() async {
+    final folder = await Directory.systemTemp.createTemp('usher_test');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('plugins.flutter.io/path_provider'),
+      (_) async => folder.path,
+    );
+    addTearDown(() => folder.delete(recursive: true));
+  });
 
   const family = ['quantum', 'physics', 'black', 'holes'];
 
