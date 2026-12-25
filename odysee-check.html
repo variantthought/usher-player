@@ -11,11 +11,9 @@ const T=[
 ['C. Plain text type',U,{method:'POST',headers:{'Content-Type':'text/plain'},body:B({order_by:['release_time']})}],
 ['D. Without User-Agent, order by popularity',U,{method:'POST',headers:{'Content-Type':'application/json'},body:B({order_by:['effective_amount']})}],
 ['E. Is the server reachable at all',U,{method:'POST',mode:'no-cors',body:B({})}]];
-(async()=>{let hit;for(const[n,u,o]of T){const li=document.createElement('li');document.getElementById('o').append(li);let t;
-try{const r=await fetch(u,{...o,signal:AbortSignal.timeout(12000)});if(r.type==='opaque')t='reachable (answer hidden)';else{const x=await r.text();let j;try{j=JSON.parse(x)}catch{}
-const it=j?.result?.items;t='HTTP '+r.status+', '+(it?it.length+' videos':'no videos: '+x.slice(0,200));if(it?.length)hit??=it[0]}}catch(e){t='REFUSED: '+e.name+' '+e.message}
-li.textContent=n+': '+t}
-const c=hit?{n:hit.name,i:hit.claim_id}:null;const u=new URLSearchParams(location.search).get('v');
-const src=c?`https://odysee.com/$/embed/${encodeURIComponent(c.n)}/${c.i}?autoplay=1`:'https://odysee.com/$/embed/@Odysee:8/ody-roadmap:c';
-document.getElementById('p').textContent='Player: '+src;const f=document.createElement('iframe');f.allow='autoplay; fullscreen';f.src=src;document.getElementById('f').append(f)})();
+(async()=>{const q=new URLSearchParams(location.search);const n=+(q.get('n')||0),sort=q.get('sort')||'effective_amount',text=q.get('q')||'documentary';
+const r=await fetch(U,{method:'POST',headers:{'Content-Type':'text/plain'},body:B({text,order_by:[sort],page_size:12})});const it=(await r.json()).result.items;
+it.forEach((c,i)=>{const li=document.createElement('li'),v=c.value||{};li.textContent=`${i===n?'>> ':''}${v.title} | ${new Date((v.release_time||c.timestamp)*1000).toISOString().slice(0,10)} | ${v.source?.media_type} | fee: ${v.fee?JSON.stringify(v.fee):'none'} | tags: ${(v.tags||[]).join(',').slice(0,120)} | ${c.name} ${c.claim_id}`;document.getElementById('o').append(li)});
+const c=it[n],src=`https://odysee.com/$/embed/${encodeURIComponent(c.name)}/${c.claim_id}?autoplay=1`;
+document.getElementById('p').textContent='Player: '+src;const f=document.createElement('iframe');f.allow='autoplay; fullscreen';f.src=src;document.getElementById('p').after(f)})().catch(e=>document.getElementById('p').textContent='Error '+e);
 </script></body></html>
