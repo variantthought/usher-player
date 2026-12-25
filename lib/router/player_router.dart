@@ -70,7 +70,8 @@ class PlayerRouter {
   static String buildOdyseeEmbedUrl(String claimName, String claimId) {
     final encodedName = Uri.encodeComponent(claimName.trim());
     final encodedId = Uri.encodeComponent(claimId.trim());
-    return 'https://odysee.com/\$/embed/$encodedName/$encodedId';
+    // Odysee needs name:id. With name/id it shows the title but never plays.
+    return 'https://odysee.com/\$/embed/$encodedName:$encodedId';
   }
 
   static ({String claimName, String claimId})? _splitClaimSegment(

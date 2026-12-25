@@ -30,7 +30,7 @@ class PrivacyOdyseePlayer extends StatefulWidget {
 }
 
 class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
-  static const Duration _loadWatchdogTimeout = Duration(seconds: 10);
+  static const Duration _loadWatchdogTimeout = Duration(seconds: 25);
   static const Duration _webRestrictionTimeout = Duration(seconds: 6);
   static const String _chromeMobileUserAgent =
       'Mozilla/5.0 (Linux; Android 13; SM-N986B) AppleWebKit/537.36 '
@@ -313,7 +313,6 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
                 v.addEventListener('waiting', function() {
                   post({ event: 'buffering' });
                 });
-                v.addEventListener('loadstart', notifyReady);
                 v.addEventListener('loadedmetadata', notifyReady);
                 v.addEventListener('loadeddata', notifyReady);
                 v.addEventListener('canplay', notifyReady);
@@ -329,25 +328,20 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
                 return;
               }
             }
-            var playerRoot = document.querySelector('video, .video-js, .vjs-tech, .file-viewer');
-            if (playerRoot) {
-              var rect = playerRoot.getBoundingClientRect();
-              if (rect && rect.width > 40 && rect.height > 40) {
-                notifyReady();
-                return;
-              }
-            }
+            // An empty player on the page is not a playing video: keep waiting,
+            // so a film that never arrives ends in a message, not a black screen.
             if (isFinalCheck && !notifiedReady) {
               post({
                 event: 'restricted',
-                reason: 'Odysee player could not initialize inside Usher. Tap Open in Browser to watch externally.'
+                reason: 'Odysee is not sending this video. Tap Retry, or Open in Browser.'
               });
             }
           } catch (_) {}
         }
         setTimeout(function() { scanOdyseeDom(false); }, 1200);
         setTimeout(function() { scanOdyseeDom(false); }, 3500);
-        setTimeout(function() { scanOdyseeDom(true); }, 7500);
+        setTimeout(function() { scanOdyseeDom(false); }, 7500);
+        setTimeout(function() { scanOdyseeDom(true); }, 18000);
       })();
     ''';
     try {
