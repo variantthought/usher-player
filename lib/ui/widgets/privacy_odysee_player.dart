@@ -30,8 +30,9 @@ class PrivacyOdyseePlayer extends StatefulWidget {
 }
 
 class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
-  static const Duration _loadWatchdogTimeout = Duration(seconds: 10);
-  static const Duration _webRestrictionTimeout = Duration(seconds: 6);
+  // A video uploaded minutes ago can take half a minute to start on Odysee.
+  static const Duration _loadWatchdogTimeout = Duration(seconds: 75);
+  static const String _odyseeOrigin = 'https://odysee.com/';
   static const String _chromeMobileUserAgent =
       'Mozilla/5.0 (Linux; Android 13; SM-N986B) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
@@ -39,15 +40,12 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
   WebViewController? _controller;
   WebViewCookieManager? _cookieManager;
   Timer? _loadWatchdog;
-  Timer? _webWatchdog;
 
   int _loadGeneration = 0;
   int _webReloadNonce = 0;
   bool _isLoading = true;
   bool _isRestricted = false;
-  bool _isBuffering = false;
   bool _isPlayerReady = false;
-  bool _hasWebPlaybackStarted = false;
   String _restrictionMessage =
       'This Odysee video could not start inside Usher. Tap Open in Browser to watch externally.';
 
@@ -60,8 +58,6 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
         _isRestricted = true;
         _restrictionMessage =
             PlaybackRestrictionOverlay.extensionRestrictionMessage;
-      } else {
-        _startWebWatchdog();
       }
       return;
     }
@@ -79,13 +75,8 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
       )
       ..setNavigationDelegate(
         NavigationDelegate(
-          onPageFinished: (_) {
-            if (!mounted) return;
-            setState(() => _isLoading = false);
-            _injectPlaybackDetector();
-          },
           onWebResourceError: (WebResourceError error) {
-            if (error.isForMainFrame == true && !_isBuffering) {
+            if (error.isForMainFrame == true) {
               _triggerRestriction(
                 'Unable to load Odysee player inside Usher (network or provider restriction). Tap Open in Browser to watch externally.',
               );
@@ -95,6 +86,13 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
             final uri = Uri.tryParse(request.url);
             if (uri == null) return NavigationDecision.prevent;
             final host = uri.host.toLowerCase();
+            // The page itself never leaves the player: a tap on the video's
+            // title would open the full Odysee site, with its privacy notice.
+            if (request.isMainFrame) {
+              return request.url == 'about:blank' || request.url == _odyseeOrigin
+                  ? NavigationDecision.navigate
+                  : NavigationDecision.prevent;
+            }
             if (request.url == 'about:blank' ||
                 host == 'odysee.com' ||
                 host.endsWith('.odysee.com') ||
@@ -114,24 +112,14 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
 
   Future<void> _applyMobileFitStyle() async {
     if (kIsWeb || _controller == null) return;
-    final fitValue = widget.fit == BoxFit.cover ? 'cover' : 'contain';
-    final js = '''
-      (function() {
-        try {
-          var style = document.getElementById('usher-fit-style');
-          if (!style) {
-            style = document.createElement('style');
-            style.id = 'usher-fit-style';
-            if (document.head) document.head.appendChild(style);
-          }
-          style.textContent = 'html, body { margin: 0 !important; padding: 0 !important; width: 100% !important; height: 100% !important; background: #000000 !important; overflow: hidden !important; } video { object-fit: $fitValue !important; background: #000000 !important; }';
-        } catch (_) {}
-      })();
-    ''';
     try {
-      await _controller?.runJavaScript(js);
+      await _controller?.runJavaScript(
+        "window.usherSetFit && window.usherSetFit('$_fitValue');",
+      );
     } catch (_) {}
   }
+
+  String get _fitValue => widget.fit == BoxFit.cover ? 'cover' : 'contain';
 
   @override
   void didUpdateWidget(covariant PrivacyOdyseePlayer oldWidget) {
@@ -144,17 +132,11 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
         setState(() {
           _isLoading = false;
           _isRestricted = invalid;
-          _hasWebPlaybackStarted = false;
           _restrictionMessage = invalid
               ? PlaybackRestrictionOverlay.extensionRestrictionMessage
               : _restrictionMessage;
           _webReloadNonce++;
         });
-        if (!invalid) {
-          _startWebWatchdog();
-        } else {
-          _webWatchdog?.cancel();
-        }
       } else {
         _loadEmbed();
       }
@@ -166,15 +148,6 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
   void _cancelWatchdog() {
     _loadWatchdog?.cancel();
     _loadWatchdog = null;
-  }
-
-  void _startWebWatchdog() {
-    _webWatchdog?.cancel();
-    _hasWebPlaybackStarted = false;
-    _webWatchdog = Timer(_webRestrictionTimeout, () {
-      if (!mounted || _hasWebPlaybackStarted || _isRestricted) return;
-      _triggerRestriction(PlaybackRestrictionOverlay.extensionRestrictionMessage);
-    });
   }
 
   void _handleWebIframeError() {
@@ -189,17 +162,13 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
       );
       return;
     }
-    if (PlaybackRestrictionOverlay.isWebEmbedPlaybackAdvancingMessage(data)) {
-      _hasWebPlaybackStarted = true;
-      _webWatchdog?.cancel();
-    }
     final progress = PlaybackProgress.tryParseEmbedMessage(data);
     if (progress != null) widget.onPlaybackProgress?.call(progress);
   }
 
   void _triggerRestriction(String message) {
     _cancelWatchdog();
-    if (!mounted || _isRestricted || _isBuffering) return;
+    if (!mounted || _isRestricted) return;
     setState(() {
       _isLoading = false;
       _isRestricted = true;
@@ -209,11 +178,11 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
 
   void _startLoadWatchdog() {
     _cancelWatchdog();
-    if (!mounted || _isPlayerReady || _isBuffering || _isRestricted) return;
+    if (!mounted || _isPlayerReady || _isRestricted) return;
     _loadWatchdog = Timer(_loadWatchdogTimeout, () {
-      if (!mounted || _isPlayerReady || _isBuffering || _isRestricted) return;
+      if (!mounted || _isPlayerReady || _isRestricted) return;
       _triggerRestriction(
-        'Odysee embedded playback timed out or was blocked. Tap Open in Browser to watch externally.',
+        'Odysee is not sending this video yet. Tap Retry, or Open in Browser.',
       );
     });
   }
@@ -229,22 +198,8 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
         return;
       }
 
-      if (event == 'buffering') {
+      if (event == 'ready') {
         _cancelWatchdog();
-        _isBuffering = true;
-        _isPlayerReady = true;
-        if (_isLoading || _isRestricted) {
-          setState(() {
-            _isLoading = false;
-            _isRestricted = false;
-          });
-        }
-        return;
-      }
-
-      if (event == 'ready' || event == 'playing') {
-        _cancelWatchdog();
-        _isBuffering = false;
         _isPlayerReady = true;
         if (_isLoading || _isRestricted) {
           setState(() {
@@ -266,106 +221,131 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
     } catch (_) {}
   }
 
-  Future<void> _injectPlaybackDetector() async {
-    const js = r'''
-      (function() {
-        try {
-          var style = document.createElement('style');
-          style.textContent = 'html, body { margin: 0 !important; padding: 0 !important; width: 100% !important; height: 100% !important; background: #000 !important; overflow: hidden !important; }';
-          if (document.head) document.head.appendChild(style);
-        } catch (_) {}
-        if (window.__usherOdyseeHooked) return;
-        window.__usherOdyseeHooked = true;
-        var notifiedReady = false;
-        function post(obj) {
-          if (!window.UsherOdyseeBridge) return;
-          try {
-            window.UsherOdyseeBridge.postMessage(JSON.stringify(obj));
-          } catch (_) {}
-        }
-        function notifyReady() {
-          if (notifiedReady) return;
-          notifiedReady = true;
-          post({ event: 'ready' });
-        }
-        function scanOdyseeDom(isFinalCheck) {
-          try {
-            var text = (document.body && document.body.innerText) ? document.body.innerText.toLowerCase() : '';
-            if (text && (
-                text.indexOf('nothing here') !== -1 ||
-                text.indexOf('claim not found') !== -1 ||
-                text.indexOf('content is unavailable') !== -1 ||
-                text.indexOf('video is unavailable') !== -1 ||
-                text.indexOf('cannot be embedded') !== -1 ||
-                text.indexOf('removed due to a dmca') !== -1 ||
-                text.indexOf('content blocked') !== -1)) {
-              post({
-                event: 'restricted',
-                reason: 'This Odysee video is unavailable or restricted for embedded playback. Tap Open in Browser to watch externally.'
-              });
-              return;
-            }
-            var videos = document.querySelectorAll('video');
-            for (var i = 0; i < videos.length; i++) {
-              var v = videos[i];
-              if (!v.__usherBound) {
-                v.__usherBound = true;
-                v.addEventListener('waiting', function() {
-                  post({ event: 'buffering' });
-                });
-                v.addEventListener('loadstart', notifyReady);
-                v.addEventListener('loadedmetadata', notifyReady);
-                v.addEventListener('loadeddata', notifyReady);
-                v.addEventListener('canplay', notifyReady);
-                v.addEventListener('playing', function() {
-                  post({ event: 'playing' });
-                });
-              }
-              if (v.readyState >= 1 || (v.videoWidth > 0 && v.videoHeight > 0)) {
-                if (v.paused) {
-                  try { v.play(); } catch (_) {}
-                }
-                notifyReady();
-                return;
-              }
-            }
-            var playerRoot = document.querySelector('video, .video-js, .vjs-tech, .file-viewer');
-            if (playerRoot) {
-              var rect = playerRoot.getBoundingClientRect();
-              if (rect && rect.width > 40 && rect.height > 40) {
-                notifyReady();
-                return;
-              }
-            }
-            if (isFinalCheck && !notifiedReady) {
-              post({
-                event: 'restricted',
-                reason: 'Odysee player could not initialize inside Usher. Tap Open in Browser to watch externally.'
-              });
-            }
-          } catch (_) {}
-        }
-        setTimeout(function() { scanOdyseeDom(false); }, 1200);
-        setTimeout(function() { scanOdyseeDom(false); }, 3500);
-        setTimeout(function() { scanOdyseeDom(true); }, 7500);
-      })();
-    ''';
-    try {
-      await _controller?.runJavaScript(
-        mediaProgressHookJs('UsherOdyseeBridge'),
-      );
-      await _controller?.runJavaScript(js);
-      await _applyMobileFitStyle();
-    } catch (_) {}
+  /// A page of ours that holds Odysee's player in a frame. Odysee shows its
+  /// privacy notice only when its player is opened as a page of its own.
+  /// Loaded under Odysee's address, so it may follow the video in the frame.
+  static String _buildHostHtml(String embedUrl, {String fit = 'contain'}) {
+    final src = const HtmlEscape(HtmlEscapeMode.attribute).convert(embedUrl);
+    return _hostHtml.replaceFirst('%SRC%', src).replaceFirst('%FIT%', fit);
   }
 
+  static const String _hostHtml = r'''
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
+  iframe { display: block; width: 100%; height: 100%; border: 0; background: #000; }
+</style>
+</head>
+<body>
+<iframe id="player" src="%SRC%" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen></iframe>
+<script>
+(function() {
+  var frame = document.getElementById('player');
+  var fit = '%FIT%';
+  var isReady = false;
+  var isOver = false;
+  var lastSentAt = 0;
+  var goneChecks = 0;
+  var gone = ['nothing here', 'no content found', 'claim not found', 'content is unavailable',
+    'video is unavailable', 'cannot be embedded', 'removed due to a dmca', 'content blocked'];
+
+  function post(message) {
+    try { window.UsherOdyseeBridge.postMessage(JSON.stringify(message)); } catch (_) {}
+  }
+  function ready() {
+    if (isReady) return;
+    isReady = true;
+    post({ event: 'ready' });
+  }
+  function onMedia(e) {
+    var v = e.target;
+    if (!v || typeof v.currentTime !== 'number') return;
+    // Only a picture on screen counts, not a player still waiting for one.
+    if (e.type === 'loadeddata' || e.type === 'playing' || v.currentTime > 0) {
+      if (v.readyState >= 2) ready();
+    }
+    if (e.type === 'loadeddata') return;
+    var now = Date.now();
+    if (e.type === 'timeupdate' && now - lastSentAt < 900) return;
+    lastSentAt = now;
+    post({
+      event: 'progress',
+      isPlaying: !v.paused && !v.ended,
+      currentTime: v.currentTime,
+      duration: isFinite(v.duration) && v.duration > 0 ? v.duration : null,
+      isLive: v.duration === Infinity
+    });
+  }
+  function applyFit(doc) {
+    var style = doc.getElementById('usher-fit-style');
+    if (!style) {
+      style = doc.createElement('style');
+      style.id = 'usher-fit-style';
+      (doc.head || doc.documentElement).appendChild(style);
+    }
+    style.textContent = 'video { object-fit: ' + fit + ' !important; }';
+  }
+  window.usherSetFit = function(value) {
+    fit = value;
+    try { applyFit(frame.contentDocument); } catch (_) {}
+  };
+  function check() {
+    if (isOver) return;
+    var doc = null;
+    try { doc = frame.contentDocument; } catch (_) {}
+    if (!doc || !doc.documentElement || doc.URL === 'about:blank') return;
+    if (!doc.__usherHooked) {
+      doc.__usherHooked = true;
+      ['loadeddata', 'playing', 'pause', 'seeked', 'ended', 'timeupdate'].forEach(function(type) {
+        doc.addEventListener(type, onMedia, true);
+      });
+      applyFit(doc);
+    }
+    if (isReady) return;
+    var videos = doc.querySelectorAll('video');
+    for (var i = 0; i < videos.length; i++) {
+      if (videos[i].readyState >= 2) { ready(); return; }
+    }
+    if (videos.length) return;
+    var text = doc.body ? (doc.body.innerText || '').toLowerCase() : '';
+    for (var j = 0; j < gone.length; j++) {
+      if (text.indexOf(gone[j]) !== -1) {
+        // Must stay for 3 seconds: it can flash by while the page loads.
+        if (++goneChecks < 6) return;
+        isOver = true;
+        post({
+          event: 'restricted',
+          reason: 'This Odysee video is unavailable or restricted for embedded playback. Tap Open in Browser to watch externally.'
+        });
+        return;
+      }
+    }
+    goneChecks = 0;
+  }
+  setInterval(check, 500);
+  frame.addEventListener('load', function() {
+    var doc = null;
+    try { doc = frame.contentDocument; } catch (_) {}
+    // The video cannot be followed here, so leave Odysee's player uncovered.
+    if (!doc) ready();
+    check();
+  });
+})();
+</script>
+</body>
+</html>
+''';
+
+  /// Forgets cookies and saved data. Odysee's own program files stay cached:
+  /// they hold nothing about the user, and make the next video start sooner.
   Future<void> _clearSessionStorage() async {
     if (kIsWeb) return;
     try {
       await _cookieManager?.clearCookies();
-    } catch (_) {}
-    try {
-      await _controller?.clearCache();
     } catch (_) {}
     try {
       await _controller?.clearLocalStorage();
@@ -390,17 +370,11 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
         setState(() {
           _isLoading = false;
           _isRestricted = invalid;
-          _hasWebPlaybackStarted = false;
           _restrictionMessage = invalid
               ? PlaybackRestrictionOverlay.extensionRestrictionMessage
               : _restrictionMessage;
           _webReloadNonce++;
         });
-      }
-      if (!invalid) {
-        _startWebWatchdog();
-      } else {
-        _webWatchdog?.cancel();
       }
       return;
     }
@@ -413,7 +387,6 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
       setState(() {
         _isLoading = true;
         _isRestricted = false;
-        _isBuffering = false;
         _isPlayerReady = false;
       });
     }
@@ -439,7 +412,10 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
       return;
     }
 
-    await _controller?.loadRequest(uri);
+    await _controller?.loadHtmlString(
+      _buildHostHtml(embedUrl, fit: _fitValue),
+      baseUrl: _odyseeOrigin,
+    );
     if (!mounted || generation != _loadGeneration) return;
 
     _startLoadWatchdog();
@@ -448,10 +424,8 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
   @override
   void dispose() {
     _cancelWatchdog();
-    _webWatchdog?.cancel();
     if (!kIsWeb) {
       _cookieManager?.clearCookies();
-      _controller?.clearCache();
       _controller?.clearLocalStorage();
     }
     super.dispose();
@@ -511,12 +485,22 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
         children: [
           if (_controller != null) WebViewWidget(controller: _controller!),
           if (_isLoading && !_isRestricted)
-            Container(
-              color: const Color(0xFF000000),
-              alignment: Alignment.center,
-              child: const CircularProgressIndicator(color: Colors.amber),
+            const IgnorePointer(
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    CircularProgressIndicator(color: Colors.amber),
+                    SizedBox(height: 12),
+                    Text(
+                      'Waiting for Odysee...',
+                      style: TextStyle(color: Colors.white70, fontSize: 13),
+                    ),
+                  ],
+                ),
+              ),
             ),
-          if (_isRestricted && !_isBuffering)
+          if (_isRestricted)
             PlaybackRestrictionOverlay(
               externalUrl: fallbackUrl,
               title: PlaybackRestrictionOverlay.defaultTitle,

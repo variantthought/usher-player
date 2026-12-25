@@ -592,7 +592,7 @@ void main() {
       );
       expect(
         item.streamUrl,
-        'https://odysee.com/\$/embed/linux-kernel-talk/0123456789abcdef0123456789abcdef01234567',
+        'https://odysee.com/\$/embed/linux-kernel-talk:0123456789abcdef0123456789abcdef01234567',
       );
     });
 

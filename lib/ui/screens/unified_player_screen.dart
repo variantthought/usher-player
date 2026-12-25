@@ -1671,11 +1671,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     if (item == null || !mounted) return;
 
     if (choice == DontLikeChoice.lessLikeThis) {
-      final keywords = LocalRecommendationService(library: lib)
-          .extractTopicKeywordsForVideo(item);
-      if (keywords.isNotEmpty) {
-        await lib.dislikeTopics(keywords);
-      }
+      await lib.dislikeFamily(
+        LocalRecommendationService(library: lib)
+            .extractWordFamilyForVideo(item),
+      );
       if (!mounted) return;
       setState(() => _isBoostedCurrentVideo = false);
       widget.onLibraryChanged?.call();
@@ -1760,6 +1759,23 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     );
   }
 
+  void _showOdyseeNoticeOnce() {
+    final library = widget.library;
+    if (library == null) return;
+    library.init().then((_) {
+      if (!mounted || library.odyseeNoticeShown) return;
+      library.markOdyseeNoticeShown().catchError((_) {});
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Odysee videos can be slow to start, and some may not play.',
+          ),
+          duration: Duration(seconds: 6),
+        ),
+      );
+    });
+  }
+
   Future<void> _loadUrl(
     String rawInput, {
     VideoItem? seedItem,
@@ -1772,6 +1788,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     final isArchiveOrg = route.platform == VideoPlatform.unknown &&
         _isArchiveOrgDetailsUrl(route.originalUrl);
     final nonce = ++_loadNonce;
+    if (route.platform == VideoPlatform.odysee) _showOdyseeNoticeOnce();
 
     final matchingSeed = (seedItem != null &&
             (seedItem.originalUrl.trim() == route.originalUrl ||
@@ -2060,10 +2077,13 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           if (entry['private']?.toString().toLowerCase() == 'true') continue;
           final name = entry['name']?.toString() ?? '';
           final lower = name.toLowerCase();
-          if (lower.endsWith('.mp4')) {
+          // Prefer the copy Archive makes for streaming (.ia.mp4): it starts
+          // sooner than the original upload.
+          if (lower.endsWith('.ia.mp4')) {
             mp4File = name;
-            if (!lower.contains('.ia.mp4')) break;
+            break;
           }
+          if (lower.endsWith('.mp4')) mp4File ??= name;
         }
 
         if (mp4File != null && mp4File.isNotEmpty) {
@@ -3885,10 +3905,11 @@ class _IsolatedArchiveEmbedPlayerState
           onHttpError: (HttpResponseError error) {
             final status = error.response?.statusCode ?? 0;
             final reqUri = error.request?.uri;
-            final isEmbedDoc = reqUri == null ||
-                reqUri.path.contains('/embed/') ||
-                (reqUri.host.toLowerCase().contains('archive.org') &&
-                    !reqUri.path.endsWith('.ico'));
+            // Only the player page itself counts. A missing side file (image,
+            // subtitle, statistics) must not hide a film that plays.
+            final isEmbedDoc = reqUri != null &&
+                reqUri.host.toLowerCase().endsWith('archive.org') &&
+                reqUri.path.startsWith('/embed/');
             if (status >= 400 && isEmbedDoc) {
               _triggerRestriction(
                 'Internet Archive returned HTTP $status for this embedded item. Tap Open in Browser to watch externally.',
@@ -3973,10 +3994,10 @@ class _IsolatedArchiveEmbedPlayerState
 
   void _startLoadWatchdog() {
     _loadWatchdog?.cancel();
-    _loadWatchdog = Timer(const Duration(seconds: 10), () {
+    _loadWatchdog = Timer(const Duration(seconds: 25), () {
       if (!mounted || _isPlayerReady || _isRestricted) return;
       _triggerRestriction(
-        'Internet Archive playback timed out or was blocked inside Usher. Tap Open in Browser to watch externally.',
+        'Internet Archive is not sending this video. Tap Open in Browser to watch externally.',
       );
     });
   }
@@ -3993,7 +4014,13 @@ class _IsolatedArchiveEmbedPlayerState
         return;
       }
       if (event == 'progress') {
-        widget.onPlaybackProgress?.call(PlaybackProgress.fromBridge(data));
+        final progress = PlaybackProgress.fromBridge(data);
+        if (_isRestricted &&
+            progress.isPlaying &&
+            (progress.position ?? Duration.zero) > Duration.zero) {
+          setState(() => _isRestricted = false);
+        }
+        widget.onPlaybackProgress?.call(progress);
         return;
       }
       if (event == 'restricted') {

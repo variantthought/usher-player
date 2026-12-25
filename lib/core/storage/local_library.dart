@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import '../../router/player_router.dart';
+import '../services/source_health.dart';
+import '../services/word_families.dart';
 import '../models/video_item.dart';
 import '../services/caption_language.dart';
 import 'library_storage_stub.dart'
@@ -144,6 +146,7 @@ class LocalLibrary {
   static const int _maxHistoryEntries = 200;
   static const int _maxTopicEntries = 50;
   static const int _maxFeedMemoryEntries = 3000;
+  static const int _maxHealthLines = 100;
 
   /// How long the "All" Feed avoids a video after showing it.
   static const Duration feedMemoryWindow = Duration(days: 30);
@@ -164,10 +167,22 @@ class LocalLibrary {
   List<FavoriteChannel> _favoriteChannels = [];
   List<String> _boostedTopics = [];
   List<String> _dislikedTopics = [];
+
+  /// Taps on "Less Like This" per disliked topic. A topic not listed has 1.
+  final Map<String, int> _dislikeStrengths = {};
   List<BlockedChannel> _blockedChannels = [];
-  Map<String, bool> _enabledProviders = Map<String, bool>.from(
-    defaultEnabledProviders,
-  );
+  Map<String, bool> _enabledProviders = _initialProviders();
+
+  /// Odysee starts off on the hosted web player, where its feed is refused.
+  static Map<String, bool> _initialProviders() => {
+        ...defaultEnabledProviders,
+        if (isHostedWeb) 'odysee': false,
+      };
+
+  /// "Source Health": one line per Feed load in which a source gave nothing,
+  /// newest first. Stays on the device and out of the backup.
+  List<String> _sourceHealthLog = [];
+  bool _odyseeNoticeShown = false;
   String _defaultStartTab = startTabFeed;
   bool _includeShorts = true;
   bool _hideWatchedInFeed = false;
@@ -188,6 +203,9 @@ class LocalLibrary {
       List.unmodifiable(_favoriteChannels);
   List<String> get boostedTopics => List.unmodifiable(_boostedTopics);
   List<String> get dislikedTopics => List.unmodifiable(_dislikedTopics);
+  int dislikeStrength(String topic) => _dislikeStrengths[topic] ?? 1;
+  List<String> get sourceHealthLog => List.unmodifiable(_sourceHealthLog);
+  bool get odyseeNoticeShown => _odyseeNoticeShown;
   List<BlockedChannel> get blockedChannels =>
       List.unmodifiable(_blockedChannels);
   Map<String, bool> get enabledProviders =>
@@ -236,6 +254,27 @@ class LocalLibrary {
     await init();
     if (_buzzSeedEnabled == enabled) return;
     _buzzSeedEnabled = enabled;
+    await _persist();
+  }
+
+  Future<void> addSourceHealth(List<String> lines) async {
+    if (lines.isEmpty) return;
+    await init();
+    _sourceHealthLog =
+        [...lines, ..._sourceHealthLog].take(_maxHealthLines).toList();
+    await _persist();
+  }
+
+  Future<void> clearSourceHealth() async {
+    await init();
+    _sourceHealthLog = [];
+    await _persist();
+  }
+
+  Future<void> markOdyseeNoticeShown() async {
+    await init();
+    if (_odyseeNoticeShown) return;
+    _odyseeNoticeShown = true;
     await _persist();
   }
 
@@ -293,8 +332,9 @@ class LocalLibrary {
       _favoriteChannels = [];
       _boostedTopics = [];
       _dislikedTopics = [];
+      _dislikeStrengths.clear();
       _blockedChannels = [];
-      _enabledProviders = Map<String, bool>.from(defaultEnabledProviders);
+      _enabledProviders = _initialProviders();
       _defaultStartTab = startTabFeed;
       _includeShorts = true;
       _hideWatchedInFeed = false;
@@ -331,6 +371,15 @@ class LocalLibrary {
     return result;
   }
 
+  Map<String, int> _parseStrengths(dynamic raw) => {
+        if (raw is Map)
+          for (final entry in raw.entries)
+            if (entry.value is num)
+              entry.key.toString().trim().toLowerCase(): (entry.value as num)
+                  .toInt()
+                  .clamp(1, DislikedFamilies.maxStrength),
+      };
+
   void _hydrateFromJson(String rawJson) {
     final decoded = jsonDecode(rawJson) as Map<String, dynamic>;
     final rawBookmarks = decoded['bookmarks'] as List<dynamic>? ?? const [];
@@ -356,6 +405,9 @@ class LocalLibrary {
 
     _boostedTopics = _parseTopics(decoded['boostedTopics']);
     _dislikedTopics = _parseTopics(decoded['dislikedTopics']);
+    _dislikeStrengths
+      ..clear()
+      ..addAll(_parseStrengths(decoded['dislikeStrengths']));
 
     _blockedChannels = rawBlocked
         .map((e) => BlockedChannel.fromJson(e as Map<String, dynamic>))
@@ -364,7 +416,7 @@ class LocalLibrary {
             (c.channelId != null && c.channelId!.isNotEmpty))
         .toList();
 
-    _enabledProviders = Map<String, bool>.from(defaultEnabledProviders);
+    _enabledProviders = _initialProviders();
     final rawProviders = decoded['enabledProviders'];
     if (rawProviders is Map) {
       for (final entry in rawProviders.entries) {
@@ -375,6 +427,11 @@ class LocalLibrary {
       }
     }
 
+    _sourceHealthLog = [
+      for (final line in decoded['sourceHealth'] as List<dynamic>? ?? const [])
+        line.toString(),
+    ];
+    _odyseeNoticeShown = decoded['odyseeNoticeShown'] as bool? ?? false;
     _defaultStartTab = _normalizeStartTab(decoded['defaultStartTab']?.toString());
     _includeShorts = decoded['includeShorts'] as bool? ?? true;
     _hideWatchedInFeed = decoded['hideWatchedInFeed'] as bool? ?? false;
@@ -684,6 +741,11 @@ class LocalLibrary {
       changed = true;
     }
     if (!changed) return;
+    // Liking a family's words again ends its "Less Like This".
+    final boostedWords = WordFamily.wordsOf(topics.join(' '));
+    _dislikedTopics.removeWhere(
+      (t) => t.contains(' ') && WordFamily(t).matches(boostedWords),
+    );
     if (_boostedTopics.length > _maxTopicEntries) {
       _boostedTopics = _boostedTopics.sublist(0, _maxTopicEntries);
     }
@@ -718,10 +780,54 @@ class LocalLibrary {
     await _persist();
   }
 
+  /// "Less Like This": lowers the word family made of [words]. When it shares at
+  /// least two words with a family already lowered, that one is lowered further.
+  Future<void> dislikeFamily(Iterable<String> words) async {
+    await init();
+    final topic = words
+        .map((w) => w.trim().toLowerCase())
+        .where((w) => w.length >= 2)
+        .toSet()
+        .join(' ');
+    if (topic.isEmpty) return;
+    final family = WordFamily(topic);
+
+    final known = _dislikedTopics
+        .where((t) =>
+            t == topic || (t.contains(' ') && WordFamily(t).matches(family.words)))
+        .firstOrNull;
+    final saved = known ?? topic;
+    if (known != null) {
+      final strength = dislikeStrength(known) + 1;
+      _dislikeStrengths[known] = strength > DislikedFamilies.maxStrength
+          ? DislikedFamilies.maxStrength
+          : strength;
+    } else {
+      _dislikeStrengths.remove(topic);
+    }
+    _dislikedTopics.remove(saved);
+    _dislikedTopics.insert(0, saved);
+    if (_dislikedTopics.length > _maxTopicEntries) {
+      _dislikedTopics = _dislikedTopics.sublist(0, _maxTopicEntries);
+    }
+
+    // End "More My Kind" for the family, but not for one shared word.
+    final boostedWords = WordFamily.wordsOf(_boostedTopics.join(' '));
+    if (family.matches(boostedWords)) {
+      _boostedTopics.removeWhere(
+        (t) => WordFamily.wordsOf(t).every(family.words.contains),
+      );
+    }
+
+    _explicitInteractionCount++;
+    await _persist();
+  }
+
   Future<void> removeDislikedTopic(String topic) async {
     await init();
     final clean = topic.trim().toLowerCase();
     if (_dislikedTopics.remove(clean)) {
+      _dislikeStrengths.remove(clean);
       await _persist();
     }
   }
@@ -842,8 +948,16 @@ class LocalLibrary {
       'favoriteChannels': _favoriteChannels.map((c) => c.toJson()).toList(),
       'boostedTopics': _boostedTopics,
       'dislikedTopics': _dislikedTopics,
+      'dislikeStrengths': {
+        for (final topic in _dislikedTopics)
+          if (dislikeStrength(topic) > 1) topic: dislikeStrength(topic),
+      },
       'blockedChannels': _blockedChannels.map((c) => c.toJson()).toList(),
-      if (includeFeedMemory) 'feedMemory': _feedMemory,
+      if (includeFeedMemory) ...{
+        'feedMemory': _feedMemory,
+        'sourceHealth': _sourceHealthLog,
+        'odyseeNoticeShown': _odyseeNoticeShown,
+      },
     };
     return const JsonEncoder.withIndent('  ').convert(payload);
   }
@@ -940,7 +1054,7 @@ class LocalLibrary {
     final rawIncomingProviders = decoded['enabledProviders'];
     if (rawIncomingProviders is Map) {
       if (!merge) {
-        _enabledProviders = Map<String, bool>.from(defaultEnabledProviders);
+        _enabledProviders = _initialProviders();
       }
       for (final entry in rawIncomingProviders.entries) {
         final key = entry.key.toString().trim().toLowerCase();
@@ -949,6 +1063,13 @@ class LocalLibrary {
         }
       }
     }
+
+    if (!merge) _dislikeStrengths.clear();
+    _parseStrengths(decoded['dislikeStrengths']).forEach((topic, strength) {
+      if (strength > dislikeStrength(topic)) {
+        _dislikeStrengths[topic] = strength;
+      }
+    });
 
     if (!merge) {
       _bookmarks = incomingBookmarks;

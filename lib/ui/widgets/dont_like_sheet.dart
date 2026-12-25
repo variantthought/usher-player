@@ -6,7 +6,7 @@ enum DontLikeChoice {
 }
 
 /// Presents a compact 2-choice bottom sheet for the "👎 Don't Like" action:
-/// - [DontLikeChoice.lessLikeThis]: hides the video & downranks its topic keywords
+/// - [DontLikeChoice.lessLikeThis]: hides the video & shows its word family less often
 /// - [DontLikeChoice.blockChannel]: blocks the creator/channel in LocalLibrary
 /// - `null`: cancelled (harmless)
 Future<DontLikeChoice?> showDontLikeChoiceSheet(

@@ -8,6 +8,8 @@ import '../../router/player_router.dart';
 import '../models/video_item.dart';
 import '../storage/local_library.dart';
 import 'ai_content_detector.dart';
+import 'source_health.dart';
+import 'word_families.dart';
 
 class LocalRecommendationService {
   static const int favoriteChannelUploadLimit = 2;
@@ -136,13 +138,16 @@ class LocalRecommendationService {
   static final RegExp _quotedPhraseRegex = RegExp(r'["“]([^"”]+)["”]');
 
   final LocalLibrary library;
-  final OdyseeProvider _odyseeProvider;
+  final SourceHealth health;
+  late final OdyseeProvider _odyseeProvider;
   List<String>? _cachedDynamicInvidious;
 
   LocalRecommendationService({
     required this.library,
     OdyseeProvider? odyseeProvider,
-  }) : _odyseeProvider = odyseeProvider ?? OdyseeProvider();
+  }) : health = SourceHealth() {
+    _odyseeProvider = odyseeProvider ?? OdyseeProvider(health: health);
+  }
 
   Map<String, String> get _headers => const {
         'User-Agent': _browserUserAgent,
@@ -409,6 +414,10 @@ class LocalRecommendationService {
     return capped;
   }
 
+  /// The source a Feed card counts for: `youtube`, `peertube`, `odysee`,
+  /// `archive` or `twitch`.
+  static String sourceKeyOf(VideoItem item) => _providerBucketKey(item);
+
   static String _providerBucketKey(VideoItem item) {
     if (item.instanceHost == 'archive.org' ||
         item.originalUrl.contains('archive.org/')) {
@@ -496,25 +505,11 @@ class LocalRecommendationService {
     return output;
   }
 
-  static bool _matchesAnyDislikedTopic(
-    VideoItem item,
-    Set<String> dislikedTopics,
-  ) {
-    if (dislikedTopics.isEmpty) return false;
-    final haystack = [
-      item.title,
-      item.tags.join(' '),
-      item.description ?? '',
-    ].join(' ').toLowerCase();
-    for (final topic in dislikedTopics) {
-      if (topic.length >= 2 &&
-          RegExp('\\b${RegExp.escape(topic)}\\b', caseSensitive: false)
-              .hasMatch(haystack)) {
-        return true;
-      }
-    }
-    return false;
-  }
+  /// Whether [item] is left out because the user wants less of its word
+  /// family. ★ Favorite channels are never affected.
+  bool _isLessened(VideoItem item, DislikedFamilies disliked) =>
+      disliked.leavesOut(item) &&
+      _findMatchingFavoriteChannel(item, library.favoriteChannels) == null;
 
   static const List<String> _providerRotationOrder = [
     'youtube',
@@ -628,10 +623,9 @@ class LocalRecommendationService {
   }) {
     if (items.length <= 1) return List<VideoItem>.from(items);
 
-    final dislikedSet = dislikedTopics
-        .map((t) => t.trim().toLowerCase())
-        .where((t) => t.length >= 2)
-        .toSet();
+    final families = DislikedFamilies(dislikedTopics);
+    final dislikedItems = Set<VideoItem>.identity()
+      ..addAll(items.where((v) => families.strengthForVideo(v) > 0));
 
     final buckets = <String, List<VideoItem>>{};
     for (final item in items) {
@@ -657,8 +651,8 @@ class LocalRecommendationService {
       }
 
       nonFavItems.sort((a, b) {
-        final aDisliked = _matchesAnyDislikedTopic(a, dislikedSet);
-        final bDisliked = _matchesAnyDislikedTopic(b, dislikedSet);
+        final aDisliked = dislikedItems.contains(a);
+        final bDisliked = dislikedItems.contains(b);
         if (aDisliked != bDisliked) {
           return aDisliked ? 1 : -1;
         }
@@ -696,8 +690,10 @@ class LocalRecommendationService {
         .where((t) => t.isNotEmpty)
         .toSet();
 
+    // Words of a larger family stay usable on their own.
     final dislikedTokens = <String>{};
     for (final phrase in dislikedPhrases) {
+      if (phrase.contains(' ')) continue;
       for (final tok in _tokenizeRaw(phrase)) {
         if (tok.length >= 3) dislikedTokens.add(tok);
       }
@@ -733,19 +729,23 @@ class LocalRecommendationService {
     if (clean.isEmpty) return true;
     if (dislikedPhrases.contains(clean)) return true;
     if (blockedChannelNames.contains(_normalizeChannelName(clean))) return true;
-    for (final d in dislikedPhrases) {
-      if (d.length >= 3 &&
-          RegExp('\\b${RegExp.escape(d)}\\b', caseSensitive: false)
-              .hasMatch(clean)) {
-        return true;
-      }
-    }
-    return false;
+    return DislikedFamilies(dislikedPhrases).strengthFor(clean) > 0;
   }
 
-  /// Extracts clean subject topic keywords from a single video (used by
-  /// "👍 More My Kind" and "👎 Don't Like" taste buttons).
-  List<String> extractTopicKeywordsForVideo(VideoItem item) {
+  /// The subject words of a video that "Less Like This" lowers as one family.
+  /// Words disliked before are kept, so a repeated tap finds its family again.
+  List<String> extractWordFamilyForVideo(VideoItem item) =>
+      _extractTopicKeywords(item, keepDisliked: true);
+
+  /// Extracts clean subject topic keywords from a single video (used by the
+  /// "👍 More My Kind" taste button).
+  List<String> extractTopicKeywordsForVideo(VideoItem item) =>
+      _extractTopicKeywords(item, keepDisliked: false);
+
+  List<String> _extractTopicKeywords(
+    VideoItem item, {
+    required bool keepDisliked,
+  }) {
     final suppression = _collectTasteSuppressionSets();
     final globalChannelTokens = <String>{
       ..._tokenizeRaw(item.channelName),
@@ -766,9 +766,10 @@ class LocalRecommendationService {
     final unique = <String>[];
     final seen = <String>{};
     for (final t in tokens) {
-      if (suppression.dislikedPhrases.contains(t) ||
-          suppression.dislikedTokens.contains(t) ||
-          suppression.blockedChannelNames.contains(t)) {
+      if (suppression.blockedChannelNames.contains(t) ||
+          (!keepDisliked &&
+              (suppression.dislikedPhrases.contains(t) ||
+                  suppression.dislikedTokens.contains(t)))) {
         continue;
       }
       if (seen.add(t)) unique.add(t);
@@ -1160,13 +1161,13 @@ class LocalRecommendationService {
       for (final group in await Future.wait(futures))
         filterWatched(group, library),
     ];
-    final disliked = _dislikedSet();
+    final disliked = _dislikedFamilies();
     final combined = <VideoItem>[];
     final seenUrls = <String>{};
     for (final group in groups) {
       for (final item in group) {
         if (library.isBlockedVideo(item)) continue;
-        if (_matchesAnyDislikedTopic(item, disliked)) continue;
+        if (_isLessened(item, disliked)) continue;
         if (!library.includeShorts && isShortVideo(item)) continue;
         if (seenUrls.add(item.originalUrl)) {
           combined.add(item);
@@ -1342,7 +1343,12 @@ class LocalRecommendationService {
             page: page,
           );
         case 'odysee':
-          return _odyseeProvider.searchVideos(query, limit: limit, page: page);
+          return _odyseeProvider.searchVideos(
+            query,
+            limit: limit,
+            page: page,
+            holdNewUploads: true,
+          );
         case 'archive':
           return _searchInternetArchive(
             query,
@@ -1515,14 +1521,14 @@ class LocalRecommendationService {
       for (final group in fetched) filterWatched(group, library),
     ];
 
-    final disliked = _dislikedSet();
+    final disliked = _dislikedFamilies();
     final favoriteUploads = <VideoItem>[];
     final seenUrls = <String>{};
     final fetchedFavoriteIds = <String>{};
 
     for (final item in results[0]) {
       if (library.isBlockedVideo(item)) continue;
-      if (_matchesAnyDislikedTopic(item, disliked)) continue;
+      if (_isLessened(item, disliked)) continue;
       if (!library.includeShorts && isShortVideo(item)) continue;
       if (seenUrls.add(item.originalUrl)) {
         favoriteUploads.add(item);
@@ -1538,7 +1544,7 @@ class LocalRecommendationService {
     for (final group in [results[1], results[2], results[3], results[4]]) {
       for (final item in group) {
         if (library.isBlockedVideo(item)) continue;
-        if (_matchesAnyDislikedTopic(item, disliked)) continue;
+        if (_isLessened(item, disliked)) continue;
         if (!library.includeShorts && isShortVideo(item)) continue;
         final matchedFav =
             _findMatchingFavoriteChannel(item, library.favoriteChannels);
@@ -1580,12 +1586,10 @@ class LocalRecommendationService {
     return interleaved;
   }
 
-  Set<String> _dislikedSet() {
-    return library.dislikedTopics
-        .map((t) => t.trim().toLowerCase())
-        .where((t) => t.length >= 2)
-        .toSet();
-  }
+  DislikedFamilies _dislikedFamilies() => DislikedFamilies(
+        library.dislikedTopics,
+        strengthOf: library.dislikeStrength,
+      );
 
   /// Search words of each usable boosted topic ("👍 More My Kind"), without
   /// filler words, channel names, and disliked or blocked terms.
@@ -1967,7 +1971,11 @@ class LocalRecommendationService {
     if ((normalizedFilter == 'all' || normalizedFilter == 'odysee') &&
         library.isProviderEnabled('odysee')) {
       futures.add(
-        _odyseeProvider.fetchRecentVideos(limit: limit, page: page),
+        _odyseeProvider.fetchRecentVideos(
+          limit: limit,
+          page: page,
+          holdNewUploads: true,
+        ),
       );
     }
     if ((normalizedFilter == 'all' || normalizedFilter == 'archive') &&
@@ -1988,13 +1996,13 @@ class LocalRecommendationService {
       futures.map((f) => _guardProvider(() => f)),
     );
 
-    final disliked = _dislikedSet();
+    final disliked = _dislikedFamilies();
     final items = <VideoItem>[];
     final seen = <String>{};
     for (final group in groups) {
       for (final item in _preferRecentOrTopUpProviderGroup(group)) {
         if (library.isBlockedVideo(item)) continue;
-        if (_matchesAnyDislikedTopic(item, disliked)) continue;
+        if (_isLessened(item, disliked)) continue;
         if (!library.includeShorts && isShortVideo(item)) continue;
         if (seen.add(item.originalUrl)) {
           items.add(item);
@@ -2056,6 +2064,8 @@ class LocalRecommendationService {
           upstreamQuery,
           limit: limit,
           page: page,
+          // A search the user typed shows everything.
+          holdNewUploads: recentOnly,
         ),
       );
     }
@@ -2077,7 +2087,7 @@ class LocalRecommendationService {
       futures.map((f) => _guardProvider(() => f)),
     );
 
-    final disliked = _dislikedSet();
+    final disliked = _dislikedFamilies();
     final items = <VideoItem>[];
     final seen = <String>{};
     for (final group in groups) {
@@ -2085,7 +2095,7 @@ class LocalRecommendationService {
           recentOnly ? _preferRecentOrTopUpProviderGroup(group) : group;
       for (final item in candidates) {
         if (library.isBlockedVideo(item)) continue;
-        if (recentOnly && _matchesAnyDislikedTopic(item, disliked)) continue;
+        if (recentOnly && _isLessened(item, disliked)) continue;
         if (!library.includeShorts && isShortVideo(item)) continue;
         if (seen.add(item.originalUrl)) {
           items.add(item);
@@ -2100,9 +2110,16 @@ class LocalRecommendationService {
   Future<List<VideoItem>> _guardProvider(
     Future<List<VideoItem>> Function() run, {
     Duration timeout = const Duration(seconds: 15),
+    String? source,
   }) async {
     try {
-      return await run().timeout(timeout, onTimeout: () => const <VideoItem>[]);
+      return await run().timeout(
+        timeout,
+        onTimeout: () {
+          if (source != null) health.failed(source, 'too slow');
+          return const <VideoItem>[];
+        },
+      );
     } catch (_) {
       return const <VideoItem>[];
     }
@@ -2122,7 +2139,10 @@ class LocalRecommendationService {
     required String query,
     required int page,
   }) async {
-    final mirrorItems = await _guardProvider(mirrorFetch);
+    final mirrorItems = await _guardProvider(
+      mirrorFetch,
+      source: 'youtube',
+    );
     if (mirrorItems.isNotEmpty || page > 1) return mirrorItems;
 
     final favorites = library.favoriteChannels
@@ -2228,13 +2248,13 @@ class LocalRecommendationService {
       ),
     );
 
-    final disliked = _dislikedSet();
+    final disliked = _dislikedFamilies();
     final allUploads = <VideoItem>[];
     final seenUrls = <String>{};
     for (final list in perChannelLists) {
       final eligible = list.where((item) {
         if (library.isBlockedVideo(item)) return false;
-        if (_matchesAnyDislikedTopic(item, disliked)) return false;
+        if (_isLessened(item, disliked)) return false;
         if (!library.includeShorts && isShortVideo(item)) return false;
         return true;
       }).toList();
@@ -3449,6 +3469,7 @@ class LocalRecommendationService {
     bool Function(VideoItem item)? isNew,
   }) async {
     var repeated = const <VideoItem>[];
+    void onAnswer() => health.answered('youtube');
     Future<List<VideoItem>> firstUseful(List<Future<List<VideoItem>>> batch) {
       return _firstNonEmpty([
         for (final future in batch)
@@ -3469,10 +3490,17 @@ class LocalRecommendationService {
               limit: limit,
               page: page,
               sortByDate: sortByDate,
+              onAnswer: onAnswer,
             ),
           ),
       ..._pipedInstances.take(3).map(
-            (b) => _queryPipedMirror(b, query, limit: limit, page: page),
+            (b) => _queryPipedMirror(
+              b,
+              query,
+              limit: limit,
+              page: page,
+              onAnswer: onAnswer,
+            ),
           ),
     ];
     final primaryResult = await firstUseful(primaryBatch);
@@ -3488,10 +3516,17 @@ class LocalRecommendationService {
               limit: limit,
               page: page,
               sortByDate: sortByDate,
+              onAnswer: onAnswer,
             ),
           ),
       ..._pipedInstances.skip(3).map(
-            (b) => _queryPipedMirror(b, query, limit: limit, page: page),
+            (b) => _queryPipedMirror(
+              b,
+              query,
+              limit: limit,
+              page: page,
+              onAnswer: onAnswer,
+            ),
           ),
       ...dynamicInvidious.map(
             (b) => _queryInvidiousMirror(
@@ -3500,10 +3535,14 @@ class LocalRecommendationService {
               limit: limit,
               page: page,
               sortByDate: sortByDate,
+              onAnswer: onAnswer,
             ),
           ),
     ];
     final fallbackResult = await firstUseful(fallbackBatch);
+    if (fallbackResult.isEmpty && !health.hasAnswered('youtube')) {
+      health.failed('youtube', 'no helper site answered');
+    }
     // Every mirror repeats this page: return it so the caller moves past it.
     return fallbackResult.isNotEmpty ? fallbackResult : repeated;
   }
@@ -3575,6 +3614,7 @@ class LocalRecommendationService {
     String query, {
     int limit = providerPageLimit,
     int page = 1,
+    void Function()? onAnswer,
   }) async {
     final encoded = Uri.encodeQueryComponent(query);
     try {
@@ -3597,6 +3637,7 @@ class LocalRecommendationService {
 
       final decoded = jsonDecode(res.body);
       if (decoded is Map<String, dynamic>) {
+        if (decoded['items'] is List) onAnswer?.call();
         final nextPage = decoded['nextpage']?.toString().trim();
         if (nextPage != null && nextPage.isNotEmpty) {
           _pipedNextPageTokens[_pipedTokenKey(base, query, page + 1)] =
@@ -3671,6 +3712,7 @@ class LocalRecommendationService {
     int limit = providerPageLimit,
     int page = 1,
     bool sortByDate = false,
+    void Function()? onAnswer,
   }) async {
     final encoded = Uri.encodeQueryComponent(query);
     final safePage = page < 1 ? 1 : page;
@@ -3686,6 +3728,7 @@ class LocalRecommendationService {
 
       final items = jsonDecode(res.body);
       if (items is! List) return const [];
+      onAnswer?.call();
 
       return _parseInvidiousVideoList(items, limit: limit);
     } catch (_) {
@@ -3737,8 +3780,11 @@ class LocalRecommendationService {
       final res = await http
           .get(sepiaUri, headers: _headers)
           .timeout(const Duration(seconds: 7));
-      if (res.statusCode == 200) {
+      if (res.statusCode != 200) {
+        health.failed('peertube', SourceHealth.reasonForStatus(res.statusCode));
+      } else {
         final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+        health.answered('peertube');
         final data = decoded['data'] as List<dynamic>? ?? const [];
         for (final raw in data) {
           final item = _parsePeerTubeSearchItem(raw, fallbackHost: '');
@@ -3748,7 +3794,9 @@ class LocalRecommendationService {
           if (results.length >= limit) return results;
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      health.failed('peertube', SourceHealth.reasonFor(e));
+    }
 
     if (results.isNotEmpty) return results;
 
@@ -3788,6 +3836,7 @@ class LocalRecommendationService {
           if (res.statusCode != 200) return const <VideoItem>[];
 
           final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+          health.answered('peertube');
           final data = decoded['data'] as List<dynamic>? ?? const [];
 
           final hostItems = <VideoItem>[];
@@ -3967,13 +4016,21 @@ class LocalRecommendationService {
       final res = await http
           .get(uri, headers: _headers)
           .timeout(const Duration(seconds: 8));
-      if (res.statusCode != 200) return const [];
+      if (res.statusCode != 200) {
+        health.failed('archive', SourceHealth.reasonForStatus(res.statusCode));
+        return const [];
+      }
 
       final decoded = jsonDecode(res.body);
-      if (decoded is! Map<String, dynamic>) return const [];
-
-      final response = decoded['response'] as Map<String, dynamic>?;
-      final docs = response?['docs'] as List<dynamic>? ?? const [];
+      final response = decoded is Map<String, dynamic>
+          ? decoded['response'] as Map<String, dynamic>?
+          : null;
+      if (response == null) {
+        health.failed('archive', 'unexpected answer');
+        return const [];
+      }
+      health.answered('archive');
+      final docs = response['docs'] as List<dynamic>? ?? const [];
 
       final results = <VideoItem>[];
       for (final raw in docs) {
@@ -4017,7 +4074,8 @@ class LocalRecommendationService {
         if (results.length >= rows) break;
       }
       return results;
-    } catch (_) {
+    } catch (e) {
+      health.failed('archive', SourceHealth.reasonFor(e));
       return const [];
     }
   }
@@ -4274,6 +4332,7 @@ class LocalRecommendationService {
           query,
           limit: perProviderLimit,
           page: page,
+          holdNewUploads: true,
         ),
       );
     }
@@ -4297,13 +4356,13 @@ class LocalRecommendationService {
       ),
     );
 
-    final disliked = _dislikedSet();
+    final disliked = _dislikedFamilies();
     final items = <VideoItem>[];
     final seen = <String>{};
     for (final group in groups) {
       for (final item in group) {
         if (library.isBlockedVideo(item)) continue;
-        if (_matchesAnyDislikedTopic(item, disliked)) continue;
+        if (_isLessened(item, disliked)) continue;
         if (!library.includeShorts && isShortVideo(item)) continue;
         if (seen.add(item.originalUrl)) {
           items.add(item);
@@ -4503,10 +4562,20 @@ class FeedCycleSession {
       interest: [_randomTopics, _randomDiscovery],
       seenVideoIds: _seenVideoIds,
       channelCounts: _channelCounts,
-      cycles: cyclesPerPage,
+      cycles: _cyclesForPage(),
       favorites: _library.favoriteChannels,
       isEligible: isEligible,
     );
+  }
+
+  /// More cycles when a source does not answer, so the others keep the page
+  /// about as long as usual.
+  int _cyclesForPage() {
+    final enabled = _enabledProviders.toList();
+    final failures = _service.health.failures;
+    final working = enabled.where((p) => !failures.containsKey(p)).length;
+    if (working == 0 || working == enabled.length) return cyclesPerPage;
+    return min((cyclesPerPage * enabled.length / working).ceil(), 6);
   }
 
   bool _hasCards(Map<String, List<VideoItem>> pools) {
@@ -4516,7 +4585,7 @@ class FeedCycleSession {
 
   /// The user's current filters, applied the same way to both blocks.
   bool Function(VideoItem) _eligibilityCheck() {
-    final disliked = _service._dislikedSet();
+    final disliked = _service._dislikedFamilies();
     final watched =
         _library.hideWatchedInFeed ? _library.watchedKeys : const <String>{};
     return (item) {
@@ -4525,7 +4594,7 @@ class FeedCycleSession {
           ? _service._shouldFetchFavoriteTwitch
           : _library.isProviderEnabled(provider);
       if (!isProviderOn || _library.isBlockedVideo(item)) return false;
-      if (LocalRecommendationService._matchesAnyDislikedTopic(item, disliked)) {
+      if (_service._isLessened(item, disliked)) {
         return false;
       }
       if (!_library.includeShorts &&
@@ -4727,8 +4796,16 @@ class FeedCycleSession {
   }
 
   /// The provider's next topics: one from its highest open tier for Block A and
-  /// one from the rest for variety, both rotating.
+  /// one from the rest for variety, both rotating. Topics of a disliked word
+  /// family skip some of their turns.
   List<String> _nextQueries(String provider) {
+    final disliked = _service._dislikedFamilies();
+    return _rotatedQueries(provider)
+        .where((q) => _random.nextInt(100) < disliked.keepPercentFor(q))
+        .toList();
+  }
+
+  List<String> _rotatedQueries(String provider) {
     final open = _openQueries(provider);
     if (open.length <= _queriesPerRound) return open;
     final turn = _queryTurns[provider] ?? 0;
