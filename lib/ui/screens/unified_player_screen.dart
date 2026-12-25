@@ -3888,10 +3888,11 @@ class _IsolatedArchiveEmbedPlayerState
           onHttpError: (HttpResponseError error) {
             final status = error.response?.statusCode ?? 0;
             final reqUri = error.request?.uri;
-            final isEmbedDoc = reqUri == null ||
-                reqUri.path.contains('/embed/') ||
-                (reqUri.host.toLowerCase().contains('archive.org') &&
-                    !reqUri.path.endsWith('.ico'));
+            // Only the player page itself counts. A missing side file (image,
+            // subtitle, statistics) must not hide a film that plays.
+            final isEmbedDoc = reqUri != null &&
+                reqUri.host.toLowerCase().endsWith('archive.org') &&
+                reqUri.path.startsWith('/embed/');
             if (status >= 400 && isEmbedDoc) {
               _triggerRestriction(
                 'Internet Archive returned HTTP $status for this embedded item. Tap Open in Browser to watch externally.',
