@@ -2681,7 +2681,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         key: _ytPlayerKey,
         videoId: route.videoId,
         fit: _videoBoxFit,
-        autoCaptions: widget.library?.autoCaptionsEnabled ?? true,
+        autoCaptions: _areCaptionsOn,
         captionLanguage: widget.library?.captionLanguageOverride,
         onPlaybackProgress: onProgress,
       );
@@ -2812,7 +2812,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         originalUrl: _loadedSeedItem?.originalUrl ?? route.originalUrl,
         onFallbackRequested: fallbackHandler,
         fit: _videoBoxFit,
-        autoCaptions: widget.library?.autoCaptionsEnabled ?? true,
+        autoCaptions: _areCaptionsOn,
+        onCaptionsMissing: _noteMissingCaptions,
         captionLanguage: widget.library?.captionLanguageOverride,
         onPlaybackProgress: onProgress,
       );
@@ -2877,6 +2878,81 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     }
     _urlController.dispose();
     super.dispose();
+  }
+
+  bool get _isYouTubeRoute => _activeRoute?.platform == VideoPlatform.youtube;
+
+  bool get _areCaptionsOn =>
+      widget.library?.captionsEnabledFor(youTube: _isYouTubeRoute) ?? true;
+
+  /// Usher has no captions for these sites.
+  bool get _canHaveCaptions =>
+      _activeRoute?.platform != VideoPlatform.odysee &&
+      _activeRoute?.platform != VideoPlatform.twitch;
+
+  /// Shown once per app start, and each time the user turns captions on.
+  static bool _wasMissingCaptionsNoted = false;
+
+  void _noteMissingCaptions() {
+    if (!mounted || _wasMissingCaptionsNoted) return;
+    _wasMissingCaptionsNoted = true;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          kIsWeb
+              ? 'This video has no captions.'
+              : "This video has no captions. Your phone's Live Caption may "
+                  'help: phone Settings > Accessibility.',
+        ),
+        duration: Duration(seconds: 6),
+      ),
+    );
+  }
+
+  Future<void> _toggleCaptions() async {
+    final library = widget.library;
+    if (library == null) return;
+    final turnOn = !_areCaptionsOn;
+    if (turnOn) _wasMissingCaptionsNoted = false;
+    await library.setCaptionsEnabledFor(turnOn, youTube: _isYouTubeRoute);
+    if (!mounted) return;
+    setState(() {});
+    widget.onLibraryChanged?.call();
+  }
+
+  Widget _buildCaptionsButton({bool compact = false}) {
+    final isOn = _areCaptionsOn && _canHaveCaptions;
+    return Tooltip(
+      message: !_canHaveCaptions
+          ? 'No captions for this site'
+          : (isOn ? 'Captions on. Tap to turn off' : 'Captions off. Tap to turn on'),
+      child: SizedBox(
+        height: compact ? 38 : 46,
+        width: compact ? 40 : 44,
+        child: OutlinedButton(
+          onPressed: _canHaveCaptions ? _toggleCaptions : null,
+          style: OutlinedButton.styleFrom(
+            padding: EdgeInsets.zero,
+            backgroundColor: isOn
+                ? Colors.amber.withValues(alpha: 0.16)
+                : const Color(0xFF141414),
+            side: BorderSide(color: isOn ? Colors.amber : Colors.white24),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+            ),
+          ),
+          child: Icon(
+            isOn
+                ? Icons.closed_caption_rounded
+                : Icons.closed_caption_disabled_rounded,
+            color: isOn
+                ? Colors.amber
+                : (_canHaveCaptions ? Colors.white70 : Colors.white24),
+            size: compact ? 19 : 21,
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _buildFitFillButton({bool compact = false}) {
@@ -3103,6 +3179,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                           ),
                         ),
                         const SizedBox(width: 8),
+                        if (widget.library != null &&
+                            constraints.maxWidth >= 400) ...[
+                          _buildCaptionsButton(compact: true),
+                          const SizedBox(width: 6),
+                        ],
                         _buildFitFillButton(compact: true),
                         const SizedBox(width: 6),
                         _buildExpandShrinkButton(compact: true),
@@ -3315,6 +3396,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                                 ),
                               ),
                               const SizedBox(width: 6),
+                              if (widget.library != null) ...[
+                                _buildCaptionsButton(),
+                                const SizedBox(width: 6),
+                              ],
                               _buildFitFillButton(),
                               const SizedBox(width: 6),
                               _buildExpandShrinkButton(),

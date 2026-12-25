@@ -16,12 +16,12 @@ jobs:
         with:
           channel: 'stable'
       - run: flutter pub get
-      - run: flutter build apk --debug --build-name=1.0.4.5
-      - run: cp build/app/outputs/flutter-apk/app-debug.apk build/app/outputs/flutter-apk/usher-v1.0.4.5.apk
+      - run: flutter build apk --debug --build-name=1.0.4.6
+      - run: cp build/app/outputs/flutter-apk/app-debug.apk build/app/outputs/flutter-apk/usher-v1.0.4.6.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: usher-v1.0.4.5
-          path: build/app/outputs/flutter-apk/usher-v1.0.4.5.apk
+          name: usher-v1.0.4.6
+          path: build/app/outputs/flutter-apk/usher-v1.0.4.6.apk
       - run: flutter build web --no-web-resources-cdn --csp
       - name: Verify WebExtension root files
         run: |

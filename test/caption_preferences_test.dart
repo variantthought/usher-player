@@ -16,6 +16,16 @@ void main() {
     expect(saved['captionLanguageOverride'], isNull);
   });
 
+  test('the CC choice for YouTube is kept apart in the backup', () async {
+    final library = LocalLibrary();
+    library.exportToJsonString();
+    expect(library.captionsEnabledFor(youTube: true), isTrue);
+    expect(library.captionsEnabledFor(youTube: false), isTrue);
+    final saved =
+        jsonDecode(library.exportToJsonString()) as Map<String, dynamic>;
+    expect(saved['youTubeCaptionsEnabled'], isTrue);
+  });
+
   test('resolveCaptionLanguage uses the override and falls back to en', () {
     expect(resolveCaptionLanguage('fr'), 'fr');
     expect(resolveCaptionLanguage('pt-BR'), 'pt');
