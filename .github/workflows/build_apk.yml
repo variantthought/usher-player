@@ -3,6 +3,8 @@ on:
   push:
     branches: [ main ]
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -16,12 +18,20 @@ jobs:
         with:
           channel: 'stable'
       - run: flutter pub get
-      - run: flutter build apk --debug --build-name=1.0.4.13
-      - run: cp build/app/outputs/flutter-apk/app-debug.apk build/app/outputs/flutter-apk/usher-v1.0.4.13.apk
+      - run: flutter build apk --debug --build-name=1.0.4.14
+      - run: cp build/app/outputs/flutter-apk/app-debug.apk build/app/outputs/flutter-apk/usher-v1.0.4.14.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: INSTALL-ME-usher-v1.0.4.13
-          path: build/app/outputs/flutter-apk/usher-v1.0.4.13.apk
+          name: INSTALL-ME-usher-v1.0.4.14
+          path: build/app/outputs/flutter-apk/usher-v1.0.4.14.apk
+      - name: Public download, for people without a GitHub account
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v1.0.4.14
+        run: |
+          cp build/app/outputs/flutter-apk/usher-v1.0.4.14.apk usher.apk
+          gh release create "$TAG" usher.apk --target "$GITHUB_SHA" --title "Usher $TAG" --notes "Usher for Android. Installs over the older version." ||
+            gh release upload "$TAG" usher.apk --clobber
       - run: flutter build web --no-web-resources-cdn --csp
       - name: Verify WebExtension root files
         run: |

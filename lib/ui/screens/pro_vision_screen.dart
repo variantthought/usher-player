@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../widgets/info_button.dart';
 import '../widgets/playback_restriction_overlay.dart';
 import '../widgets/web_full_tab_close_button.dart';
 
@@ -43,6 +44,7 @@ class ProVisionScreen extends StatelessWidget {
         foregroundColor: Colors.white,
         elevation: 0,
         actions: const [
+          InfoButton(),
           WebFullTabCloseButton(),
         ],
       ),
@@ -117,7 +119,7 @@ class ProVisionScreen extends StatelessWidget {
           const SizedBox(height: 14),
           const Center(
             child: Text(
-              'Usher Free v1.0.4.13 (CC 0.0.3) • com.usherplayer',
+              'Usher Free v1.0.4.14 (CC 0.0.3) • com.usherplayer',
               style: TextStyle(
                 color: Colors.white38,
                 fontSize: 11.5,
@@ -186,7 +188,7 @@ class ProVisionScreen extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           const Text(
-            'One calm, private theater experience unifying open web video with your personal media servers—built with zero ads, zero tracking, and zero cloud accounts.',
+            'One calm, private theater experience unifying open web video with your personal media servers—with no ads added by Usher, zero tracking, and zero cloud accounts.',
             style: TextStyle(
               color: Colors.white,
               fontSize: 13.5,
@@ -198,7 +200,7 @@ class ProVisionScreen extends StatelessWidget {
             spacing: 8,
             runSpacing: 8,
             children: [
-              _PrivacyBadge(icon: Icons.block, label: 'Zero Ads'),
+              _PrivacyBadge(icon: Icons.block, label: 'Usher adds no ads'),
               _PrivacyBadge(
                 icon: Icons.visibility_off_outlined,
                 label: 'Zero Tracking',
@@ -254,7 +256,7 @@ class ProVisionScreen extends StatelessWidget {
           ),
           SizedBox(height: 8),
           Text(
-            'Usher Pro (com.usherplayer.pro) is a separate companion edition offered at a symbolic \$1 one-time upgrade—no subscriptions, no ads, and no tracking.',
+            'Usher Pro (com.usherplayer.pro) is a separate companion edition offered at a symbolic \$1 one-time upgrade—no subscriptions, no ads added by Usher, and no tracking.',
             style: TextStyle(
               color: Colors.white70,
               fontSize: 13,

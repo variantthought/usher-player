@@ -8,6 +8,7 @@ import '../../core/storage/local_library.dart';
 import '../../core/storage/secure_vault.dart';
 import '../../providers/peertube_provider.dart';
 import '../../router/player_router.dart';
+import '../widgets/info_button.dart';
 import '../widgets/dont_like_sheet.dart';
 import '../widgets/usher_network_thumbnail.dart';
 import '../widgets/web_full_tab_close_button.dart';
@@ -945,6 +946,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
             icon: const Icon(Icons.refresh, color: Colors.amber),
             onPressed: () => _loadFeed(),
           ),
+          const InfoButton(),
           const WebFullTabCloseButton(),
         ],
       ),
