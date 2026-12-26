@@ -91,6 +91,7 @@ const List<InfoSection> _help = [
     '- **Don’t Like, then Less Like This:** hides the video and shows that kind less often, a little less each time you tap it. Your favorite channels are not affected.',
     '- **Don’t Like, then Block Channel:** hides everything from that channel.',
     'You can undo any of these in **Library > Preferences**.',
+    '- **Not Today:** takes the video out of the Feed until tomorrow. Your tastes do not change.',
   ]),
   InfoSection('Videos you have already watched', [
     'Once you have played half of a video, or 30 seconds of a live video, it joins your history and leaves the Feed, so new ones can take its place. Skipping ahead does not count. Usher remembers your last 200 watched videos.',

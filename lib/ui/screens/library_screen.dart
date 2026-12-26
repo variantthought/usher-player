@@ -1029,8 +1029,8 @@ class _LibraryScreenState extends State<LibraryScreen>
         const Center(
           child: Text(
             kIsWeb
-                ? 'Usher Web v0.14 (from app v1.0.4.14) • Apache 2.0'
-                : 'Usher Free v1.0.4.14 (CC 0.0.3) • Apache 2.0',
+                ? 'Usher Web v0.15 (from app v1.0.4.15) • Apache 2.0'
+                : 'Usher Free v1.0.4.15 (CC 0.0.3) • Apache 2.0',
             style: TextStyle(
               color: Colors.white38,
               fontSize: 11.5,

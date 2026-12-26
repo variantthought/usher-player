@@ -210,17 +210,21 @@ class LocalRecommendationService {
     return dur != null && dur.inSeconds > 0 && dur.inSeconds <= 60;
   }
 
-  /// Drops watched videos from [items] when `hideWatchedInFeed` is on.
+  /// Drops "Not Today" videos from [items], and watched ones when
+  /// `hideWatchedInFeed` is on.
   static List<VideoItem> filterWatched(
     List<VideoItem> items,
     LocalLibrary library,
   ) {
-    if (!library.hideWatchedInFeed || items.isEmpty) return items;
-    final watchedKeys = library.watchedKeys;
-    if (watchedKeys.isEmpty) return items;
+    if (items.isEmpty) return items;
+    final watchedKeys =
+        library.hideWatchedInFeed ? library.watchedKeys : const <String>{};
+    final notToday = library.notTodayKeys();
+    if (watchedKeys.isEmpty && notToday.isEmpty) return items;
     return items
         .where((item) =>
-            !LocalLibrary.watchKeysFor(item).any(watchedKeys.contains))
+            !LocalLibrary.watchKeysFor(item).any(watchedKeys.contains) &&
+            !videoIdentityKeys(item).any(notToday.contains))
         .toList();
   }
 
@@ -4588,6 +4592,7 @@ class FeedCycleSession {
     final disliked = _service._dislikedFamilies();
     final watched =
         _library.hideWatchedInFeed ? _library.watchedKeys : const <String>{};
+    final notToday = _library.notTodayKeys();
     return (item) {
       final provider = LocalRecommendationService._providerBucketKey(item);
       final isProviderOn = provider == 'twitch'
@@ -4603,6 +4608,11 @@ class FeedCycleSession {
       }
       if (watched.isNotEmpty &&
           LocalLibrary.watchKeysFor(item).any(watched.contains)) {
+        return false;
+      }
+      if (notToday.isNotEmpty &&
+          LocalRecommendationService.videoIdentityKeys(item)
+              .any(notToday.contains)) {
         return false;
       }
       return _isAllowed?.call(item) ?? true;
