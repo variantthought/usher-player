@@ -67,6 +67,10 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   Duration _lastPosition = Duration.zero;
   int _startAtSeconds = 0;
   final Set<String> _webCaptionEvents = <String>{};
+
+  /// Caption part of the web player's address, kept from the last load so that
+  /// turning the captions off does not reload the video.
+  late String _webCaptionParams = _captionParams();
   String _restrictionMessage =
       'This YouTube video cannot play inside Usher because the creator, copyright holder, or region restricted third-party playback.';
 
@@ -202,7 +206,14 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   @override
   void didUpdateWidget(covariant PrivacyYtPlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.videoId.trim() != widget.videoId.trim() ||
+    if (oldWidget.videoId.trim() == widget.videoId.trim() &&
+        oldWidget.autoCaptions &&
+        !widget.autoCaptions) {
+      // YouTube remembers that captions were shown, so it has to be told to
+      // hide them. This works while the video keeps playing.
+      _hideCaptions();
+      if (oldWidget.fit != widget.fit && !kIsWeb) _applyMobileFitMode();
+    } else if (oldWidget.videoId.trim() != widget.videoId.trim() ||
         oldWidget.autoCaptions != widget.autoCaptions ||
         oldWidget.captionLanguage != widget.captionLanguage) {
       final isSameVideo = oldWidget.videoId.trim() == widget.videoId.trim();
@@ -211,6 +222,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
       if (kIsWeb) {
         final cleanId = widget.videoId.trim();
         setState(() {
+          _webCaptionParams = _captionParams();
           _isChecking = false;
           _isRestricted = cleanId.isEmpty;
           _webIframeKey = GlobalKey<WebIframeViewState>();
@@ -284,9 +296,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
         '{"event":"listening","id":1,"channel":"widget"}',
         targetOrigin: 'https://www.youtube-nocookie.com',
       );
-      if (_captionTrackLanguage != null) {
-        _sendWebCommand('addEventListener', ['onApiChange']);
-      }
+      _sendWebCommand('addEventListener', ['onApiChange']);
     }
   }
 
@@ -303,16 +313,34 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     );
   }
 
-  /// Web build: selects the caption track once when the player is ready, and
-  /// once more when YouTube has loaded its captions module.
+  /// Web build: selects the caption track, or none when captions are off, once
+  /// when the player is ready and once more when YouTube has loaded its
+  /// captions module.
   void _selectWebCaptionTrack(String event) {
+    if (!_webCaptionEvents.add(event)) return;
+    _sendWebCaptionTrack();
+  }
+
+  void _sendWebCaptionTrack() {
     final lang = _captionTrackLanguage;
-    if (lang == null || !_webCaptionEvents.add(event)) return;
     _sendWebCommand('setOption', [
       'captions',
       'track',
-      {'languageCode': lang},
+      <String, String>{if (lang != null) 'languageCode': lang},
     ]);
+  }
+
+  /// Hides the captions of the video that is playing.
+  Future<void> _hideCaptions() async {
+    if (kIsWeb) {
+      _sendWebCaptionTrack();
+      return;
+    }
+    try {
+      await _controller?.runJavaScript(
+        'if (window.usherHideCaptions) window.usherHideCaptions();',
+      );
+    } catch (_) {}
   }
 
   void _handleWebIframeMessage(String origin, String data) {
@@ -410,6 +438,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
       final cleanId = rawVideoId.trim();
       if (mounted) {
         setState(() {
+          _webCaptionParams = _captionParams();
           _isChecking = false;
           _isRestricted = cleanId.isEmpty;
           _webIframeKey = GlobalKey<WebIframeViewState>();
@@ -494,16 +523,24 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
       var frame = document.getElementById('usher-yt-frame');
       var captionLang = $captionLangJs;
       var captionEvents = {};
-      // Selects the caption track once when the player is ready, and once more
-      // when YouTube has loaded its captions module.
-      function selectCaptionTrack(eventName) {
-        if (!captionLang || captionEvents[eventName]) return;
-        captionEvents[eventName] = true;
+      function sendCaptionTrack() {
         frame.contentWindow.postMessage(
-          JSON.stringify({ event: 'command', func: 'setOption', args: ['captions', 'track', { languageCode: captionLang }], id: 1, channel: 'widget' }),
+          JSON.stringify({ event: 'command', func: 'setOption', args: ['captions', 'track', captionLang ? { languageCode: captionLang } : {}], id: 1, channel: 'widget' }),
           'https://www.youtube-nocookie.com'
         );
       }
+      // Selects the caption track, or none when captions are off, once when the
+      // player is ready and once more when YouTube has loaded its captions
+      // module.
+      function selectCaptionTrack(eventName) {
+        if (captionEvents[eventName]) return;
+        captionEvents[eventName] = true;
+        sendCaptionTrack();
+      }
+      window.usherHideCaptions = function() {
+        captionLang = null;
+        sendCaptionTrack();
+      };
       function sendHandshake(triggerPlay) {
         if (!frame || !frame.contentWindow) return;
         try {
@@ -519,12 +556,10 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
             JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onError'], id: 1, channel: 'widget' }),
             'https://www.youtube-nocookie.com'
           );
-          if (captionLang) {
-            frame.contentWindow.postMessage(
-              JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onApiChange'], id: 1, channel: 'widget' }),
-              'https://www.youtube-nocookie.com'
-            );
-          }
+          frame.contentWindow.postMessage(
+            JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onApiChange'], id: 1, channel: 'widget' }),
+            'https://www.youtube-nocookie.com'
+          );
           if (triggerPlay) {
             frame.contentWindow.postMessage(
               JSON.stringify({ event: 'command', func: 'playVideo', args: [], id: 1, channel: 'widget' }),
@@ -611,7 +646,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
 
     if (kIsWeb) {
       final embedUrl =
-          'https://www.youtube-nocookie.com/embed/$encodedId?autoplay=1&enablejsapi=1&playsinline=1&rel=0${_captionParams()}${_startParam()}';
+          'https://www.youtube-nocookie.com/embed/$encodedId?autoplay=1&enablejsapi=1&playsinline=1&rel=0$_webCaptionParams${_startParam()}';
       return Container(
         width: double.infinity,
         height: double.infinity,

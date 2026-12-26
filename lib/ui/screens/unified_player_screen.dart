@@ -8,6 +8,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 import '../../core/models/video_item.dart';
 import '../../core/services/ai_content_detector.dart';
 import '../../core/services/caption_language.dart';
+import '../../core/services/embed_captions.dart';
 import '../../core/services/local_recommendation_service.dart';
 import '../../core/services/pip_controller.dart';
 import '../../core/services/real_view_tracker.dart';
@@ -2226,11 +2227,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       return;
     }
 
-    final subtitleParam = (widget.library?.autoCaptionsEnabled ?? true)
+    final subtitleParam = _areCaptionsOn
         ? '&subtitle=${resolveCaptionLanguage(widget.library?.captionLanguageOverride)}'
         : '';
     final fallbackEmbedUrl =
-        'https://$instanceHost/videos/embed/${Uri.encodeComponent(videoId)}?autoplay=1&warningTitle=0&peertubeLink=0$subtitleParam';
+        'https://$instanceHost/videos/embed/${Uri.encodeComponent(videoId)}?autoplay=1&warningTitle=0&peertubeLink=0${kIsWeb ? '&api=1' : ''}$subtitleParam';
 
     String? title = _resolvedTitle;
     String? channelName = _resolvedChannelName;
@@ -2836,6 +2837,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         originalUrl: route.originalUrl,
         instanceHost: host,
         fit: _videoBoxFit,
+        captionsOn: _areCaptionsOn,
+        captionLanguage: widget.library?.captionLanguageOverride,
         onPlaybackProgress: onProgress,
       );
     }
@@ -2846,6 +2849,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         embedUrl: _archiveEmbedUrl!,
         originalUrl: route.originalUrl,
         fit: _videoBoxFit,
+        captionsOn: _areCaptionsOn,
+        captionLanguage: widget.library?.captionLanguageOverride,
         onPlaybackProgress: onProgress,
       );
     }
@@ -2896,7 +2901,13 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   /// Usher has no captions for these sites.
   bool get _canHaveCaptions =>
       _activeRoute?.platform != VideoPlatform.odysee &&
-      _activeRoute?.platform != VideoPlatform.twitch;
+      _activeRoute?.platform != VideoPlatform.twitch &&
+      !_areCaptionsOnlyInSitePlayer;
+
+  /// A web page cannot reach the captions of the Internet Archive's own player,
+  /// so there only that player's CC button works.
+  bool get _areCaptionsOnlyInSitePlayer =>
+      kIsWeb && _resolvedStreamUrl == null && _archiveEmbedUrl != null;
 
   /// The site's own framed player handles captions itself, so only Usher's own
   /// player can know that there are none.
@@ -2959,7 +2970,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     final isOn = _areCaptionsOn && _canHaveCaptions && !hasNone;
     return Tooltip(
       message: !_canHaveCaptions
-          ? 'No captions for this site'
+          ? (_areCaptionsOnlyInSitePlayer
+              ? 'Use the CC button inside the video'
+              : 'No captions for this site')
           : hasNone
               ? 'No captions found for this video'
               : (isOn
@@ -3667,6 +3680,8 @@ class _IsolatedPeerTubeEmbedPlayer extends StatefulWidget {
   final String originalUrl;
   final String instanceHost;
   final BoxFit fit;
+  final bool captionsOn;
+  final String? captionLanguage;
   final PlaybackProgressCallback? onPlaybackProgress;
 
   const _IsolatedPeerTubeEmbedPlayer({
@@ -3675,6 +3690,8 @@ class _IsolatedPeerTubeEmbedPlayer extends StatefulWidget {
     required this.originalUrl,
     required this.instanceHost,
     this.fit = BoxFit.contain,
+    this.captionsOn = true,
+    this.captionLanguage,
     this.onPlaybackProgress,
   });
 
@@ -3693,7 +3710,8 @@ class _IsolatedPeerTubeEmbedPlayerState
   WebViewCookieManager? _cookieManager;
   Timer? _loadWatchdog;
 
-  int _webReloadNonce = 0;
+  GlobalKey<WebIframeViewState> _webIframeKey =
+      GlobalKey<WebIframeViewState>();
   bool _isLoading = true;
   bool _isRestricted = false;
   bool _isPlayerReady = false;
@@ -3804,13 +3822,69 @@ class _IsolatedPeerTubeEmbedPlayerState
         setState(() {
           _isLoading = false;
           _isRestricted = uri == null || !uri.hasScheme;
-          _webReloadNonce++;
+          _isPlayerReady = false;
+          _webIframeKey = GlobalKey<WebIframeViewState>();
         });
       } else {
         _loadEmbed();
       }
     } else if (oldWidget.fit != widget.fit && !kIsWeb) {
       _applyMobileFitStyle();
+    }
+    if (oldWidget.captionsOn != widget.captionsOn ||
+        oldWidget.captionLanguage != widget.captionLanguage) {
+      _applyCaptions();
+    }
+  }
+
+  /// Shows or hides the captions of the site's player while the video plays.
+  Future<void> _applyCaptions() async {
+    if (kIsWeb) {
+      if (!_isPlayerReady) return;
+      _sendWebMessage(
+        widget.captionsOn
+            ? PeerTubeEmbedCaptions.listRequest()
+            : PeerTubeEmbedCaptions.selectRequest(null),
+      );
+      return;
+    }
+    try {
+      await _controller?.runJavaScript(
+        PeerTubeEmbedCaptions.pageJs(
+          captionsOn: widget.captionsOn,
+          language: resolveCaptionLanguage(widget.captionLanguage),
+        ),
+      );
+    } catch (_) {}
+  }
+
+  void _sendWebMessage(String message) {
+    final uri = Uri.tryParse(widget.embedUrl);
+    if (uri == null || !uri.hasAuthority) return;
+    _webIframeKey.currentState?.postMessage(message, targetOrigin: uri.origin);
+  }
+
+  /// Web build: the site's player says when it is ready and which captions the
+  /// video has.
+  void _handleWebMessage(String origin, String data) {
+    if (!mounted || origin != Uri.tryParse(widget.embedUrl)?.origin) return;
+    final reply = PeerTubeEmbedCaptions.handshakeReply(data);
+    if (reply != null) {
+      _sendWebMessage(reply);
+      return;
+    }
+    if (PeerTubeEmbedCaptions.isReady(data)) {
+      _isPlayerReady = true;
+      _applyCaptions();
+      return;
+    }
+    if (!widget.captionsOn) return;
+    final track = PeerTubeEmbedCaptions.trackToShow(
+      data,
+      resolveCaptionLanguage(widget.captionLanguage),
+    );
+    if (track != null) {
+      _sendWebMessage(PeerTubeEmbedCaptions.selectRequest(track));
     }
   }
 
@@ -3843,6 +3917,7 @@ class _IsolatedPeerTubeEmbedPlayerState
         _isPlayerReady = true;
         _loadWatchdog?.cancel();
         if (_isLoading) setState(() => _isLoading = false);
+        _applyCaptions();
         return;
       }
       if (event == 'progress') {
@@ -3962,7 +4037,8 @@ class _IsolatedPeerTubeEmbedPlayerState
         setState(() {
           _isLoading = false;
           _isRestricted = uri == null || !uri.hasScheme;
-          _webReloadNonce++;
+          _isPlayerReady = false;
+          _webIframeKey = GlobalKey<WebIframeViewState>();
         });
       }
       return;
@@ -4009,10 +4085,11 @@ class _IsolatedPeerTubeEmbedPlayerState
           children: [
             if (valid && !_isRestricted)
               WebIframeView(
-                key: ValueKey('pt_${widget.embedUrl}_$_webReloadNonce'),
+                key: _webIframeKey,
                 src: widget.embedUrl,
                 title: 'PeerTube video player',
                 fit: widget.fit,
+                onMessage: _handleWebMessage,
               ),
             if (!valid || _isRestricted)
               PlaybackRestrictionOverlay(
@@ -4058,6 +4135,8 @@ class _IsolatedArchiveEmbedPlayer extends StatefulWidget {
   final String embedUrl;
   final String originalUrl;
   final BoxFit fit;
+  final bool captionsOn;
+  final String? captionLanguage;
   final PlaybackProgressCallback? onPlaybackProgress;
 
   const _IsolatedArchiveEmbedPlayer({
@@ -4065,6 +4144,8 @@ class _IsolatedArchiveEmbedPlayer extends StatefulWidget {
     required this.embedUrl,
     required this.originalUrl,
     this.fit = BoxFit.contain,
+    this.captionsOn = true,
+    this.captionLanguage,
     this.onPlaybackProgress,
   });
 
@@ -4200,6 +4281,24 @@ class _IsolatedArchiveEmbedPlayerState
     } else if (oldWidget.fit != widget.fit && !kIsWeb) {
       _applyMobileFitStyle();
     }
+    if (oldWidget.captionsOn != widget.captionsOn ||
+        oldWidget.captionLanguage != widget.captionLanguage) {
+      _applyCaptions();
+    }
+  }
+
+  /// Shows or hides the captions of the site's player while the video plays. On
+  /// the web build only the CC button inside the video can do it.
+  Future<void> _applyCaptions() async {
+    if (kIsWeb) return;
+    try {
+      await _controller?.runJavaScript(
+        archiveEmbedCaptionsJs(
+          captionsOn: widget.captionsOn,
+          language: resolveCaptionLanguage(widget.captionLanguage),
+        ),
+      );
+    } catch (_) {}
   }
 
   void _triggerRestriction(String message) {
@@ -4231,6 +4330,7 @@ class _IsolatedArchiveEmbedPlayerState
         _isPlayerReady = true;
         _loadWatchdog?.cancel();
         if (_isLoading) setState(() => _isLoading = false);
+        _applyCaptions();
         return;
       }
       if (event == 'progress') {
