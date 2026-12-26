@@ -22,6 +22,7 @@ import '../../providers/odysee_provider.dart';
 import '../../router/player_router.dart';
 import '../widgets/android_webview_config.dart';
 import '../widgets/dont_like_sheet.dart';
+import '../widgets/info_button.dart';
 import '../widgets/native_stream_player.dart';
 import '../widgets/playback_restriction_overlay.dart';
 import '../widgets/privacy_odysee_player.dart';
@@ -3273,6 +3274,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                       ),
                       onPressed: _triggerPip,
                     ),
+                  const InfoButton(),
                   const WebFullTabCloseButton(),
                 ],
               ),

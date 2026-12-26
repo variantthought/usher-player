@@ -3,11 +3,16 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/models/video_item.dart';
+import '../../core/services/info_texts.dart';
 import '../../core/services/pip_controller.dart';
+import '../../core/services/share_link.dart';
+import '../../core/services/source_health.dart' show isHostedWeb;
+import '../../core/services/web_share.dart';
 import '../../core/storage/local_library.dart';
 import '../../core/storage/secure_vault.dart';
 import '../../providers/peertube_provider.dart';
 import '../../router/player_router.dart';
+import 'info_screen.dart';
 import 'library_screen.dart';
 import 'pro_vision_screen.dart';
 import 'subscriptions_feed_screen.dart';
@@ -47,12 +52,23 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
   bool? _isImmersiveUi;
   Timer? _orientationUnlockTimer;
 
+  /// Opens the page named in the address, such as `/app/help/`.
+  Future<void> _showPage(InfoPage page) async {
+    await InfoScreen.open(context, page);
+    final address = Uri.base;
+    showAddressInBrowser('${address.origin}${ShareLink.appPath(address)}');
+  }
+
   @override
   void initState() {
     super.initState();
     _vault = SecureVault();
     _library = LocalLibrary();
     _peerTubeProvider = PeerTubeProvider(vault: _vault);
+    final page = isHostedWeb ? InfoPage.fromAddress(Uri.base) : null;
+    if (page != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _showPage(page));
+    }
     final initialShared = widget.initialSharedUrl?.trim() ?? '';
     if (initialShared.isNotEmpty) {
       _activePlayerUrl = initialShared;

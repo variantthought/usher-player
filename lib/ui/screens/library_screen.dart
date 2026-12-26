@@ -5,6 +5,7 @@ import '../../core/models/video_item.dart';
 import '../../core/services/source_health.dart';
 import '../../core/storage/local_library.dart';
 import '../../providers/peertube_provider.dart';
+import '../widgets/info_button.dart';
 import '../widgets/usher_network_thumbnail.dart';
 import '../widgets/web_full_tab_close_button.dart';
 import 'server_login_screen.dart';
@@ -1027,8 +1028,8 @@ class _LibraryScreenState extends State<LibraryScreen>
         const Center(
           child: Text(
             kIsWeb
-                ? 'Usher Web v0.7 (from app v1.0.4.13) • Apache 2.0'
-                : 'Usher Free v1.0.4.13 (CC 0.0.3) • Apache 2.0',
+                ? 'Usher Web v0.8 (from app v1.0.4.14) • Apache 2.0'
+                : 'Usher Free v1.0.4.14 (CC 0.0.3) • Apache 2.0',
             style: TextStyle(
               color: Colors.white38,
               fontSize: 11.5,
@@ -1067,27 +1068,42 @@ class _LibraryScreenState extends State<LibraryScreen>
         foregroundColor: Colors.white,
         elevation: 0,
         actions: [
-          IconButton(
-            icon: const Icon(Icons.dns_outlined),
-            tooltip: 'PeerTube Servers',
-            onPressed: _openPeerTubeServers,
-          ),
-          IconButton(
-            icon: const Icon(Icons.upload_file),
-            tooltip: 'Export JSON Backup',
-            onPressed: _exportBackupToClipboard,
-          ),
-          IconButton(
-            icon: const Icon(Icons.download),
-            tooltip: 'Import JSON Backup',
-            onPressed: _showImportDialog,
-          ),
-          if (_tabController.index == 1 && widget.library.history.isNotEmpty)
-            IconButton(
-              icon: const Icon(Icons.delete_sweep),
-              tooltip: 'Clear Watch History',
-              onPressed: _clearHistory,
+          // Closer together, so the title keeps its place on a phone.
+          IconButtonTheme(
+            data: IconButtonThemeData(
+              style: IconButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
             ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  icon: const Icon(Icons.dns_outlined),
+                  tooltip: 'PeerTube Servers',
+                  onPressed: _openPeerTubeServers,
+                ),
+                IconButton(
+                  icon: const Icon(Icons.upload_file),
+                  tooltip: 'Export JSON Backup',
+                  onPressed: _exportBackupToClipboard,
+                ),
+                IconButton(
+                  icon: const Icon(Icons.download),
+                  tooltip: 'Import JSON Backup',
+                  onPressed: _showImportDialog,
+                ),
+                if (_tabController.index == 1 && widget.library.history.isNotEmpty)
+                  IconButton(
+                    icon: const Icon(Icons.delete_sweep),
+                    tooltip: 'Clear Watch History',
+                    onPressed: _clearHistory,
+                  ),
+                const InfoButton(),
+              ],
+            ),
+          ),
           const WebFullTabCloseButton(),
         ],
         bottom: TabBar(

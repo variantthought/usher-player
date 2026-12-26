@@ -1,4 +1,5 @@
 import '../../router/player_router.dart';
+import 'info_texts.dart';
 
 /// Links that open one exact video in Usher Web:
 /// `<Usher Web address>?watch=<the video's own address>`.
@@ -16,9 +17,17 @@ class ShareLink {
       scheme: base.scheme,
       host: base.host,
       port: base.hasPort ? base.port : null,
-      path: base.path,
+      path: appPath(base),
       queryParameters: {_param: videoUrl.trim()},
     ).toString();
+  }
+
+  /// The path of Usher Web itself, also when it was opened on a page such as
+  /// `/app/help/`.
+  static String appPath(Uri address) {
+    final page = InfoPage.fromAddress(address);
+    if (page == null) return address.path;
+    return address.path.replaceFirst(RegExp('${page.path}/?\$'), '');
   }
 
   /// The video a link made by [forVideo] points to, or null for any other

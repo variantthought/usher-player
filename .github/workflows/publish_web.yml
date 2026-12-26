@@ -22,6 +22,10 @@ jobs:
       - name: Publish beside the test page
         run: |
           rm -rf site/app && cp -r build/web site/app
+          # Addresses of the pages behind the i button.
+          for page in help pro-con download; do
+            mkdir -p site/app/$page && cp build/web/index.html site/app/$page/index.html
+          done
           cd site
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
