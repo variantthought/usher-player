@@ -939,21 +939,6 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       appBar: AppBar(
         title: const Text('Discover & Feed'),
         flexibleSpace: const WebEditionLabel(),
-        ),
-        flexibleSpace: isHostedWeb
-            ? IgnorePointer(
-                child: Center(
-                  child: Text(
-                    'Web Edition',
-                    style: TextStyle(
-                      color: Colors.amber,
-                      fontSize:
-                          MediaQuery.sizeOf(context).width < 480 ? 12 : 14,
-                    ),
-                  ),
-                ),
-              )
-            : null,
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
         elevation: 0,
