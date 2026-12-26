@@ -144,6 +144,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   bool _isWatchRecorded = false;
   VideoItem? _loadedSeedItem;
   final ScreenAwake _screenAwake = ScreenAwake();
+
+  /// Players also report "not playing" while they load, which is not a pause.
+  bool _hasStartedPlaying = false;
   ParsedVideoRoute? _historyRoute;
 
   BoxFit get _videoBoxFit => _isFillMode ? BoxFit.cover : BoxFit.contain;
@@ -340,17 +343,19 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   }
 
   void _handlePlaybackProgress(int nonce, PlaybackProgress progress) {
-    if (mounted &&
-        nonce == _loadNonce &&
-        widget.isActiveTab &&
-        progress.isPlaying) {
-      _screenAwake.videoIsPlaying();
+    if (mounted && nonce == _loadNonce && widget.isActiveTab) {
+      if (progress.isPlaying) {
+        _screenAwake.videoIsPlaying();
+      } else if (_hasStartedPlaying) {
+        _screenAwake.videoIsPaused();
+      }
     }
     if (mounted &&
         nonce == _loadNonce &&
         progress.isPlaying &&
         (progress.isLive ||
             (progress.position ?? Duration.zero) > Duration.zero)) {
+      _hasStartedPlaying = true;
       _endSlowStart();
     }
     if (!mounted || nonce != _loadNonce || _isWatchRecorded) return;
@@ -1944,7 +1949,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         RealViewTracker(expectedDuration: _loadedSeedItem?.duration);
 
     _slowStartTimer?.cancel();
-    if (autoPlay) _watchForSlowStart(nonce);
+    _hasStartedPlaying = false;
+    if (autoPlay) {
+      _watchForSlowStart(nonce);
+      if (widget.isActiveTab) _screenAwake.videoIsPlaying();
+    }
 
     setState(() {
       _isSlowStart = false;
@@ -3172,6 +3181,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         orientation == Orientation.landscape;
     final isStageOnly = isLandscapeFullscreen || isInPipMode;
     final isExpanded = !isStageOnly && _isExpandedStage;
+    if (!_isPlaying) _screenAwake.release();
     _syncSystemUiMode(isLandscapeFullscreen && !isInPipMode);
     PipController.instance.setAutoPipEnabled(
       widget.isActiveTab && _hasActivePlayback,
@@ -3272,6 +3282,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                   child: NotificationListener<PlaybackBlockedNotification>(
                     onNotification: (_) {
                       _endSlowStart();
+                      _screenAwake.release();
                       return true;
                     },
                     child: Stack(
