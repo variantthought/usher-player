@@ -3261,6 +3261,22 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
             ? null
             : AppBar(
                 title: const Text('Usher'),
+                flexibleSpace: isHostedWeb
+                    ? IgnorePointer(
+                        child: Center(
+                          child: Text(
+                            // A narrow phone browser has room for less.
+                            MediaQuery.sizeOf(context).width >= 480
+                                ? 'Web Edition · Watch in peace'
+                                : 'Web Edition',
+                            style: const TextStyle(
+                              color: Colors.amber,
+                              fontSize: 14,
+                            ),
+                          ),
+                        ),
+                      )
+                    : null,
                 backgroundColor: Colors.black,
                 foregroundColor: Colors.white,
                 elevation: 0,
