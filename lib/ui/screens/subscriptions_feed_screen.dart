@@ -11,6 +11,7 @@ import '../../router/player_router.dart';
 import '../widgets/info_button.dart';
 import '../widgets/dont_like_sheet.dart';
 import '../widgets/usher_network_thumbnail.dart';
+import '../widgets/web_edition_label.dart';
 import '../widgets/web_full_tab_close_button.dart';
 
 class SubscriptionsFeedScreen extends StatefulWidget {
@@ -936,12 +937,8 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     return Scaffold(
       backgroundColor: const Color(0xFF121212),
       appBar: AppBar(
-        // On a narrow phone browser both are smaller, so they fit side by side.
-        title: Text(
-          'Discover & Feed',
-          style: isHostedWeb && MediaQuery.sizeOf(context).width < 480
-              ? const TextStyle(fontSize: 16)
-              : null,
+        title: const Text('Discover & Feed'),
+        flexibleSpace: const WebEditionLabel(),
         ),
         flexibleSpace: isHostedWeb
             ? IgnorePointer(

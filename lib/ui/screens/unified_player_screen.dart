@@ -29,6 +29,7 @@ import '../widgets/privacy_odysee_player.dart';
 import '../widgets/privacy_twitch_player.dart';
 import '../widgets/privacy_yt_player.dart';
 import '../widgets/usher_network_thumbnail.dart';
+import '../widgets/web_edition_label.dart';
 import '../widgets/web_full_tab_close_button.dart';
 import '../widgets/web_iframe_view.dart';
 
@@ -3261,19 +3262,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
             ? null
             : AppBar(
                 title: const Text('Usher'),
-                flexibleSpace: isHostedWeb
-                    ? const IgnorePointer(
-                        child: Center(
-                          child: Text(
-                            'Web Edition',
-                            style: TextStyle(
-                              color: Colors.amber,
-                              fontSize: 14,
-                            ),
-                          ),
-                        ),
-                      )
-                    : null,
+                flexibleSpace: const WebEditionLabel(),
                 backgroundColor: Colors.black,
                 foregroundColor: Colors.white,
                 elevation: 0,

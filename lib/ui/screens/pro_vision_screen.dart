@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../widgets/info_button.dart';
 import '../widgets/playback_restriction_overlay.dart';
+import '../widgets/web_edition_label.dart';
 import '../widgets/web_full_tab_close_button.dart';
 
 class ProVisionScreen extends StatelessWidget {
@@ -43,6 +44,7 @@ class ProVisionScreen extends StatelessWidget {
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
         elevation: 0,
+        flexibleSpace: const WebEditionLabel(),
         actions: const [
           InfoButton(),
           WebFullTabCloseButton(),

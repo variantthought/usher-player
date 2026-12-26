@@ -7,6 +7,7 @@ import '../../core/storage/local_library.dart';
 import '../../providers/peertube_provider.dart';
 import '../widgets/info_button.dart';
 import '../widgets/usher_network_thumbnail.dart';
+import '../widgets/web_edition_label.dart';
 import '../widgets/web_full_tab_close_button.dart';
 import 'server_login_screen.dart';
 
@@ -1028,7 +1029,7 @@ class _LibraryScreenState extends State<LibraryScreen>
         const Center(
           child: Text(
             kIsWeb
-                ? 'Usher Web v0.11 (from app v1.0.4.14) • Apache 2.0'
+                ? 'Usher Web v0.12 (from app v1.0.4.14) • Apache 2.0'
                 : 'Usher Free v1.0.4.14 (CC 0.0.3) • Apache 2.0',
             style: TextStyle(
               color: Colors.white38,
@@ -1064,6 +1065,7 @@ class _LibraryScreenState extends State<LibraryScreen>
       backgroundColor: const Color(0xFF121212),
       appBar: AppBar(
         title: const Text('Local Library'),
+        flexibleSpace: const WebEditionLabel(),
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
         elevation: 0,
