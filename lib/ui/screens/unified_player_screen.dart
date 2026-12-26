@@ -12,6 +12,10 @@ import '../../core/services/embed_captions.dart';
 import '../../core/services/local_recommendation_service.dart';
 import '../../core/services/pip_controller.dart';
 import '../../core/services/real_view_tracker.dart';
+import '../../core/services/screen_awake.dart';
+import '../../core/services/share_link.dart';
+import '../../core/services/source_health.dart' show isHostedWeb;
+import '../../core/services/web_share.dart';
 import '../../core/storage/local_library.dart';
 import '../../providers/odysee_provider.dart';
 import '../../router/player_router.dart';
@@ -68,6 +72,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   static const String _browserUserAgent =
       'Mozilla/5.0 (Linux; Android 13; SM-N986B) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+
+  static const MethodChannel _deviceChannel =
+      MethodChannel('com.usherplayer/browser');
 
   static const String _twitchGqlEndpoint = 'https://gql.twitch.tv/gql';
   static const String _twitchGqlClientId = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
@@ -136,6 +143,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   RealViewTracker _viewTracker = RealViewTracker();
   bool _isWatchRecorded = false;
   VideoItem? _loadedSeedItem;
+  final ScreenAwake _screenAwake = ScreenAwake();
   ParsedVideoRoute? _historyRoute;
 
   BoxFit get _videoBoxFit => _isFillMode ? BoxFit.cover : BoxFit.contain;
@@ -181,7 +189,13 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       }
     });
     if (widget.initialUrl != null && widget.initialUrl!.trim().isNotEmpty) {
-      _loadUrl(widget.initialUrl!, seedItem: widget.initialVideoItem);
+      // Browsers block sound that starts by itself, so a shared link on the web
+      // shows the video with its Play button.
+      _loadUrl(
+        widget.initialUrl!,
+        seedItem: widget.initialVideoItem,
+        autoPlay: !kIsWeb,
+      );
     }
   }
 
@@ -222,6 +236,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   @override
   void didUpdateWidget(covariant UnifiedPlayerScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!widget.isActiveTab) _screenAwake.release();
     final incoming = widget.initialUrl?.trim() ?? '';
     final urlChanged =
         incoming.isNotEmpty && incoming != (oldWidget.initialUrl?.trim() ?? '');
@@ -325,6 +340,12 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   }
 
   void _handlePlaybackProgress(int nonce, PlaybackProgress progress) {
+    if (mounted &&
+        nonce == _loadNonce &&
+        widget.isActiveTab &&
+        progress.isPlaying) {
+      _screenAwake.videoIsPlaying();
+    }
     if (mounted &&
         nonce == _loadNonce &&
         progress.isPlaying &&
@@ -1770,6 +1791,40 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     return null;
   }
 
+  /// The link that opens the loaded video in Usher Web, or null when there is
+  /// no video to share.
+  String? get _shareUrl {
+    final video = (_loadedSeedItem?.originalUrl ?? _activeRoute?.originalUrl)
+        ?.trim();
+    if (video == null || !ShareLink.canShare(video)) return null;
+    return ShareLink.forVideo(video, webApp: isHostedWeb ? Uri.base : null);
+  }
+
+  Future<void> _shareCurrentVideo() async {
+    final url = _shareUrl;
+    if (url == null) return;
+    final title = _resolvedTitle?.trim() ?? '';
+    if (kIsWeb) {
+      if (openWebShareSheet(title: title, url: url)) return;
+    } else {
+      try {
+        final opened = await _deviceChannel.invokeMethod<bool>('shareText', {
+          'text': title.isEmpty ? url : '$title\n$url',
+          'subject': title,
+        });
+        if (opened == true) return;
+      } catch (_) {}
+    }
+    await Clipboard.setData(ClipboardData(text: url));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Link copied. Paste it in a message to share this video.'),
+        duration: Duration(seconds: 3),
+      ),
+    );
+  }
+
   void _handlePrimaryAction() {
     final trimmed = _urlController.text.trim();
     if (trimmed.isEmpty) return;
@@ -1834,8 +1889,13 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     VideoItem? seedItem,
     bool autoPlay = true,
   }) async {
-    final trimmed = rawInput.trim();
+    var trimmed = rawInput.trim();
     if (trimmed.isEmpty) return;
+    final sharedVideo = ShareLink.videoIn(Uri.tryParse(trimmed));
+    if (sharedVideo != null) {
+      trimmed = sharedVideo;
+      _urlController.text = sharedVideo;
+    }
 
     final route = PlayerRouter.parseUrl(trimmed);
     final isArchiveOrg = route.platform == VideoPlatform.unknown &&
@@ -1917,6 +1977,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       _isResolving =
           autoPlay && (route.platform == VideoPlatform.peertube || isArchiveOrg);
     });
+
+    final shareUrl = _shareUrl;
+    if (isHostedWeb && shareUrl != null) showAddressInBrowser(shareUrl);
 
     if (route.platform == VideoPlatform.unknown && !isArchiveOrg) {
       setState(() {
@@ -2881,6 +2944,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   @override
   void dispose() {
     _slowStartTimer?.cancel();
+    _screenAwake.release();
     _orientationUnlockTimer?.cancel();
     PipController.instance.isInPipMode.removeListener(_onPipModeChanged);
     PipController.instance.setAutoPipEnabled(false);
@@ -3010,6 +3074,28 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildShareButton() {
+    return OutlinedButton.icon(
+      onPressed: _shareCurrentVideo,
+      icon: const Icon(Icons.share_rounded, color: Colors.amber, size: 15),
+      label: const Text(
+        'Share',
+        style: TextStyle(
+          color: Colors.white70,
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      style: OutlinedButton.styleFrom(
+        visualDensity: VisualDensity.compact,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        side: const BorderSide(color: Colors.white24),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
       ),
     );
   }
@@ -3597,7 +3683,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                           ),
                           if (widget.library != null && _activeRoute != null) ...[
                             const SizedBox(height: 10),
-                            Row(
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
                               children: [
                                 OutlinedButton(
                                   onPressed: _handleMoreMyKindCurrentVideo,
@@ -3632,7 +3720,6 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                                     ),
                                   ),
                                 ),
-                                const SizedBox(width: 8),
                                 OutlinedButton(
                                   onPressed: _handleDontLikeCurrentVideo,
                                   style: OutlinedButton.styleFrom(
@@ -3659,6 +3746,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                                     ),
                                   ),
                                 ),
+                                if (_shareUrl != null) _buildShareButton(),
                               ],
                             ),
                           ],
