@@ -201,6 +201,10 @@ class LocalLibrary {
   /// Identity key of each video shown in the "All" Feed, with the time it was
   /// shown (milliseconds since epoch), oldest first.
   final Map<String, int> _feedMemory = {};
+
+  /// "Not Today": videos kept out of the Feed on [_notTodayDate] only.
+  final Set<String> _notToday = {};
+  String _notTodayDate = '';
   Future<void>? _initFuture;
 
   List<VideoItem> get bookmarks => List.unmodifiable(_bookmarks);
@@ -372,6 +376,7 @@ class LocalLibrary {
       _starterBannerDismissed = false;
       _explicitInteractionCount = 0;
       _feedMemory.clear();
+      _notToday.clear();
     }
   }
 
@@ -487,6 +492,15 @@ class LocalLibrary {
     _explicitInteractionCount = rawInteractionCount is num
         ? rawInteractionCount.toInt().clamp(0, 1000000)
         : 0;
+
+    _notToday.clear();
+    final rawNotToday = decoded['notToday'];
+    if (rawNotToday is Map && rawNotToday['videos'] is List) {
+      _notTodayDate = rawNotToday['date']?.toString() ?? '';
+      _notToday.addAll(
+        (rawNotToday['videos'] as List).map((key) => key.toString()),
+      );
+    }
 
     _feedMemory.clear();
     final rawFeedMemory = decoded['feedMemory'];
@@ -956,6 +970,36 @@ class LocalLibrary {
     return true;
   }
 
+  static String _dateOf(DateTime time) =>
+      '${time.year}-${time.month}-${time.day}';
+
+  /// Identity keys of the videos the user does not want in the Feed today.
+  Set<String> notTodayKeys({DateTime? now}) =>
+      _notTodayDate == _dateOf(now ?? DateTime.now())
+          ? _notToday
+          : const <String>{};
+
+  /// Keeps the video with these identity [keys] out of the Feed until
+  /// tomorrow. Says nothing about the user's tastes.
+  Future<void> hideForToday(Set<String> keys, {DateTime? now}) async {
+    await init();
+    final today = _dateOf(now ?? DateTime.now());
+    if (_notTodayDate != today) {
+      _notToday.clear();
+      _notTodayDate = today;
+    }
+    _notToday.addAll(keys);
+    // Otherwise the Feed would leave it out for 30 days, as already shown.
+    keys.forEach(_feedMemory.remove);
+    await _persist();
+  }
+
+  Future<void> undoHideForToday(Set<String> keys) async {
+    await init();
+    _notToday.removeAll(keys);
+    await _persist();
+  }
+
   Future<void> saveFeedMemory() async {
     await init();
     final now = DateTime.now();
@@ -997,6 +1041,8 @@ class LocalLibrary {
       'blockedChannels': _blockedChannels.map((c) => c.toJson()).toList(),
       if (includeFeedMemory) ...{
         'feedMemory': _feedMemory,
+        if (_notToday.isNotEmpty)
+          'notToday': {'date': _notTodayDate, 'videos': _notToday.toList()},
         'sourceHealth': _sourceHealthLog,
         'odyseeNoticeShown': _odyseeNoticeShown,
       },

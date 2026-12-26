@@ -806,6 +806,36 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     );
   }
 
+  /// Takes a video out of the Feed until tomorrow, without touching tastes.
+  void _handleNotToday(VideoItem item) {
+    final index = _items.indexOf(item);
+    if (index < 0) return;
+    final keys = LocalRecommendationService.videoIdentityKeys(item);
+    setState(() => _items = [..._items]..removeAt(index));
+    unawaited(widget.library.hideForToday(keys).catchError((_) {}));
+
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: const Text('Not today. It may come back another day.'),
+        duration: const Duration(seconds: 5),
+        persist: false,
+        action: SnackBarAction(
+          label: 'Undo',
+          onPressed: () {
+            unawaited(widget.library.undoHideForToday(keys).catchError((_) {}));
+            if (!mounted || _items.contains(item)) return;
+            setState(
+              () => _items = [..._items]
+                ..insert(index.clamp(0, _items.length), item),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   Future<void> _handleDontLike(VideoItem item) async {
     final choice = await showDontLikeChoiceSheet(
       context,
@@ -1561,75 +1591,71 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
 
             if (isGridCard) const Spacer(),
 
-            // Two-Button Taste Controls
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
               child: Row(
                 children: [
-                  Flexible(
-                    child: OutlinedButton(
-                      onPressed: () => _handleMoreMyKind(item),
-                      style: OutlinedButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                        backgroundColor: isBoosted
-                            ? Colors.amber.withValues(alpha: 0.16)
-                            : Colors.transparent,
-                        side: BorderSide(
-                          color: isBoosted ? Colors.amber : Colors.white12,
-                        ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                      ),
-                      child: Text(
-                        '👍 More My Kind',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: isBoosted ? Colors.amber : Colors.white70,
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
+                  _cardButton(
+                    '👍 More My Kind',
+                    flex: 11,
+                    isOn: isBoosted,
+                    onPressed: () => _handleMoreMyKind(item),
                   ),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: OutlinedButton(
-                      onPressed: () => _handleDontLike(item),
-                      style: OutlinedButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                        side: const BorderSide(color: Colors.white12),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                      ),
-                      child: const Text(
-                        "👎 Don't Like",
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: Colors.white60,
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
+                  const SizedBox(width: 6),
+                  _cardButton(
+                    "👎 Don't Like",
+                    flex: 9,
+                    onPressed: () => _handleDontLike(item),
+                  ),
+                  const SizedBox(width: 6),
+                  _cardButton(
+                    '👋 Not Today',
+                    flex: 9,
+                    onPressed: () => _handleNotToday(item),
                   ),
                 ],
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  /// A button under a Feed card. The words shrink rather than being cut off
+  /// when three buttons are tight on a narrow phone.
+  Widget _cardButton(
+    String label, {
+    required int flex,
+    required VoidCallback onPressed,
+    bool isOn = false,
+  }) {
+    return Flexible(
+      flex: flex,
+      child: OutlinedButton(
+        onPressed: onPressed,
+        style: OutlinedButton.styleFrom(
+          visualDensity: VisualDensity.compact,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+          backgroundColor:
+              isOn ? Colors.amber.withValues(alpha: 0.16) : Colors.transparent,
+          side: BorderSide(color: isOn ? Colors.amber : Colors.white12),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(8),
+          ),
+        ),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            label,
+            maxLines: 1,
+            style: TextStyle(
+              color: isOn ? Colors.amber : Colors.white70,
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
         ),
       ),
     );
