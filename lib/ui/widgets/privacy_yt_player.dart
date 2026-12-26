@@ -79,6 +79,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     super.initState();
     if (kIsWeb) {
       _isChecking = false;
+      _requestWebPlayerUpdates();
       if (widget.videoId.trim().isEmpty) {
         _isRestricted = true;
         _restrictionMessage =
@@ -148,6 +149,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
       setState(() {
         _isRestricted = false;
         _webIframeKey = GlobalKey<WebIframeViewState>();
+        _requestWebPlayerUpdates();
       });
       return;
     }
@@ -226,6 +228,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
           _isChecking = false;
           _isRestricted = cleanId.isEmpty;
           _webIframeKey = GlobalKey<WebIframeViewState>();
+          _requestWebPlayerUpdates();
         });
       } else {
         _verifyAndLoad(widget.videoId);
@@ -286,17 +289,25 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     );
   }
 
-  /// Web build: asks the YouTube iframe to start sending playback updates.
+  /// Web build: whether YouTube's player has answered. Until it does, Usher
+  /// cannot know if the video plays.
+  bool get hasWebAnswer => _hasWebAnswer;
+  bool _hasWebAnswer = false;
+  int _webRequestRun = 0;
+
+  /// Web build: asks the YouTube iframe to send playback updates, again and
+  /// again until it answers. It ignores questions asked before it is ready.
   Future<void> _requestWebPlayerUpdates() async {
+    final run = ++_webRequestRun;
+    _hasWebAnswer = false;
     _webCaptionEvents.clear();
-    for (final delayMs in const [0, 350, 1200]) {
-      await Future<void>.delayed(Duration(milliseconds: delayMs));
-      if (!mounted) return;
+    for (var tries = 0; tries < 240; tries++) {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      if (!mounted || run != _webRequestRun || _hasWebAnswer) return;
       _webIframeKey.currentState?.postMessage(
         '{"event":"listening","id":1,"channel":"widget"}',
         targetOrigin: 'https://www.youtube-nocookie.com',
       );
-      _sendWebCommand('addEventListener', ['onApiChange']);
     }
   }
 
@@ -355,6 +366,10 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
       final decoded = jsonDecode(data);
       if (decoded is! Map) return;
       final event = decoded['event'];
+      if (!_hasWebAnswer) {
+        _hasWebAnswer = true;
+        _sendWebCommand('addEventListener', ['onApiChange']);
+      }
       if (event == 'onReady' || event == 'onApiChange') {
         _selectWebCaptionTrack(event as String);
       } else if (event == 'onStateChange') {
@@ -448,6 +463,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
           _isChecking = false;
           _isRestricted = cleanId.isEmpty;
           _webIframeKey = GlobalKey<WebIframeViewState>();
+          _requestWebPlayerUpdates();
         });
       }
       return;
@@ -676,7 +692,9 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
                     'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share',
                 referrerPolicy: 'strict-origin-when-cross-origin',
                 fit: widget.fit,
-                onLoad: _requestWebPlayerUpdates,
+                onLoad: () {
+                  if (!_hasWebAnswer) _requestWebPlayerUpdates();
+                },
                 onMessage: _handleWebIframeMessage,
               ),
             if (_isRestricted || cleanId.isEmpty)

@@ -319,7 +319,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       final isSilentFrame = kIsWeb &&
           (_activeRoute?.platform == VideoPlatform.odysee ||
               _peerTubeEmbedUrl != null ||
-              _archiveEmbedUrl != null);
+              _archiveEmbedUrl != null ||
+              // YouTube has not answered, so it may well be playing.
+              (_activeRoute?.platform == VideoPlatform.youtube &&
+                  _ytPlayerKey.currentState?.hasWebAnswer != true));
       if (!isSilentFrame) setState(() => _isSlowStart = true);
     });
   }
