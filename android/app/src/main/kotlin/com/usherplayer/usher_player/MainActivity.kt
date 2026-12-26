@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.util.Rational
+import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -79,6 +80,30 @@ class MainActivity : FlutterActivity() {
                     } catch (_: Exception) {
                         result.success(false)
                     }
+                } else if (call.method == "shareText") {
+                    val text = call.argument<String>("text")?.trim()
+                    if (text.isNullOrEmpty()) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, text)
+                            putExtra(Intent.EXTRA_SUBJECT, call.argument<String>("subject"))
+                        }
+                        startActivity(Intent.createChooser(send, null))
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                } else if (call.method == "setKeepScreenOn") {
+                    if (call.argument<Boolean>("on") == true) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                    result.success(true)
                 } else if (call.method == "openAccessibilitySettings") {
                     try {
                         startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
