@@ -936,7 +936,27 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     return Scaffold(
       backgroundColor: const Color(0xFF121212),
       appBar: AppBar(
-        title: const Text('Discover & Feed'),
+        // On a narrow phone browser both are smaller, so they fit side by side.
+        title: Text(
+          'Discover & Feed',
+          style: isHostedWeb && MediaQuery.sizeOf(context).width < 480
+              ? const TextStyle(fontSize: 16)
+              : null,
+        ),
+        flexibleSpace: isHostedWeb
+            ? IgnorePointer(
+                child: Center(
+                  child: Text(
+                    'Web Edition',
+                    style: TextStyle(
+                      color: Colors.amber,
+                      fontSize:
+                          MediaQuery.sizeOf(context).width < 480 ? 12 : 14,
+                    ),
+                  ),
+                ),
+              )
+            : null,
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
         elevation: 0,
