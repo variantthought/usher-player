@@ -144,6 +144,9 @@ class BlockedChannel {
 
 class LocalLibrary {
   static const int _maxHistoryEntries = 200;
+
+  /// From version 4, "Hide Watched in Feed" is on by default.
+  static const int _schemaVersion = 4;
   static const int _maxTopicEntries = 50;
   static const int _maxFeedMemoryEntries = 3000;
   static const int _maxHealthLines = 100;
@@ -185,7 +188,7 @@ class LocalLibrary {
   bool _odyseeNoticeShown = false;
   String _defaultStartTab = startTabFeed;
   bool _includeShorts = true;
-  bool _hideWatchedInFeed = false;
+  bool _hideWatchedInFeed = true;
   bool _autoCaptionsEnabled = true;
 
   /// YouTube has captions of its own, so its choice is kept apart.
@@ -361,7 +364,7 @@ class LocalLibrary {
       _enabledProviders = _initialProviders();
       _defaultStartTab = startTabFeed;
       _includeShorts = true;
-      _hideWatchedInFeed = false;
+      _hideWatchedInFeed = true;
       _autoCaptionsEnabled = true;
       _youTubeCaptionsEnabled = true;
       _captionLanguageOverride = null;
@@ -404,6 +407,17 @@ class LocalLibrary {
                   .toInt()
                   .clamp(1, DislikedFamilies.maxStrength),
       };
+
+  /// The saved "Hide Watched in Feed" choice, or null when there is none.
+  /// Before version 4 the switch was off by default, so an "off" saved then
+  /// does not count as the user's choice.
+  static bool? _savedHideWatched(Map<String, dynamic> saved) {
+    final hide = saved['hideWatchedInFeed'];
+    if (hide is! bool) return null;
+    final version = saved['schemaVersion'];
+    final isOldDefault = !hide && (version is! num || version < 4);
+    return isOldDefault ? null : hide;
+  }
 
   void _hydrateFromJson(String rawJson) {
     final decoded = jsonDecode(rawJson) as Map<String, dynamic>;
@@ -459,7 +473,7 @@ class LocalLibrary {
     _odyseeNoticeShown = decoded['odyseeNoticeShown'] as bool? ?? false;
     _defaultStartTab = _normalizeStartTab(decoded['defaultStartTab']?.toString());
     _includeShorts = decoded['includeShorts'] as bool? ?? true;
-    _hideWatchedInFeed = decoded['hideWatchedInFeed'] as bool? ?? false;
+    _hideWatchedInFeed = _savedHideWatched(decoded) ?? true;
     _autoCaptionsEnabled = decoded['autoCaptionsEnabled'] as bool? ?? true;
     _youTubeCaptionsEnabled =
         decoded['youTubeCaptionsEnabled'] as bool? ?? _autoCaptionsEnabled;
@@ -959,7 +973,7 @@ class LocalLibrary {
   String _serialize({required bool includeFeedMemory}) {
     final payload = {
       'app': 'usher',
-      'schemaVersion': 3,
+      'schemaVersion': _schemaVersion,
       'exportedAt': DateTime.now().toUtc().toIso8601String(),
       'defaultStartTab': _defaultStartTab,
       'includeShorts': _includeShorts,
@@ -1031,11 +1045,11 @@ class LocalLibrary {
       _includeShorts = true;
     }
 
-    final incomingHideWatched = decoded['hideWatchedInFeed'];
-    if (incomingHideWatched is bool) {
+    final incomingHideWatched = _savedHideWatched(decoded);
+    if (incomingHideWatched != null) {
       _hideWatchedInFeed = incomingHideWatched;
     } else if (!merge) {
-      _hideWatchedInFeed = false;
+      _hideWatchedInFeed = true;
     }
 
     final incomingAutoCaptions = decoded['autoCaptionsEnabled'];

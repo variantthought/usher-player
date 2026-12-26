@@ -1,3 +1,5 @@
+import 'dart:io';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:usher_player/core/models/video_item.dart';
 import 'package:usher_player/core/services/local_recommendation_service.dart';
@@ -26,6 +28,8 @@ VideoItem _video(String url, {VideoPlatform source = VideoPlatform.youtube}) {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   group('RealViewTracker', () {
     late Duration now;
     late RealViewTracker tracker;
@@ -110,13 +114,68 @@ void main() {
     ];
     final history = [_video('https://youtu.be/aaaaaaaaaaa')];
 
-    test('is off by default and included in the saved JSON', () {
+    test('is on by default and included in the saved JSON', () {
       final library = LocalLibrary();
-      expect(library.hideWatchedInFeed, isFalse);
+      expect(library.hideWatchedInFeed, isTrue);
       expect(
         library.exportToJsonString(),
-        contains('"hideWatchedInFeed": false'),
+        contains('"hideWatchedInFeed": true'),
       );
+    });
+
+    group('after the update to version 4', () {
+      late File saved;
+
+      setUp(() {
+        final folder = Directory.systemTemp.createTempSync('usher_test');
+        addTearDown(() => folder.deleteSync(recursive: true));
+        saved = File('${folder.path}/usher_local_library.json');
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          (_) async => folder.path,
+        );
+      });
+
+      Future<LocalLibrary> openApp() async {
+        final library = LocalLibrary();
+        await library.init();
+        return library;
+      }
+
+      test('an "off" saved by an older version turns on, the rest stays',
+          () async {
+        saved.writeAsStringSync(
+          '{"schemaVersion": 3, "hideWatchedInFeed": false, '
+          '"includeShorts": false}',
+        );
+        final library = await openApp();
+        expect(library.hideWatchedInFeed, isTrue);
+        expect(library.includeShorts, isFalse);
+      });
+
+      test('turning it off afterwards is remembered', () async {
+        saved.writeAsStringSync(
+          '{"schemaVersion": 3, "hideWatchedInFeed": false}',
+        );
+        await (await openApp()).setHideWatchedInFeed(false);
+        expect((await openApp()).hideWatchedInFeed, isFalse);
+      });
+
+      test('an older backup does not turn it off, a new one can', () async {
+        final library = await openApp();
+        for (final merge in [true, false]) {
+          await library.importFromJsonString(
+            '{"schemaVersion": 3, "hideWatchedInFeed": false}',
+            merge: merge,
+          );
+          expect(library.hideWatchedInFeed, isTrue, reason: 'merge: $merge');
+        }
+        await library.importFromJsonString(
+          '{"schemaVersion": 4, "hideWatchedInFeed": false}',
+        );
+        expect(library.hideWatchedInFeed, isFalse);
+      });
     });
 
     test('keeps watched videos when off', () {
