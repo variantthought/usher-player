@@ -3262,14 +3262,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
             : AppBar(
                 title: const Text('Usher'),
                 flexibleSpace: isHostedWeb
-                    ? IgnorePointer(
+                    ? const IgnorePointer(
                         child: Center(
                           child: Text(
-                            // A narrow phone browser has room for less.
-                            MediaQuery.sizeOf(context).width >= 480
-                                ? 'Web Edition · Watch in peace'
-                                : 'Web Edition',
-                            style: const TextStyle(
+                            'Web Edition',
+                            style: TextStyle(
                               color: Colors.amber,
                               fontSize: 14,
                             ),
