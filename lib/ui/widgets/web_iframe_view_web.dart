@@ -5,6 +5,11 @@ import 'dart:ui_web' as ui_web;
 import 'package:flutter/widgets.dart';
 import 'package:web/web.dart' as web;
 
+/// Dart's own `==` looks inside both objects, which the browser forbids for
+/// the window of another site. The message was then lost.
+@JS('Object.is')
+external bool _isSameObject(JSAny? a, JSAny? b);
+
 class WebIframeView extends StatefulWidget {
   final String src;
   final String? title;
@@ -71,7 +76,7 @@ class WebIframeViewState extends State<WebIframeView> {
     if (widget.onMessage == null) return;
     _messageSub = web.window.onMessage.listen((web.MessageEvent event) {
       final iframeWin = _iframeElement?.contentWindow;
-      if (iframeWin != null && event.source != iframeWin) return;
+      if (iframeWin != null && !_isSameObject(event.source, iframeWin)) return;
       final raw = event.data;
       if (raw == null) return;
       String text;
