@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:video_player/video_player.dart';
+import '../../core/services/archive_patience.dart';
 import '../../core/services/caption_language.dart';
 import '../../core/services/real_view_tracker.dart';
 import 'playback_restriction_overlay.dart';
@@ -50,6 +51,22 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
   bool _isRestricted = false;
   bool _hasProgressed = false;
   bool _didInvokeFallback = false;
+
+  /// Internet Archive only: slow is not blocked, see [ArchivePatience].
+  Timer? _patienceTimer;
+  bool _isTooSlow = false;
+  bool _isOpening = false;
+
+  /// Goes up with every new start, so an older one still waiting gives up.
+  int _run = 0;
+
+  /// Where a film that broke off goes on.
+  Duration _resumeAt = Duration.zero;
+  Duration _lastPosition = Duration.zero;
+  int _resumes = 0;
+  String _restrictionTitle = PlaybackRestrictionOverlay.defaultTitle;
+
+  bool get _isArchive => ArchivePatience.isArchiveUrl(widget.streamUrl);
   String _restrictionMessage =
       'This stream cannot play inside Usher because the platform, rights holder, or region restricted third-party playback.';
 
@@ -64,6 +81,8 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.streamUrl.trim() != widget.streamUrl.trim()) {
       _disposeControllers();
+      _resumeAt = Duration.zero;
+      _resumes = 0;
       _initPlayer();
     } else if (oldWidget.autoCaptions != widget.autoCaptions ||
         oldWidget.captionLanguage != widget.captionLanguage) {
@@ -78,26 +97,15 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
     final uri = Uri.tryParse(widget.streamUrl.trim());
     if (video == null || uri == null) return;
     final wanted = widget.autoCaptions;
-    final subtitles = await _loadAutoSubtitles(uri, video);
+    await _loadCaptions(uri, video);
     if (!mounted || video != _videoController || wanted != widget.autoCaptions) {
       return;
     }
     if (!wanted) await video.setClosedCaptionFile(null);
-    if (!mounted || video != _videoController) return;
-    final previous = _chewieController;
-    setState(() {
-      _chewieController = _buildChewieController(
-        video,
-        subtitles,
-        autoPlay: video.value.isPlaying,
-      );
-    });
-    WidgetsBinding.instance.addPostFrameCallback((_) => previous?.dispose());
   }
 
   ChewieController _buildChewieController(
-    VideoPlayerController controller,
-    Subtitles? subtitles, {
+    VideoPlayerController controller, {
     required bool autoPlay,
   }) {
     final original = widget.originalUrl?.trim() ?? '';
@@ -111,20 +119,7 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
             : (16 / 9));
     return ChewieController(
       videoPlayerController: controller,
-      subtitle: subtitles,
-      showSubtitles: subtitles != null,
-      subtitleBuilder: (context, text) => Container(
-        padding: const EdgeInsets.all(4),
-        child: Text(
-          text.toString(),
-          textAlign: TextAlign.center,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 14,
-            backgroundColor: Color(0x99000000),
-          ),
-        ),
-      ),
+      overlay: CaptionOverlay(controller: controller),
       aspectRatio: naturalAspectRatio,
       autoPlay: autoPlay,
       looping: false,
@@ -152,8 +147,88 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
     );
   }
 
-  void _handleFailure(String message) {
+  /// Shows "too slow" when the film has not started after a long wait. The
+  /// film goes on loading behind the message and takes its place if it starts.
+  void _waitPatiently() {
+    _patienceTimer?.cancel();
+    _patienceTimer = Timer(ArchivePatience.filmWait, () {
+      if (!mounted || _hasProgressed || _isRestricted) return;
+      final value = _videoController?.value;
+      if (value != null && !value.isBuffering && !value.isPlaying) return;
+      if (widget.onFallbackRequested != null &&
+          !_didInvokeFallback &&
+          _resumeAt == Duration.zero) {
+        _didInvokeFallback = true;
+        widget.onFallbackRequested!();
+        return;
+      }
+      setState(() => _isTooSlow = true);
+    });
+  }
+
+  void _keepWaiting() {
+    setState(() => _isTooSlow = false);
+    if (_videoController == null && !_isOpening) {
+      _initPlayer();
+    } else {
+      _waitPatiently();
+    }
+  }
+
+  /// Opens an Archive film, trying again while Archive is only slow. Returns
+  /// null when this start is no longer wanted or got no answer at all.
+  Future<VideoPlayerController?> _openArchiveFilm(
+    Uri uri,
+    Map<String, String> headers,
+    int run,
+  ) async {
+    bool isStale() => !mounted || run != _run;
+    for (var failures = 1; failures <= 40; failures++) {
+      final film = VideoPlayerController.networkUrl(uri, httpHeaders: headers);
+      try {
+        await film.initialize().timeout(const Duration(minutes: 2));
+        if (!isStale()) return film;
+        unawaited(film.dispose());
+        return null;
+      } catch (_) {
+        unawaited(film.dispose());
+      }
+      if (isStale()) return null;
+      final status = await ArchivePatience.statusOf(uri);
+      if (isStale()) return null;
+      if (ArchivePatience.isRefusal(status)) throw ArchiveRefusedException();
+      // A browser may hide Archive's answer. Its own player is then tried
+      // after three failures, instead of at the end of the wait.
+      final isHiddenInBrowser = kIsWeb && status == null && failures >= 3;
+      if (isHiddenInBrowser ||
+          ArchivePatience.isHopeless(status, failures: failures)) {
+        throw ArchiveFailedException();
+      }
+      await Future<void>.delayed(const Duration(seconds: 3));
+      if (isStale()) return null;
+    }
+    return null;
+  }
+
+  /// Archive broke off in the middle of the film: opens it again there.
+  void _resumeArchiveFilm() {
+    final run = _run;
+    _resumes++;
+    _resumeAt = _lastPosition;
+    // Not now: the controller is still telling its listeners.
+    scheduleMicrotask(() {
+      if (!mounted || run != _run) return;
+      _disposeControllers();
+      _initPlayer();
+    });
+  }
+
+  void _handleFailure(
+    String message, {
+    String title = PlaybackRestrictionOverlay.defaultTitle,
+  }) {
     _stallWatchdog?.cancel();
+    _patienceTimer?.cancel();
     if (!mounted) return;
     if (widget.onFallbackRequested != null && !_didInvokeFallback) {
       _didInvokeFallback = true;
@@ -163,16 +238,20 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
     if (!_isRestricted) {
       setState(() {
         _isRestricted = true;
+        _isTooSlow = false;
+        _restrictionTitle = title;
         _restrictionMessage = message;
       });
     }
   }
 
   Future<void> _initPlayer() async {
+    final run = ++_run;
     _stallWatchdog?.cancel();
     if (mounted) {
       setState(() {
         _isRestricted = false;
+        _isTooSlow = false;
         _hasProgressed = false;
         _didInvokeFallback = false;
       });
@@ -193,13 +272,26 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
 
     VideoPlayerController? videoCtrl;
     try {
-      videoCtrl = VideoPlayerController.networkUrl(
-        uri,
-        httpHeaders: kIsWeb ? const <String, String>{} : headers,
-      );
-      await videoCtrl.initialize().timeout(const Duration(seconds: 30));
+      final sentHeaders = kIsWeb ? const <String, String>{} : headers;
+      if (_isArchive) {
+        _waitPatiently();
+        _isOpening = true;
+        try {
+          videoCtrl = await _openArchiveFilm(uri, sentHeaders, run);
+        } finally {
+          if (run == _run) _isOpening = false;
+        }
+        if (videoCtrl == null) return;
+        if (_resumeAt > Duration.zero) await videoCtrl.seekTo(_resumeAt);
+      } else {
+        videoCtrl = VideoPlayerController.networkUrl(
+          uri,
+          httpHeaders: sentHeaders,
+        );
+        await videoCtrl.initialize().timeout(const Duration(seconds: 30));
+      }
 
-      if (!mounted || _isRestricted) {
+      if (!mounted || run != _run || _isRestricted) {
         await videoCtrl.dispose();
         return;
       }
@@ -219,9 +311,12 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
       activeCtrl.addListener(() {
         if (!mounted) return;
         final val = activeCtrl.value;
-        if (val.position > Duration.zero) {
+        if (!val.hasError && val.position > _resumeAt) {
           _hasProgressed = true;
+          _lastPosition = val.position;
           _stallWatchdog?.cancel();
+          _patienceTimer?.cancel();
+          if (_isTooSlow) setState(() => _isTooSlow = false);
           // A slow film can start after the "blocked" message went up. Show the
           // picture again, so it never plays as sound behind the message.
           if (_isRestricted && val.isPlaying && !val.hasError) {
@@ -229,6 +324,18 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
           }
         }
         if (val.hasError) {
+          if (run != _run) return;
+          if (_isArchive && _lastPosition > Duration.zero && _resumes < 5) {
+            _resumeArchiveFilm();
+            return;
+          }
+          if (_isArchive) {
+            _handleFailure(
+              'Archive stopped sending this film. Tap Retry, or open it in your browser.',
+              title: ArchivePatience.failedTitle,
+            );
+            return;
+          }
           _handleFailure(
             'Playback was blocked or interrupted by the streaming source. Tap Open in Browser to watch externally.',
           );
@@ -244,15 +351,14 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
       });
 
       final captionsWanted = widget.autoCaptions;
-      final subtitles = await _loadAutoSubtitles(uri, activeCtrl);
-      if (!mounted || _isRestricted) {
+      await _loadCaptions(uri, activeCtrl);
+      if (!mounted || run != _run || _isRestricted) {
         await videoCtrl.dispose();
         return;
       }
 
       final chewieCtrl = _buildChewieController(
         activeCtrl,
-        subtitles,
         autoPlay: true,
       );
 
@@ -263,6 +369,7 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
       if (captionsWanted != widget.autoCaptions) unawaited(_applyCaptions());
 
       // Guard against streams that initialize headers but stall on a black frame.
+      if (_isArchive) return; // [_waitPatiently] does it.
       _stallWatchdog = Timer(const Duration(seconds: 30), () {
         if (!mounted || _hasProgressed || _isRestricted) return;
         final val = _videoController?.value;
@@ -276,7 +383,20 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
       });
     } catch (e) {
       await videoCtrl?.dispose();
-      if (!mounted) return;
+      if (!mounted || run != _run) return;
+      if (e is ArchiveRefusedException) {
+        _handleFailure(
+          'Internet Archive does not allow this film to play here. Tap Open in Browser to watch externally.',
+        );
+        return;
+      }
+      if (_isArchive) {
+        _handleFailure(
+          'The film is missing or damaged on Archive. Tap Open in Browser to check its page.',
+          title: ArchivePatience.failedTitle,
+        );
+        return;
+      }
       final lowerError = e.toString().toLowerCase();
       final isHttpBlock = lowerError.contains('403') ||
           lowerError.contains('401') ||
@@ -335,21 +455,17 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
 
   /// Finds `.srt` / `.vtt` tracks next to the stream (Internet Archive item
   /// metadata, PeerTube captions API, or same-name sibling files), attaches
-  /// the best match to the video controller and returns Chewie subtitles.
+  /// the best match to the video controller.
   /// Returns null and fails silently if disabled or missing.
-  Future<Subtitles?> _loadAutoSubtitles(
-    Uri streamUri,
-    VideoPlayerController ctrl,
-  ) async {
-    if (!widget.autoCaptions) return null;
-    final subtitles = await _fetchSubtitles(streamUri, ctrl);
-    if (subtitles == null && mounted && widget.autoCaptions) {
+  Future<void> _loadCaptions(Uri streamUri, VideoPlayerController ctrl) async {
+    if (!widget.autoCaptions) return;
+    final hasCaptions = await _attachCaptions(streamUri, ctrl);
+    if (!hasCaptions && mounted && widget.autoCaptions) {
       widget.onCaptionsMissing?.call();
     }
-    return subtitles;
   }
 
-  Future<Subtitles?> _fetchSubtitles(
+  Future<bool> _attachCaptions(
     Uri streamUri,
     VideoPlayerController ctrl,
   ) async {
@@ -357,31 +473,22 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
       final lang = resolveCaptionLanguage(widget.captionLanguage);
       final candidates = await _findSubtitleUrls(streamUri, lang);
       final pick = selectPreferredSubtitleUrl(candidates, languageCode: lang);
-      if (pick == null) return null;
+      if (pick == null) return false;
 
       final res = await http
           .get(Uri.parse(pick))
           .timeout(const Duration(seconds: 6));
-      if (res.statusCode != 200) return null;
+      if (res.statusCode != 200) return false;
       final body = _decodeSubtitleText(res);
       final isVtt = pick.toLowerCase().endsWith('.vtt') ||
           body.trimLeft().startsWith('WEBVTT');
       final file = isVtt ? WebVTTCaptionFile(body) : SubRipCaptionFile(body);
-      if (file.captions.isEmpty) return null;
+      if (file.captions.isEmpty) return false;
 
       await ctrl.setClosedCaptionFile(Future.value(file));
-      return Subtitles(
-        file.captions
-            .map((c) => Subtitle(
-                  index: c.number,
-                  start: c.start,
-                  end: c.end,
-                  text: c.text,
-                ))
-            .toList(),
-      );
+      return true;
     } catch (_) {
-      return null;
+      return false;
     }
   }
 
@@ -531,6 +638,7 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
 
   void _disposeControllers() {
     _stallWatchdog?.cancel();
+    _patienceTimer?.cancel();
     _chewieController?.dispose();
     _videoController?.dispose();
     _chewieController = null;
@@ -670,10 +778,11 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
 
   @override
   Widget build(BuildContext context) {
-    final fallbackUrl = (widget.originalUrl != null &&
-            widget.originalUrl!.trim().isNotEmpty)
+    final originalUrl = widget.originalUrl?.trim().isNotEmpty == true
         ? widget.originalUrl!.trim()
         : widget.streamUrl.trim();
+    final fallbackUrl =
+        _isArchive ? ArchivePatience.pageFor(originalUrl) : originalUrl;
 
     return Container(
       width: double.infinity,
@@ -704,8 +813,22 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
             Positioned.fill(
               child: PlaybackRestrictionOverlay(
                 externalUrl: fallbackUrl,
-                title: PlaybackRestrictionOverlay.defaultTitle,
+                title: _restrictionTitle,
                 message: _restrictionMessage,
+                onRetry: () {
+                  _disposeControllers();
+                  _resumes = 0;
+                  _initPlayer();
+                },
+              ),
+            )
+          else if (_isTooSlow)
+            Positioned.fill(
+              child: PlaybackRestrictionOverlay(
+                externalUrl: fallbackUrl,
+                title: ArchivePatience.tooSlowTitle,
+                message: ArchivePatience.tooSlowMessage,
+                onKeepWaiting: _keepWaiting,
                 onRetry: () {
                   _disposeControllers();
                   _initPlayer();
@@ -713,6 +836,57 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// The caption at the foot of the picture. Chewie's own captions stand above
+/// the space of its control bar, the middle of a small upright picture.
+class CaptionOverlay extends StatelessWidget {
+  final VideoPlayerController controller;
+
+  const CaptionOverlay({super.key, required this.controller});
+
+  /// Height of the black band under a picture of [aspectRatio] fitted in [box].
+  static double bandBelow(Size box, double aspectRatio) {
+    if (aspectRatio <= 0) return 0;
+    final band = (box.height - box.width / aspectRatio) / 2;
+    return band > 0 ? band : 0;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: SizedBox.expand(
+        child: LayoutBuilder(
+          builder: (context, constraints) =>
+              ValueListenableBuilder<VideoPlayerValue>(
+            valueListenable: controller,
+            builder: (context, value, _) {
+              final text = value.caption.text.trim();
+              if (text.isEmpty) return const SizedBox.shrink();
+              return Container(
+                alignment: Alignment.bottomCenter,
+                padding: EdgeInsets.fromLTRB(
+                  12,
+                  0,
+                  12,
+                  bandBelow(constraints.biggest, value.aspectRatio) + 6,
+                ),
+                child: Text(
+                  text,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 14,
+                    backgroundColor: Color(0x99000000),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
       ),
     );
   }

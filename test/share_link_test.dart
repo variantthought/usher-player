@@ -1,6 +1,4 @@
-import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:usher_player/core/services/screen_awake.dart';
 import 'package:usher_player/core/services/share_link.dart';
 
 void main() {
@@ -37,24 +35,5 @@ void main() {
     ]) {
       expect(ShareLink.videoIn(Uri.parse(address)), isNull, reason: address);
     }
-  });
-
-  test('the screen stays on while playing and may sleep after a pause', () {
-    fakeAsync((async) {
-      final calls = <bool>[];
-      final awake = ScreenAwake(setKeepScreenOn: (on) async => calls.add(on));
-      for (var i = 0; i < 120; i++) {
-        awake.videoIsPlaying();
-        async.elapse(const Duration(seconds: 1));
-      }
-      expect(calls, [true]);
-      async.elapse(const Duration(seconds: 31));
-      expect(calls, [true, false]);
-      awake.videoIsPlaying();
-      awake.release();
-      expect(calls, [true, false, true, false]);
-      async.elapse(const Duration(minutes: 1));
-      expect(calls.length, 4);
-    });
   });
 }

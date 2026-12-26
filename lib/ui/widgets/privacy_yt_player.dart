@@ -328,12 +328,18 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
       'track',
       <String, String>{if (lang != null) 'languageCode': lang},
     ]);
+    if (lang == null) _sendWebCommand('unloadModule', ['captions']);
   }
 
   /// Hides the captions of the video that is playing.
   Future<void> _hideCaptions() async {
     if (kIsWeb) {
-      _sendWebCaptionTrack();
+      // Asked more than once: YouTube can bring the captions back.
+      for (final delayMs in const [0, 400, 1200]) {
+        await Future<void>.delayed(Duration(milliseconds: delayMs));
+        if (!mounted || widget.autoCaptions) return;
+        _sendWebCaptionTrack();
+      }
       return;
     }
     try {
@@ -528,6 +534,11 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
           JSON.stringify({ event: 'command', func: 'setOption', args: ['captions', 'track', captionLang ? { languageCode: captionLang } : {}], id: 1, channel: 'widget' }),
           'https://www.youtube-nocookie.com'
         );
+        if (captionLang) return;
+        frame.contentWindow.postMessage(
+          JSON.stringify({ event: 'command', func: 'unloadModule', args: ['captions'], id: 1, channel: 'widget' }),
+          'https://www.youtube-nocookie.com'
+        );
       }
       // Selects the caption track, or none when captions are off, once when the
       // player is ready and once more when YouTube has loaded its captions
@@ -539,7 +550,8 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
       }
       window.usherHideCaptions = function() {
         captionLang = null;
-        sendCaptionTrack();
+        // Asked more than once: YouTube can bring the captions back.
+        [0, 400, 1600].forEach(function(delay) { setTimeout(sendCaptionTrack, delay); });
       };
       function sendHandshake(triggerPlay) {
         if (!frame || !frame.contentWindow) return;
