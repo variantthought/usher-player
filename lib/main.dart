@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
+import 'core/services/share_link.dart';
 import 'ui/screens/usher_home_shell.dart';
 
 void main() {
@@ -24,6 +25,8 @@ class _UsherAppState extends State<UsherApp> {
   @override
   void initState() {
     super.initState();
+    // A shared link to Usher Web names the video to open.
+    if (kIsWeb) _sharedUrl = ShareLink.videoIn(Uri.base);
     _initSharing();
   }
 
