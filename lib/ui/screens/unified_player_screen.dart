@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:webview_flutter/webview_flutter.dart';
 import '../../core/models/video_item.dart';
 import '../../core/services/ai_content_detector.dart';
+import '../../core/services/archive_patience.dart';
 import '../../core/services/caption_language.dart';
 import '../../core/services/embed_captions.dart';
 import '../../core/services/local_recommendation_service.dart';
@@ -326,17 +327,17 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     if (_isSlowStart && mounted) setState(() => _isSlowStart = false);
   }
 
+  bool get _isArchiveFilm =>
+      ArchivePatience.isArchiveUrl(_activeRoute?.originalUrl ?? '');
+
   String get _slowStartMessage {
+    if (_isArchiveFilm) return ArchivePatience.slowNotice;
     final route = _activeRoute;
     final site = switch (route?.platform) {
       VideoPlatform.youtube => 'YouTube',
       VideoPlatform.peertube => 'PeerTube',
       VideoPlatform.odysee => 'Odysee',
       VideoPlatform.twitch => 'Twitch',
-      _ when route != null &&
-              Uri.tryParse(route.originalUrl)?.host.endsWith('archive.org') ==
-                  true =>
-        'Internet Archive',
       _ => 'This site',
     };
     return '$site is taking a while to start this video.\nPlease wait.';
@@ -2185,7 +2186,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           'User-Agent': _browserUserAgent,
           'Accept': 'application/json',
         },
-      ).timeout(const Duration(seconds: 10));
+      ).timeout(const Duration(seconds: 30));
 
       if (!mounted || nonce != _loadNonce) return;
 
@@ -2668,28 +2669,47 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   }
 
   Widget _buildSlowStartNotice() {
-    return IgnorePointer(
-      child: Align(
-        alignment: Alignment.topCenter,
-        child: Container(
-          margin: const EdgeInsets.all(10),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-          decoration: BoxDecoration(
-            color: const Color(0xE61F1B12),
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: Colors.amber.withValues(alpha: 0.5)),
-          ),
-          // Shrinks on narrow screens, so each sentence stays on one line.
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text(
+    final notice = Container(
+      margin: const EdgeInsets.all(10),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      decoration: BoxDecoration(
+        color: const Color(0xE61F1B12),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.amber.withValues(alpha: 0.5)),
+      ),
+      // Shrinks on narrow screens, so each sentence stays on one line.
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
               _slowStartMessage,
               textAlign: TextAlign.center,
               style: const TextStyle(color: Colors.amber, fontSize: 12.5),
             ),
-          ),
+            if (_isArchiveFilm)
+              TextButton(
+                onPressed: () => PlaybackRestrictionOverlay.openExternalUrl(
+                  context,
+                  ArchivePatience.pageFor(_activeRoute!.originalUrl),
+                ),
+                child: const Text(
+                  'Open in Browser',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 12.5,
+                    decoration: TextDecoration.underline,
+                  ),
+                ),
+              ),
+          ],
         ),
       ),
+    );
+    return Align(
+      alignment: Alignment.topCenter,
+      child: _isArchiveFilm ? notice : IgnorePointer(child: notice),
     );
   }
 
@@ -2920,6 +2940,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         key: ValueKey('ia_embed_${_archiveEmbedUrl}_$_loadNonce'),
         embedUrl: _archiveEmbedUrl!,
         originalUrl: route.originalUrl,
+        onStartOver: () =>
+            _loadUrl(route.originalUrl, seedItem: _loadedSeedItem),
         fit: _videoBoxFit,
         captionsOn: _areCaptionsOn,
         captionLanguage: widget.library?.captionLanguageOverride,
@@ -3285,13 +3307,21 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                       _screenAwake.release();
                       return true;
                     },
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        _buildPlayerStage(),
-                        if (_isSlowStart && _isPlaying && !isInPipMode)
-                          _buildSlowStartNotice(),
-                      ],
+                    child:
+                        NotificationListener<PlaybackKeepWaitingNotification>(
+                      onNotification: (_) {
+                        _screenAwake.videoIsPlaying();
+                        setState(() => _isSlowStart = true);
+                        return true;
+                      },
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          _buildPlayerStage(),
+                          if (_isSlowStart && _isPlaying && !isInPipMode)
+                            _buildSlowStartNotice(),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -4238,10 +4268,14 @@ class _IsolatedArchiveEmbedPlayer extends StatefulWidget {
   final String? captionLanguage;
   final PlaybackProgressCallback? onPlaybackProgress;
 
+  /// Retry goes back to the film itself, not to this player that just failed.
+  final VoidCallback onStartOver;
+
   const _IsolatedArchiveEmbedPlayer({
     super.key,
     required this.embedUrl,
     required this.originalUrl,
+    required this.onStartOver,
     this.fit = BoxFit.contain,
     this.captionsOn = true,
     this.captionLanguage,
@@ -4267,6 +4301,9 @@ class _IsolatedArchiveEmbedPlayerState
   bool _isLoading = true;
   bool _isRestricted = false;
   bool _isPlayerReady = false;
+  bool _isPageMissing = false;
+  String _restrictionTitle = PlaybackRestrictionOverlay.defaultTitle;
+  bool get _isTooSlow => _restrictionTitle == ArchivePatience.tooSlowTitle;
   String _restrictionMessage =
       'This Internet Archive item could not play inside Usher (borrow-restricted or unavailable). Tap Open in Browser to view externally.';
 
@@ -4311,16 +4348,23 @@ class _IsolatedArchiveEmbedPlayerState
                 reqUri.host.toLowerCase().endsWith('archive.org') &&
                 reqUri.path.startsWith('/embed/');
             if (status >= 400 && isEmbedDoc) {
-              _triggerRestriction(
-                'Internet Archive returned HTTP $status for this embedded item. Tap Open in Browser to watch externally.',
-              );
+              if (status >= 500 || status == 429) {
+                _isPageMissing = true;
+                _showTooSlow();
+              } else {
+                _triggerRestriction(
+                  'Internet Archive returned HTTP $status for this embedded item. Tap Open in Browser to watch externally.',
+                  title: ArchivePatience.isRefusal(status)
+                      ? PlaybackRestrictionOverlay.defaultTitle
+                      : ArchivePatience.failedTitle,
+                );
+              }
             }
           },
           onWebResourceError: (WebResourceError error) {
             if (error.isForMainFrame == true) {
-              _triggerRestriction(
-                'Unable to load this Internet Archive embed inside Usher. Tap Open in Browser to watch externally.',
-              );
+              _isPageMissing = true;
+              _showTooSlow();
             }
           },
           onNavigationRequest: (NavigationRequest request) {
@@ -4400,23 +4444,42 @@ class _IsolatedArchiveEmbedPlayerState
     } catch (_) {}
   }
 
-  void _triggerRestriction(String message) {
+  void _showTooSlow() => _triggerRestriction(
+        ArchivePatience.tooSlowMessage,
+        title: ArchivePatience.tooSlowTitle,
+      );
+
+  void _keepWaiting() {
+    if (_isPageMissing) {
+      _loadEmbed();
+      return;
+    }
+    setState(() {
+      _isRestricted = false;
+      _isLoading = !_isPlayerReady;
+    });
+    _startLoadWatchdog();
+  }
+
+  void _triggerRestriction(
+    String message, {
+    String title = PlaybackRestrictionOverlay.defaultTitle,
+  }) {
     _loadWatchdog?.cancel();
     if (!mounted || _isRestricted) return;
     setState(() {
       _isLoading = false;
       _isRestricted = true;
+      _restrictionTitle = title;
       _restrictionMessage = message;
     });
   }
 
   void _startLoadWatchdog() {
     _loadWatchdog?.cancel();
-    _loadWatchdog = Timer(const Duration(seconds: 25), () {
+    _loadWatchdog = Timer(ArchivePatience.sitePlayerWait, () {
       if (!mounted || _isPlayerReady || _isRestricted) return;
-      _triggerRestriction(
-        'Internet Archive is not sending this video. Tap Open in Browser to watch externally.',
-      );
+      _showTooSlow();
     });
   }
 
@@ -4444,6 +4507,13 @@ class _IsolatedArchiveEmbedPlayerState
       }
       if (event == 'restricted') {
         final reason = data['reason']?.toString().trim();
+        if (data['kind'] == 'failed') {
+          _triggerRestriction(
+            reason ?? '',
+            title: ArchivePatience.failedTitle,
+          );
+          return;
+        }
         _triggerRestriction(
           (reason != null && reason.isNotEmpty)
               ? reason
@@ -4471,16 +4541,17 @@ class _IsolatedArchiveEmbedPlayerState
             window.UsherArchiveBridge.postMessage(JSON.stringify({ event: 'ready' }));
           } catch (_) {}
         }
-        function notifyRestricted(reason) {
+        function notifyRestricted(reason, kind) {
           if (!window.UsherArchiveBridge) return;
           try {
             window.UsherArchiveBridge.postMessage(JSON.stringify({
               event: 'restricted',
+              kind: kind || 'refused',
               reason: reason
             }));
           } catch (_) {}
         }
-        function checkRestriction(isFinalCheck) {
+        function checkRestriction() {
           try {
             var mediaEl = document.querySelector('video, .jw-video, .video-js, ia-player, #jw6');
             var hasVideo = !!mediaEl;
@@ -4490,7 +4561,8 @@ class _IsolatedArchiveEmbedPlayerState
               text.indexOf('available for borrowing') !== -1 ||
               text.indexOf('borrow unavailable') !== -1 ||
               text.indexOf('access-restricted-item') !== -1 ||
-              (!hasVideo && text.indexOf('borrow this') !== -1) ||
+              (!hasVideo && text.indexOf('borrow this') !== -1));
+            var isFailed = text && (
               text.indexOf('item cannot be found') !== -1 ||
               text.indexOf('this item is not available') !== -1 ||
               text.indexOf('item is no longer available') !== -1 ||
@@ -4501,13 +4573,17 @@ class _IsolatedArchiveEmbedPlayerState
               notifyRestricted('This Internet Archive item is borrow-restricted or unavailable for embedded playback. Tap Open in Browser to view externally.');
               return;
             }
+            if (isFailed) {
+              notifyRestricted('The film is missing or damaged on Archive. Tap Open in Browser to check its page.', 'failed');
+              return;
+            }
             var videos = document.querySelectorAll('video');
             for (var i = 0; i < videos.length; i++) {
               var v = videos[i];
               if (!v.__usherBound) {
                 v.__usherBound = true;
                 v.addEventListener('error', function() {
-                  notifyRestricted('Internet Archive video stream failed inside Usher. Tap Open in Browser to watch externally.');
+                  notifyRestricted('Archive stopped sending this film. Tap Retry, or open it in your browser.', 'failed');
                 });
                 v.addEventListener('loadeddata', notifyReady);
                 v.addEventListener('playing', notifyReady);
@@ -4520,14 +4596,11 @@ class _IsolatedArchiveEmbedPlayerState
                 return;
               }
             }
-            if (isFinalCheck && !notifiedReady) {
-              notifyRestricted('Internet Archive player could not initialize inside Usher. Tap Open in Browser to watch externally.');
-            }
           } catch (_) {}
         }
-        setTimeout(function() { checkRestriction(false); }, 1800);
-        setTimeout(function() { checkRestriction(false); }, 4200);
-        setTimeout(function() { checkRestriction(true); }, 7500);
+        setTimeout(checkRestriction, 1800);
+        setTimeout(checkRestriction, 4200);
+        setTimeout(checkRestriction, 7500);
       })();
     ''';
     try {
@@ -4566,6 +4639,7 @@ class _IsolatedArchiveEmbedPlayerState
         _isLoading = true;
         _isRestricted = false;
         _isPlayerReady = false;
+        _isPageMissing = false;
       });
     }
     await _clearSession();
@@ -4637,9 +4711,10 @@ class _IsolatedArchiveEmbedPlayerState
           if (_isRestricted)
             PlaybackRestrictionOverlay(
               externalUrl: widget.originalUrl,
-              title: PlaybackRestrictionOverlay.defaultTitle,
+              title: _restrictionTitle,
               message: _restrictionMessage,
-              onRetry: _loadEmbed,
+              onKeepWaiting: _isTooSlow ? _keepWaiting : null,
+              onRetry: widget.onStartOver,
             ),
         ],
       ),

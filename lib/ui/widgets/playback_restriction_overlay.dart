@@ -7,6 +7,9 @@ import 'web_iframe_view.dart';
 /// Sent up the tree when a "cannot play" message is on screen.
 class PlaybackBlockedNotification extends Notification {}
 
+/// Sent up the tree when the user chooses to keep waiting for a slow video.
+class PlaybackKeepWaitingNotification extends Notification {}
+
 class PlaybackRestrictionOverlay extends StatelessWidget {
   static const MethodChannel _browserChannel =
       MethodChannel('com.usherplayer/browser');
@@ -82,6 +85,9 @@ class PlaybackRestrictionOverlay extends StatelessWidget {
   final VoidCallback? onRetry;
   final VoidCallback? onDismiss;
 
+  /// Given when the video is only slow: adds "Keep waiting".
+  final VoidCallback? onKeepWaiting;
+
   const PlaybackRestrictionOverlay({
     super.key,
     required this.externalUrl,
@@ -90,6 +96,7 @@ class PlaybackRestrictionOverlay extends StatelessWidget {
         'This video could not start inside Usher (third-party embed disabled, age-restricted, timed out, or region-locked). Tap Open in Browser to watch externally.',
     this.onRetry,
     this.onDismiss,
+    this.onKeepWaiting,
   });
 
   static Future<bool> openExternalUrl(
@@ -155,8 +162,10 @@ class PlaybackRestrictionOverlay extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            const Icon(
-              Icons.block_rounded,
+            Icon(
+              title == defaultTitle
+                  ? Icons.block_rounded
+                  : Icons.hourglass_empty_rounded,
               color: Colors.amber,
               size: 28,
             ),
@@ -188,6 +197,25 @@ class PlaybackRestrictionOverlay extends StatelessWidget {
               runSpacing: 6,
               alignment: WrapAlignment.center,
               children: [
+                if (onKeepWaiting != null)
+                  ElevatedButton(
+                    onPressed: () {
+                      PlaybackKeepWaitingNotification().dispatch(context);
+                      onKeepWaiting!();
+                    },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.amber,
+                      foregroundColor: Colors.black,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 4,
+                      ),
+                    ),
+                    child: const Text(
+                      'Keep waiting',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                  ),
                 OutlinedButton.icon(
                   onPressed: () => _openInExternalBrowser(context),
                   icon: const Icon(
