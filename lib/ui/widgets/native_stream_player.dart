@@ -97,26 +97,15 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
     final uri = Uri.tryParse(widget.streamUrl.trim());
     if (video == null || uri == null) return;
     final wanted = widget.autoCaptions;
-    final subtitles = await _loadAutoSubtitles(uri, video);
+    await _loadCaptions(uri, video);
     if (!mounted || video != _videoController || wanted != widget.autoCaptions) {
       return;
     }
     if (!wanted) await video.setClosedCaptionFile(null);
-    if (!mounted || video != _videoController) return;
-    final previous = _chewieController;
-    setState(() {
-      _chewieController = _buildChewieController(
-        video,
-        subtitles,
-        autoPlay: video.value.isPlaying,
-      );
-    });
-    WidgetsBinding.instance.addPostFrameCallback((_) => previous?.dispose());
   }
 
   ChewieController _buildChewieController(
-    VideoPlayerController controller,
-    Subtitles? subtitles, {
+    VideoPlayerController controller, {
     required bool autoPlay,
   }) {
     final original = widget.originalUrl?.trim() ?? '';
@@ -130,20 +119,7 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
             : (16 / 9));
     return ChewieController(
       videoPlayerController: controller,
-      subtitle: subtitles,
-      showSubtitles: subtitles != null,
-      subtitleBuilder: (context, text) => Container(
-        padding: const EdgeInsets.all(4),
-        child: Text(
-          text.toString(),
-          textAlign: TextAlign.center,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 14,
-            backgroundColor: Color(0x99000000),
-          ),
-        ),
-      ),
+      overlay: CaptionOverlay(controller: controller),
       aspectRatio: naturalAspectRatio,
       autoPlay: autoPlay,
       looping: false,
@@ -371,7 +347,7 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
       });
 
       final captionsWanted = widget.autoCaptions;
-      final subtitles = await _loadAutoSubtitles(uri, activeCtrl);
+      await _loadCaptions(uri, activeCtrl);
       if (!mounted || run != _run || _isRestricted) {
         await videoCtrl.dispose();
         return;
@@ -379,7 +355,6 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
 
       final chewieCtrl = _buildChewieController(
         activeCtrl,
-        subtitles,
         autoPlay: true,
       );
 
@@ -476,21 +451,17 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
 
   /// Finds `.srt` / `.vtt` tracks next to the stream (Internet Archive item
   /// metadata, PeerTube captions API, or same-name sibling files), attaches
-  /// the best match to the video controller and returns Chewie subtitles.
+  /// the best match to the video controller.
   /// Returns null and fails silently if disabled or missing.
-  Future<Subtitles?> _loadAutoSubtitles(
-    Uri streamUri,
-    VideoPlayerController ctrl,
-  ) async {
-    if (!widget.autoCaptions) return null;
-    final subtitles = await _fetchSubtitles(streamUri, ctrl);
-    if (subtitles == null && mounted && widget.autoCaptions) {
+  Future<void> _loadCaptions(Uri streamUri, VideoPlayerController ctrl) async {
+    if (!widget.autoCaptions) return;
+    final hasCaptions = await _attachCaptions(streamUri, ctrl);
+    if (!hasCaptions && mounted && widget.autoCaptions) {
       widget.onCaptionsMissing?.call();
     }
-    return subtitles;
   }
 
-  Future<Subtitles?> _fetchSubtitles(
+  Future<bool> _attachCaptions(
     Uri streamUri,
     VideoPlayerController ctrl,
   ) async {
@@ -498,31 +469,22 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
       final lang = resolveCaptionLanguage(widget.captionLanguage);
       final candidates = await _findSubtitleUrls(streamUri, lang);
       final pick = selectPreferredSubtitleUrl(candidates, languageCode: lang);
-      if (pick == null) return null;
+      if (pick == null) return false;
 
       final res = await http
           .get(Uri.parse(pick))
           .timeout(const Duration(seconds: 6));
-      if (res.statusCode != 200) return null;
+      if (res.statusCode != 200) return false;
       final body = _decodeSubtitleText(res);
       final isVtt = pick.toLowerCase().endsWith('.vtt') ||
           body.trimLeft().startsWith('WEBVTT');
       final file = isVtt ? WebVTTCaptionFile(body) : SubRipCaptionFile(body);
-      if (file.captions.isEmpty) return null;
+      if (file.captions.isEmpty) return false;
 
       await ctrl.setClosedCaptionFile(Future.value(file));
-      return Subtitles(
-        file.captions
-            .map((c) => Subtitle(
-                  index: c.number,
-                  start: c.start,
-                  end: c.end,
-                  text: c.text,
-                ))
-            .toList(),
-      );
+      return true;
     } catch (_) {
-      return null;
+      return false;
     }
   }
 
@@ -870,6 +832,57 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// The caption at the foot of the picture. Chewie's own captions stand above
+/// the space of its control bar, the middle of a small upright picture.
+class CaptionOverlay extends StatelessWidget {
+  final VideoPlayerController controller;
+
+  const CaptionOverlay({super.key, required this.controller});
+
+  /// Height of the black band under a picture of [aspectRatio] fitted in [box].
+  static double bandBelow(Size box, double aspectRatio) {
+    if (aspectRatio <= 0) return 0;
+    final band = (box.height - box.width / aspectRatio) / 2;
+    return band > 0 ? band : 0;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: SizedBox.expand(
+        child: LayoutBuilder(
+          builder: (context, constraints) =>
+              ValueListenableBuilder<VideoPlayerValue>(
+            valueListenable: controller,
+            builder: (context, value, _) {
+              final text = value.caption.text.trim();
+              if (text.isEmpty) return const SizedBox.shrink();
+              return Container(
+                alignment: Alignment.bottomCenter,
+                padding: EdgeInsets.fromLTRB(
+                  12,
+                  0,
+                  12,
+                  bandBelow(constraints.biggest, value.aspectRatio) + 6,
+                ),
+                child: Text(
+                  text,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 14,
+                    backgroundColor: Color(0x99000000),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
       ),
     );
   }
