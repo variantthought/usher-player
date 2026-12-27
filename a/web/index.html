@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <base href="$FLUTTER_BASE_HREF">
+
+  <meta charset="UTF-8">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="description" content="Ad-free, privacy-focused multi-platform video player.">
+
+  <!-- Favicon -->
+  <link rel="icon" type="image/png" href="favicon.png">
+
+  <title>Usher — Video Streaming Concierge</title>
+  <link rel="manifest" href="manifest.json">
+
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background-color: #000000;
+      color: #ffffff;
+      overflow: hidden;
+      width: 440px;
+      height: 600px;
+      min-width: 400px;
+      min-height: 540px;
+    }
+
+    html.usher-full-tab,
+    html.usher-full-tab body {
+      width: 100%;
+      height: 100%;
+      min-width: 0;
+      min-height: 0;
+    }
+
+    #usher-open-tab-btn {
+      position: fixed;
+      top: 12px;
+      right: 52px;
+      z-index: 2147483647;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 193, 7, 0.55);
+      background: rgba(18, 18, 18, 0.92);
+      color: #ffc107;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 11.5px;
+      font-weight: 600;
+      line-height: 1;
+      letter-spacing: 0.2px;
+      cursor: pointer;
+      transition: background-color 0.15s ease, border-color 0.15s ease;
+    }
+
+    #usher-open-tab-btn:hover {
+      background: rgba(255, 193, 7, 0.16);
+      border-color: #ffc107;
+    }
+
+    html.usher-full-tab #usher-open-tab-btn {
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <button
+    id="usher-open-tab-btn"
+    type="button"
+    title="Open Usher in a full browser tab"
+    aria-label="Open Usher in a full browser tab">
+    &#x2197; Full Tab
+  </button>
+
+  <script src="extension_shell.js" defer></script>
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>
