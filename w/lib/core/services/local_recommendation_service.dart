@@ -4862,7 +4862,7 @@ class FeedCycleSession {
   /// always at least 1.
   static const int favoritePlaces = 24;
 
-  static const int _maxTopicAttempts = 4;
+  static const int _maxTopicAttempts = 8;
   static const int _maxFetchesPerTopic = 3;
   static const int _maxPopularRounds = 3;
   static const int _minPopular = 6;
@@ -5134,7 +5134,13 @@ class FeedCycleSession {
         if (_random.nextInt(100) >= disliked.keepPercentFor(subject.key)) {
           continue;
         }
-        _turns.add(_TopicTurn(subject, _cardsPerTopic));
+        _turns.add(
+          _TopicTurn(subject, _cardsPerTopic)
+            ..missed.addAll(
+              _enabledSites
+                  .where((s) => _emptyPairs.contains(_pairKey(s, subject))),
+            ),
+        );
       }
     }
   }
@@ -5163,13 +5169,15 @@ class FeedCycleSession {
               ? byCount
               : _sites.indexOf(a).compareTo(_sites.indexOf(b));
         });
-      for (final site in sites) {
+      // Topic by topic, each from the emptiest site that may have it. A topic
+      // that has to wait for its site also holds back the ones after it.
+      for (final turn in _turns) {
         if (open <= 0) break;
-        final turn = _turns
-            .where((t) =>
-                !t.missed.contains(site) && !jobs.any((j) => j.turn == t))
+        final site = sites
+            .where((s) =>
+                !turn.missed.contains(s) && !jobs.any((j) => j.site == s))
             .firstOrNull;
-        if (turn == null) continue;
+        if (site == null) break;
         final count = min(turn.left, open);
         jobs.add((site: site, turn: turn, count: count));
         open -= count;
@@ -5182,9 +5190,6 @@ class FeedCycleSession {
       await Future.wait([
         for (final j in jobs) _fetchTopic(j.site, j.turn.subject, j.count),
       ]);
-      // In the order of the topics, not of the sites.
-      jobs.sort((a, b) =>
-          _turns.indexOf(a.turn).compareTo(_turns.indexOf(b.turn)));
       for (final (:site, :turn, :count) in jobs) {
         final subject = turn.subject;
         final pool = _pool(_pairKey(site, subject));

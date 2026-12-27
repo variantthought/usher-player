@@ -90,15 +90,16 @@ class _FakeWeb {
     if (host == 'sepiasearch.org') {
       if (dry.contains('peertube')) return _json({'data': []});
       final query = q['search'] ?? '';
+      final slug = query.replaceAll(' ', '-');
       final kind = query.isEmpty ? 'browse' : 'topic';
       calls.add('peertube|$kind|$query|${q['start']}');
       return _json({
         'data': [
           for (var i = 0; i < videosPerPage; i++)
             {
-              'uuid': 'u-$query-${q['start']}-$i',
+              'uuid': 'u-$slug-${q['start']}-$i',
               'name': '$kind $query clip',
-              'url': 'https://pt.example/w/u-$query-${q['start']}-$i',
+              'url': 'https://pt.example/w/u-$slug-${q['start']}-$i',
               'channel': {
                 'name': 'pt $query ${q['start']} $i',
                 'displayName': 'PT $query ${q['start']} $i',
@@ -116,6 +117,7 @@ class _FakeWeb {
       }
       final p = jsonDecode(r.body)['params'] as Map<String, dynamic>;
       final query = p['text'] ?? '';
+      final slug = '$query'.replaceAll(' ', '-');
       final kind = query == '' ? 'browse' : 'topic';
       calls.add('odysee|$kind|$query|${p['page']}');
       return _json({
@@ -123,8 +125,8 @@ class _FakeWeb {
           'items': [
             for (var i = 0; i < videosPerPage; i++)
               {
-                'name': 'v$query${p['page']}x$i',
-                'claim_id': 'c$query${p['page']}x$i',
+                'name': 'v$slug${p['page']}x$i',
+                'claim_id': 'c$slug${p['page']}x$i',
                 'value': {'title': '$kind $query clip'},
                 // No channel: anonymous uploads are not one channel either.
               },
@@ -491,6 +493,23 @@ void main() {
           expect(steps[i].skip(8).map(_provider), _sites);
         }
         _expectNoRepeats(steps.expand((s) => s).toList());
+      });
+    });
+
+    test('a site without a topic does not change the order', () async {
+      final library = _FakeLibrary()
+        ..bookmarks = [
+          for (final t in ['Baroque violin', 'Slow bread', 'Alpine hiking',
+              'Copper kettles'])
+            video(t),
+        ];
+      final web = _FakeWeb()..noTopics = {'archive'};
+      await _withSession(library, web, (session, _) async {
+        final cards = await session.nextPage();
+        expect(
+          cards.take(8).map((v) => session.reasonFor(v)!.kind),
+          everyElement(FeedReasonKind.bookmark),
+        );
       });
     });
 
