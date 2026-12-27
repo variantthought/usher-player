@@ -3,7 +3,7 @@ on:
   push:
     branches: [ check-favorites-stay ]
 permissions:
-  contents: read
+  contents: write
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -15,8 +15,19 @@ jobs:
       - run: cd w && flutter pub get && flutter build web --no-web-resources-cdn
       - run: pip install playwright && playwright install --with-deps chromium
       - run: mkdir shots && (python3 -m http.server 8080 -d w/build/web >/dev/null 2>&1 &) && sleep 2 && python3 shot.py usher_local_library_v1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: shots
-          path: shots
+      - if: always()
+        run: |
+          pip install pillow
+          python3 - <<'P'
+          from PIL import Image; import glob
+          ph=[Image.open(f).convert('RGB') for f in sorted(glob.glob('shots/phone*'))]
+          for k in range(0,len(ph),4):
+              im=Image.new('RGB',(412*4,900))
+              for i,x in enumerate(ph[k:k+4]): im.paste(x,(412*i,0))
+              im.save(f'shots/m{k//4}.jpg',quality=80)
+          for f in glob.glob('shots/wide*'): Image.open(f).convert('RGB').save(f.replace('png','jpg'),quality=75)
+          P
+          rm shots/*.png
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f shots && git commit -qm "Temporary pictures" && git push -q origin HEAD:check-favorites-stay
