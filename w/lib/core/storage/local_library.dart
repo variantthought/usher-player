@@ -206,6 +206,16 @@ class LocalLibrary {
   /// "Not Today": videos kept out of the Feed on [_notTodayDate] only.
   final Set<String> _notToday = {};
   String _notTodayDate = '';
+
+  /// Videos the user tried and left: played for more than a minute, but less
+  /// than half. Newest first.
+  List<VideoItem> _notFinished = [];
+
+  /// When a video was last watched or tried, by address (milliseconds).
+  final Map<String, int> _playedAt = {};
+
+  /// Feed cards already shown for the topic of a watched video, by address.
+  final Map<String, int> _historyCards = {};
   Future<void>? _initFuture;
 
   List<VideoItem> get bookmarks => List.unmodifiable(_bookmarks);
@@ -378,6 +388,9 @@ class LocalLibrary {
       _explicitInteractionCount = 0;
       _feedMemory.clear();
       _notToday.clear();
+      _notFinished = [];
+      _playedAt.clear();
+      _historyCards.clear();
     }
   }
 
@@ -404,6 +417,13 @@ class LocalLibrary {
     }
     return result;
   }
+
+  static Map<String, int> _parseNumbers(dynamic raw) => {
+        if (raw is Map)
+          for (final entry in raw.entries)
+            if (entry.value is num)
+              entry.key.toString(): (entry.value as num).toInt(),
+      };
 
   Map<String, int> _parseStrengths(dynamic raw) => {
         if (raw is Map)
@@ -502,6 +522,17 @@ class LocalLibrary {
         (rawNotToday['videos'] as List).map((key) => key.toString()),
       );
     }
+
+    _notFinished = [
+      for (final raw in decoded['notFinished'] as List<dynamic>? ?? const [])
+        VideoItem.fromJson(raw as Map<String, dynamic>),
+    ];
+    _playedAt
+      ..clear()
+      ..addAll(_parseNumbers(decoded['playedAt']));
+    _historyCards
+      ..clear()
+      ..addAll(_parseNumbers(decoded['historyCards']));
 
     _feedMemory.clear();
     final rawFeedMemory = decoded['feedMemory'];
@@ -918,9 +949,69 @@ class LocalLibrary {
     return keys;
   }
 
-  /// Identity keys of every watched video in [history].
-  Set<String> get watchedKeys =>
-      {for (final item in history) ...watchKeysFor(item)};
+  /// Identity keys of every watched video in [history], and of those the user
+  /// tried and left.
+  Set<String> get watchedKeys => {
+        for (final item in history.followedBy(_notFinished))
+          ...watchKeysFor(item),
+      };
+
+  bool isNotFinished(VideoItem item) => _notFinished
+      .any((v) => v.originalUrl.trim() == item.originalUrl.trim());
+
+  /// Watched videos and those tried and left, the latest first.
+  List<VideoItem> get historyWithNotFinished {
+    final watched = [...history];
+    for (final item in _notFinished.reversed) {
+      final at = _playedAt[item.originalUrl.trim()] ?? 0;
+      final place = watched.indexWhere(
+        (v) => (_playedAt[v.originalUrl.trim()] ?? 0) <= at,
+      );
+      watched.insert(place < 0 ? watched.length : place, item);
+    }
+    return watched;
+  }
+
+  /// Whether [item] was watched in the last 24 hours, when its topic may still
+  /// bring cards.
+  bool wasWatchedToday(VideoItem item, {DateTime? now}) {
+    final at = _playedAt[item.originalUrl.trim()];
+    if (at == null) return false;
+    final age = (now ?? DateTime.now()).millisecondsSinceEpoch - at;
+    return age < const Duration(hours: 24).inMilliseconds;
+  }
+
+  /// Cards already shown for a history topic. A newly watched video on the
+  /// same topic starts again at 0.
+  int historyCardsShown(Set<String> watchedUrls) => watchedUrls.isEmpty
+      ? 0
+      : watchedUrls
+          .map((url) => _historyCards[url.trim()] ?? 0)
+          .reduce((a, b) => a < b ? a : b);
+
+  /// Counts a card shown for a history topic. Saved with [saveFeedMemory].
+  void markHistoryCardShown(Set<String> watchedUrls) {
+    for (final url in watchedUrls) {
+      _historyCards.update(url.trim(), (n) => n + 1, ifAbsent: () => 1);
+    }
+  }
+
+  /// Keeps a video the user played for more than a minute and left. It says
+  /// nothing about the user's tastes.
+  Future<void> recordNotFinished(VideoItem item) async {
+    await init();
+    final url = item.originalUrl.trim();
+    _playedAt[url] = DateTime.now().millisecondsSinceEpoch;
+    if (!history.any((v) => v.originalUrl.trim() == url)) {
+      _notFinished
+        ..removeWhere((v) => v.originalUrl.trim() == url)
+        ..insert(0, item);
+      if (_notFinished.length > _maxHistoryEntries) {
+        _notFinished = _notFinished.sublist(0, _maxHistoryEntries);
+      }
+    }
+    await _persist();
+  }
 
   Future<void> recordWatch(VideoItem item) async {
     await init();
@@ -933,6 +1024,15 @@ class LocalLibrary {
     if (_history.length > _maxHistoryEntries) {
       _history = _history.sublist(0, _maxHistoryEntries);
     }
+    final url = item.originalUrl.trim();
+    _notFinished.removeWhere((v) => v.originalUrl.trim() == url);
+    _playedAt[url] = DateTime.now().millisecondsSinceEpoch;
+    _historyCards.remove(url);
+    final kept = {
+      for (final v in _history.followedBy(_notFinished)) v.originalUrl.trim(),
+    };
+    _playedAt.removeWhere((key, _) => !kept.contains(key));
+    _historyCards.removeWhere((key, _) => !kept.contains(key));
     _explicitInteractionCount++;
     await _persist();
   }
@@ -941,6 +1041,9 @@ class LocalLibrary {
   Future<void> clearHistory() async {
     await init();
     _history.clear();
+    _notFinished = [];
+    _playedAt.clear();
+    _historyCards.clear();
     _feedMemory.clear();
     await _persist();
   }
@@ -1047,6 +1150,7 @@ class LocalLibrary {
       'enabledProviders': _enabledProviders,
       'bookmarks': _bookmarks.map((v) => v.toJson()).toList(),
       'history': _history.map((v) => v.toJson()).toList(),
+      'notFinished': _notFinished.map((v) => v.toJson()).toList(),
       'favoriteChannels': _favoriteChannels.map((c) => c.toJson()).toList(),
       'boostedTopics': _boostedTopics,
       'dislikedTopics': _dislikedTopics,
@@ -1057,6 +1161,8 @@ class LocalLibrary {
       'blockedChannels': _blockedChannels.map((c) => c.toJson()).toList(),
       if (includeFeedMemory) ...{
         'feedMemory': _feedMemory,
+        'playedAt': _playedAt,
+        'historyCards': _historyCards,
         if (_notToday.isNotEmpty)
           'notToday': {'date': _notTodayDate, 'videos': _notToday.toList()},
         'sourceHealth': _sourceHealthLog,

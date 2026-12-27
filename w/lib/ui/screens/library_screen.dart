@@ -557,6 +557,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                       item.channelName,
                       item.source.name.toUpperCase(),
                       if (durationLabel.isNotEmpty) durationLabel,
+                      if (widget.library.isNotFinished(item)) 'not finished',
                     ].join(' • '),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -741,7 +742,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                   ),
                 ),
                 subtitle: const Text(
-                  'Hide videos in your History from Feed. A video joins History after you play half of it (30s for live).',
+                  'Hide videos in your History from Feed. A video joins History after you play half of it (30s for live). One you left after more than a minute is hidden too, and marked "not finished".',
                   style: TextStyle(color: Colors.white54, fontSize: 11.5),
                 ),
                 value: widget.library.hideWatchedInFeed,
@@ -1029,7 +1030,7 @@ class _LibraryScreenState extends State<LibraryScreen>
         const Center(
           child: Text(
             kIsWeb
-                ? 'Usher Web v0.20 (from app v1.0.4.18) • Apache 2.0'
+                ? 'Usher Web v0.21 (from app v1.0.4.18) • Apache 2.0'
                 : 'Usher Free v1.0.4.18 (CC 0.0.3) • Apache 2.0',
             style: TextStyle(
               color: Colors.white38,
@@ -1096,7 +1097,8 @@ class _LibraryScreenState extends State<LibraryScreen>
                   tooltip: 'Import JSON Backup',
                   onPressed: _showImportDialog,
                 ),
-                if (_tabController.index == 1 && widget.library.history.isNotEmpty)
+                if (_tabController.index == 1 &&
+                    widget.library.historyWithNotFinished.isNotEmpty)
                   IconButton(
                     icon: const Icon(Icons.delete_sweep),
                     tooltip: 'Clear Watch History',
@@ -1127,7 +1129,10 @@ class _LibraryScreenState extends State<LibraryScreen>
               controller: _tabController,
               children: [
                 _buildVideoList(widget.library.bookmarks, isHistoryTab: false),
-                _buildVideoList(widget.library.history, isHistoryTab: true),
+                _buildVideoList(
+                  widget.library.historyWithNotFinished,
+                  isHistoryTab: true,
+                ),
                 _buildPreferencesTab(),
               ],
             ),

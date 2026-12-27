@@ -149,6 +149,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   // A video joins watch history only after 50% real playback.
   RealViewTracker _viewTracker = RealViewTracker();
   bool _isWatchRecorded = false;
+  bool _isTryRecorded = false;
   VideoItem? _loadedSeedItem;
   final ScreenAwake _screenAwake = ScreenAwake();
 
@@ -369,12 +370,21 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       _endSlowStart();
     }
     if (!mounted || nonce != _loadNonce || _isWatchRecorded) return;
-    if (!_viewTracker.addProgress(progress)) return;
+    if (!_viewTracker.addProgress(progress)) {
+      // Played for a while but not half: leaving it now means "tried and left".
+      if (!_isTryRecorded &&
+          _viewTracker.duration != null &&
+          _viewTracker.played >= const Duration(minutes: 1)) {
+        _isTryRecorded = true;
+        unawaited(_recordRealView(isFinished: false));
+      }
+      return;
+    }
     _isWatchRecorded = true;
     unawaited(_recordRealView());
   }
 
-  Future<void> _recordRealView() async {
+  Future<void> _recordRealView({bool isFinished = true}) async {
     final lib = widget.library;
     final route = _historyRoute ?? _activeRoute;
     if (lib == null || route == null) return;
@@ -397,7 +407,12 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
             isPossibleAi: current.isPossibleAi,
           );
     try {
-      await lib.recordWatch(watched.copyWith(duration: _viewTracker.duration));
+      final played = watched.copyWith(duration: _viewTracker.duration);
+      if (isFinished) {
+        await lib.recordWatch(played);
+      } else {
+        await lib.recordNotFinished(played);
+      }
       if (mounted) widget.onLibraryChanged?.call();
     } catch (_) {}
   }
@@ -1724,10 +1739,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     final item = await _resolveCurrentItemForTaste(route);
     if (item == null || !mounted) return;
 
-    final keywords = LocalRecommendationService(library: lib)
-        .extractTopicKeywordsForVideo(item);
-    if (keywords.isNotEmpty) {
-      await lib.boostTopics(keywords);
+    final topic = LocalRecommendationService(library: lib)
+        .extractTopicPhraseForVideo(item);
+    if (topic.isNotEmpty) {
+      await lib.boostTopics([topic]);
     }
     if (!mounted) return;
     setState(() => _isBoostedCurrentVideo = true);
@@ -1736,8 +1751,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          keywords.isNotEmpty
-              ? 'Boosted topics: ${keywords.take(3).join(', ')}'
+          topic.isNotEmpty
+              ? 'More My Kind: $topic'
               : 'Saved taste preference for future Feed refreshes',
         ),
         duration: const Duration(seconds: 2),
@@ -2030,6 +2045,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         matchingSeed ?? (reuseLoadedMeta ? _loadedSeedItem : null);
     _historyRoute = null;
     _isWatchRecorded = false;
+    _isTryRecorded = false;
     _viewTracker =
         RealViewTracker(expectedDuration: _loadedSeedItem?.duration);
 
