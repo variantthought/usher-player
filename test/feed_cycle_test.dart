@@ -24,6 +24,8 @@ class _FakeLibrary extends LocalLibrary {
   List<FavoriteChannel> favoriteChannels = [];
   @override
   bool hideWatchedInFeed = false;
+  @override
+  bool includeShorts = true;
   Set<String> disabled = {'twitch'};
 
   @override
@@ -48,6 +50,13 @@ class _FakeWeb {
 
   /// Providers whose topic searches find nothing.
   Set<String> noTopics = {};
+
+  /// When true, YouTube's channel lists cannot be read, as in a web page.
+  bool blocksChannelLists = false;
+
+  /// Channels the helper sites do not follow yet.
+  Set<String> unknownChannels = {};
+  int channelFeedCalls = 0;
 
   _FakeWeb({this.dry = const {}, this.videosPerPage = 30});
 
@@ -144,7 +153,43 @@ class _FakeWeb {
         },
       });
     }
+    if (r.url.path == '/feed/unauthenticated') {
+      channelFeedCalls++;
+      return _json([
+        for (final id in q['channels']!.split(','))
+          if (!unknownChannels.contains(id))
+            for (var i = 0; i < 6; i++)
+              {
+                'url': '/watch?v=${_youTubeId('helper-$id-$i')}',
+                'title': i == 0 ? 'short clip' : 'favorite clip $id $i',
+                'uploaderName': 'Fav $id',
+                'uploaderUrl': '/channel/$id',
+                'duration': 600,
+                'isShort': i == 0,
+                'uploaded': DateTime.now()
+                    .subtract(Duration(hours: i + 1))
+                    .millisecondsSinceEpoch,
+              },
+      ]);
+    }
+    if (host == 'api.piped.private.coffee' && r.url.path == '/search') {
+      if (!q['q']!.startsWith('Fav ')) return http.Response('', 404);
+      final id = q['q']!.substring(4);
+      return _json({
+        'items': [
+          for (final owner in [id, 'UCzzzzzzzzzzzzzzzzzzzzzz'])
+            {
+              'url': '/watch?v=${_youTubeId('named-$owner')}',
+              'title': owner == id ? 'favorite clip by name' : 'stranger clip',
+              'uploaderName': 'Fav $id',
+              'uploaderUrl': '/channel/$owner',
+              'duration': 600,
+            },
+        ],
+      });
+    }
     if (host == 'www.youtube.com' && r.url.path.contains('feeds')) {
+      if (blocksChannelLists) throw http.ClientException('blocked');
       final id = q['channel_id'];
       final now = DateTime.now().toUtc();
       return http.Response(
@@ -246,6 +291,47 @@ void main() {
           ['favorite clip 0', 'favorite clip 1'],
         );
         expect(feed.where((v) => _kind(v) == 'favorite').length, 2);
+      });
+    });
+
+    test('the web player gets YouTube favorites from the helper sites',
+        () async {
+      LocalRecommendationService.needsHelperForYouTubeChannels = true;
+      addTearDown(
+        () => LocalRecommendationService.needsHelperForYouTubeChannels = false,
+      );
+      final ids = [for (final c in ['a', 'b', 'c']) 'UC${c * 22}'];
+      final library = _FakeLibrary()
+        ..includeShorts = false
+        ..favoriteChannels = [
+          for (final id in ids)
+            FavoriteChannel(
+              id: id,
+              name: 'Fav $id',
+              channelId: id,
+              platform: VideoPlatform.youtube,
+            ),
+        ];
+      final web = _FakeWeb()
+        ..blocksChannelLists = true
+        ..unknownChannels = {ids.last};
+      await _withSession(library, web, (session, _) async {
+        final feed = [
+          ...await session.nextPage(),
+          ...await session.nextPage(),
+        ];
+        final favorites =
+            feed.where((v) => _kind(v) == 'favorite').map((v) => v.title);
+        expect(favorites.toSet(), {
+          for (final id in ids.take(2))
+            for (final i in [1, 2]) 'favorite clip $id $i',
+          'favorite clip by name',
+        });
+        expect(feed.take(2).map(_kind), everyElement('favorite'));
+        expect(feed.map(_kind), isNot(contains('stranger')));
+        expect(feed.map(_kind), isNot(contains('short')));
+        // One request per helper site, not one per channel.
+        expect(web.channelFeedCalls, lessThanOrEqualTo(5));
       });
     });
 
