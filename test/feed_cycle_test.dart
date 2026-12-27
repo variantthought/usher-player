@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:usher_player/core/models/video_item.dart';
+import 'package:usher_player/core/services/feed_balance.dart';
 import 'package:usher_player/core/services/local_recommendation_service.dart';
 import 'package:usher_player/core/storage/local_library.dart';
 import 'package:usher_player/router/player_router.dart';
@@ -215,8 +216,11 @@ void main() {
           );
           feed.addAll(cards);
         }
-        // Liked topics come before general discovery in both blocks.
-        expect(feed.map(_kind).toSet(), {'topic'});
+        // Three subjects of 2 cards each; new things take the other places.
+        for (var i = 0; i < feed.length; i += 12) {
+          final topics = feed.skip(i).take(12).where((v) => _kind(v) == 'topic');
+          expect(topics.length, inInclusiveRange(3, 6), reason: 'round $i');
+        }
         _expectNoRepeats(feed);
         expect(session.hasMore, isTrue);
       });
@@ -363,7 +367,7 @@ void main() {
       ]);
     });
 
-    test('ranks boosted topics ahead of watch-history habits', () {
+    test('ranks boosted topics ahead of watched videos', () {
       final library = _FakeLibrary()
         ..boostedTopics = ['astronomy']
         ..history = [
@@ -377,8 +381,91 @@ void main() {
         ];
       final tiers =
           LocalRecommendationService(library: library).deriveInterestTiers();
-      expect(tiers['astronomy'], 0);
+      expect(tiers['astronomy'], 1);
       expect(tiers.values, contains(2));
+    });
+
+    VideoItem video(String title, {List<String> tags = const []}) => VideoItem(
+          id: title,
+          title: title,
+          channelName: 'Someone',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://videos.example/${title.hashCode}',
+          tags: tags,
+        );
+
+    test('serves bookmarks, then More My Kind, then watched videos', () {
+      final library = _FakeLibrary()
+        ..bookmarks = [video('Baroque violin masterclass')]
+        ..boostedTopics = ['astronomy']
+        ..history = [
+          video('Dovetail joinery basics'),
+          video('Dovetail joinery advanced'),
+        ];
+      final interests =
+          LocalRecommendationService(library: library).deriveInterests();
+      expect(
+        interests.subjects.map((s) => s.tier).toSet().toList(),
+        InterestTier.values,
+      );
+      expect(interests.subjects.any((s) => s.isHint), isFalse);
+    });
+
+    test('one watched video gives one card a round, and only in the + 4',
+        () async {
+      final library = _FakeLibrary()
+        ..boostedTopics = []
+        ..history = [
+          video('Iran war explained', tags: ['iran', 'war', 'tehran']),
+        ];
+      await _withSession(library, _FakeWeb(), (session, _) async {
+        for (var page = 0; page < 3; page++) {
+          final cards = await session.nextPage();
+          expect(
+            cards.map(_provider).toList(),
+            [..._fullCycle, ..._fullCycle],
+          );
+          for (final round in [cards.take(12), cards.skip(12)]) {
+            expect(round.take(8).map(_kind), everyElement('browse'));
+            expect(round.skip(8).where((v) => _kind(v) == 'topic').length, 1);
+          }
+        }
+      });
+    });
+
+    test('one subject never takes more than 2 cards a round', () async {
+      for (final library in [
+        _FakeLibrary()..boostedTopics = ['astronomy'],
+        _FakeLibrary()
+          ..boostedTopics = []
+          ..history = [
+            for (var i = 0; i < 6; i++) video('Iran war part$i'),
+          ],
+      ]) {
+        await _withSession(library, _FakeWeb(), (session, _) async {
+          final cards = await session.nextPage();
+          for (final round in [cards.take(12), cards.skip(12)]) {
+            expect(
+              round.where((v) => _kind(v) == 'topic').length,
+              inInclusiveRange(1, 2),
+            );
+          }
+        });
+      }
+    });
+
+    test('a general video on the same subject counts for the limit', () {
+      final iran = FeedSubject({'iran', 'war'}, InterestTier.history);
+      final balance = FeedBalance(subjects: [iran], foundWith: {})
+        ..startRound();
+      for (final title in ['Iran today', 'War news']) {
+        expect(balance.hasRoomFor(video(title), isInterest: false), isTrue);
+        balance.count(video(title), isInterest: false);
+      }
+      expect(balance.hasRoomFor(video('In Iran'), isInterest: false), isFalse);
+      expect(balance.hasRoomFor(video('Jazz'), isInterest: false), isTrue);
+      balance.startRound();
+      expect(balance.hasRoomFor(video('In Iran'), isInterest: false), isTrue);
     });
 
     test('ends when every provider is out of videos', () async {

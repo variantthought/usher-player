@@ -9,6 +9,7 @@ import '../models/video_item.dart';
 import '../storage/local_library.dart';
 import 'ai_content_detector.dart';
 import 'source_health.dart';
+import 'feed_balance.dart';
 import 'word_families.dart';
 
 class LocalRecommendationService {
@@ -1238,45 +1239,64 @@ class LocalRecommendationService {
     int blockAPerProvider = 2,
     int maxPerChannel = favoriteChannelUploadLimit,
     bool Function(VideoItem item)? isEligible,
+    FeedBalance? balance,
+    Map<String, List<VideoItem>> boosted = const {},
   }) {
     final output = <VideoItem>[];
 
-    void takeFrom(
+    int takeFrom(
       List<Map<String, List<VideoItem>>> sources,
       String provider,
-      int count,
-    ) {
-      final queues = [
-        for (final source in sources) source[provider] ?? <VideoItem>[],
-      ];
+      int count, {
+      required bool isInterest,
+    }) {
       var taken = 0;
-      while (taken < count) {
-        final queue = queues.where((q) => q.isNotEmpty).firstOrNull;
-        if (queue == null) return;
-        final item = queue.removeAt(0);
-        if (isEligible != null && !isEligible(item)) continue;
-        final ids = videoIdentityKeys(item);
-        if (ids.any(seenVideoIds.contains)) continue;
-        final channels = _normalizedChannelKeys(item, favorites);
-        if (channels.any((k) => (channelCounts[k] ?? 0) >= maxPerChannel)) {
-          continue;
+      for (final (index, source) in sources.indexed) {
+        // ★ Favorite channels lead Block A and are not limited by subject.
+        final isLimited = balance != null && (isInterest || index > 0);
+        final queue = source[provider] ?? <VideoItem>[];
+        var i = 0;
+        while (taken < count && i < queue.length) {
+          final item = queue[i];
+          final ids = videoIdentityKeys(item);
+          final channels = _normalizedChannelKeys(item, favorites);
+          if ((isEligible != null && !isEligible(item)) ||
+              ids.any(seenVideoIds.contains) ||
+              channels.any((k) => (channelCounts[k] ?? 0) >= maxPerChannel)) {
+            queue.removeAt(i);
+            continue;
+          }
+          if (isLimited && !balance.hasRoomFor(item, isInterest: isInterest)) {
+            // Its subject had its share; the video waits for a later round.
+            i++;
+            continue;
+          }
+          queue.removeAt(i);
+          seenVideoIds.addAll(ids);
+          for (final k in channels) {
+            channelCounts[k] = (channelCounts[k] ?? 0) + 1;
+          }
+          if (isLimited) balance.count(item, isInterest: isInterest);
+          output.add(item);
+          taken++;
         }
-        seenVideoIds.addAll(ids);
-        for (final k in channels) {
-          channelCounts[k] = (channelCounts[k] ?? 0) + 1;
-        }
-        output.add(item);
-        taken++;
+        if (taken >= count) break;
       }
+      return taken;
     }
 
     for (var cycle = 0; cycle < cycles; cycle++) {
       final before = output.length;
+      balance?.startRound();
       for (final provider in _providerRotationOrder) {
-        takeFrom(blockA, provider, blockAPerProvider);
+        takeFrom(blockA, provider, blockAPerProvider, isInterest: false);
       }
       for (final provider in _providerRotationOrder) {
-        takeFrom(interest, provider, 1);
+        if ((balance?.needsBoosted ?? false) &&
+            takeFrom([boosted], provider, 1, isInterest: true) > 0) {
+          continue;
+        }
+        takeFrom(interest, provider, 1, isInterest: true);
       }
       if (output.length == before) break;
     }
@@ -1631,45 +1651,137 @@ class LocalRecommendationService {
     return topics;
   }
 
-  /// Separate searches for the Feed's Random Interest cards, taken from boosted
-  /// topics, bookmarks and watch history. Whole phrases come first; the single
-  /// words of longer phrases follow, for providers that find nothing for the
-  /// phrase.
-  ///
-  /// Each search maps to its Block A priority:
-  /// 0 for boosted topics, 1 for bookmarks, 2 for watch-history habits.
-  Map<String, int> deriveInterestTiers() {
+  /// The user's subjects for the "All" Feed, in the order they are served:
+  /// bookmarks, "👍 More My Kind", then watched videos. A subject watched only
+  /// once is a hint.
+  FeedInterests deriveInterests() {
     final suppression = _collectTasteSuppressionSets();
-    final channelTokens = <String>{
+    final interests = FeedInterests();
+
+    List<String> tokensOf(VideoItem item, {bool withTags = true}) {
+      final channelTokens = <String>{
+        ...suppression.blockedChannelTokens,
+        ..._tokenizeRaw(item.channelName),
+        for (final fav in library.favoriteChannels) ...{
+          ..._tokenizeRaw(fav.name),
+          ..._tokenizeRaw(fav.channelId),
+        },
+      };
+      return _extractSubjectTokens(
+        title: [item.title.trim(), if (withTags) ...item.tags].join(' '),
+        channelName: item.channelName,
+        globalChannelTokens: channelTokens,
+      )
+          .where((t) =>
+              !suppression.dislikedPhrases.contains(t) &&
+              !suppression.dislikedTokens.contains(t) &&
+              !suppression.blockedChannelNames.contains(t))
+          .toSet()
+          .toList();
+    }
+
+    bool isUsable(VideoItem item) {
+      final title = item.title.trim();
+      return title.isNotEmpty &&
+          !title.startsWith('http') &&
+          !_placeholderTitleRegex.hasMatch(title) &&
+          !library.isBlockedVideo(item);
+    }
+
+    // The two words of a video that say most: shared with the user's other
+    // videos first, then those the uploader also gave as tags.
+    List<String> phraseOf(VideoItem item, Map<String, int> shared) {
+      final tags = WordFamily.wordsOf(item.tags.join(' '));
+      final words = tokensOf(item, withTags: false);
+      int rank(String w) =>
+          (shared[w] ?? 0) * 2 + (tags.contains(w) ? 1 : 0);
+      final best = [...words]..sort((a, b) {
+          final byRank = rank(b).compareTo(rank(a));
+          return byRank != 0
+              ? byRank
+              : words.indexOf(a).compareTo(words.indexOf(b));
+        });
+      final chosen = best.take(2).toSet();
+      return words.where(chosen.contains).toList();
+    }
+
+    Map<String, int> countWords(Iterable<VideoItem> items) {
+      final counts = <String, int>{};
+      for (final item in items) {
+        for (final word in tokensOf(item)) {
+          counts[word] = (counts[word] ?? 0) + 1;
+        }
+      }
+      return counts;
+    }
+
+    final bookmarks = library.bookmarks.where(isUsable).take(12).toList();
+    final bookmarkWords = countWords(bookmarks);
+    for (final item in bookmarks) {
+      interests.add(phraseOf(item, bookmarkWords), InterestTier.bookmark);
+    }
+
+    final favoriteTokens = <String>{
       ...suppression.blockedChannelTokens,
       for (final fav in library.favoriteChannels) ...{
         ..._tokenizeRaw(fav.name),
         ..._tokenizeRaw(fav.channelId),
       },
     };
-    final boosted = _cleanBoostedTopics(suppression, channelTokens);
-    final boostedWords = {for (final words in boosted) ...words};
-
-    final phrases = <String, int>{};
-    for (final words in boosted) {
-      phrases.putIfAbsent(words.take(3).join(' '), () => 0);
-    }
-    for (final query in deriveLikesQueries()) {
-      final isBoosted = query.split(' ').every(boostedWords.contains);
-      phrases.putIfAbsent(query, () => isBoosted ? 0 : 1);
-    }
-    for (final query in deriveHabitQueries()) {
-      phrases.putIfAbsent(query, () => 2);
+    for (final words in _cleanBoostedTopics(suppression, favoriteTokens)) {
+      interests.add(words.take(3).toList(), InterestTier.boosted);
     }
 
-    final tiers = Map<String, int>.of(phrases);
-    phrases.forEach((phrase, tier) {
-      for (final word in phrase.split(' ')) {
-        tiers.putIfAbsent(word, () => tier);
+    final watched = library.history.where(isUsable).take(15).toList();
+    final watchedWords = countWords(watched);
+    final repeated = watchedWords.entries.where((e) => e.value >= 2).toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final repeatedWords = {for (final e in repeated) e.key};
+    final wordsPerVideo = [for (final item in watched) tokensOf(item)];
+    for (final entry in repeated.take(4)) {
+      // With the word it comes with most: "iran war" and not only "war".
+      final together = <String, int>{};
+      for (final words in wordsPerVideo.where((w) => w.contains(entry.key))) {
+        for (final other in words) {
+          if (other != entry.key && repeatedWords.contains(other)) {
+            together[other] = (together[other] ?? 0) + 1;
+          }
+        }
       }
-    });
-    return Map.fromEntries(tiers.entries.take(16));
+      final partners = together.entries.where((e) => e.value >= 2).toList()
+        ..sort((a, b) => b.value.compareTo(a.value));
+      interests.add(
+        [entry.key, if (partners.isNotEmpty) partners.first.key],
+        InterestTier.history,
+      );
+    }
+    for (final item in watched.take(5)) {
+      final words = tokensOf(item, withTags: false);
+      if (words.any(repeatedWords.contains)) continue;
+      interests.add(
+        phraseOf(item, const {}),
+        InterestTier.history,
+        isHint: true,
+        relatedWords: words.take(4),
+      );
+    }
+
+    interests.addSingleWords();
+    return interests;
   }
+
+  /// What YouTube is asked for as "new things" when its trending list does not
+  /// answer. Not a subject of the user, which has its own place.
+  static String _newThingsQuery() =>
+      _sciencePresetsByLang[resolvedDeviceLanguage()] ??
+      _defaultFallbackQuery;
+
+  /// The searches of [deriveInterests] with their place: 0 for bookmarks, 1 for
+  /// boosted topics, 2 for watched videos.
+  Map<String, int> deriveInterestTiers() => {
+        for (final entry in deriveInterests().queries.entries)
+          entry.key: entry.value.tier.index,
+      };
 
   /// Tier 3: Derives clean topic queries from explicit `boostedTopics` and
   /// saved `bookmarks`, suppressing any overlap with `dislikedTopics` or `blockedChannels`.
@@ -4517,7 +4629,9 @@ class FeedCycleSession {
   final Map<String, _FeedCursor> _cursors = {};
   final Map<String, int> _queryTurns = {};
   final List<String> _interestQueries = [];
-  final Map<String, int> _queryTiers = {};
+  final Map<String, FeedSubject> _querySubjects = {};
+  final Map<String, FeedSubject> _foundWith = {};
+  List<FeedSubject> _subjects = const [];
   bool _started = false;
 
   FeedCycleSession._(
@@ -4532,7 +4646,7 @@ class FeedCycleSession {
         _fetchExtraTier2 = fetchExtraTier2,
         _isAllowed = isAllowed,
         _random = random,
-        _youTubeFallbackQuery = _service.deriveQueryFromHistory();
+        _youTubeFallbackQuery = LocalRecommendationService._newThingsQuery();
 
   LocalLibrary get _library => _service.library;
 
@@ -4569,6 +4683,8 @@ class FeedCycleSession {
       cycles: _cyclesForPage(),
       favorites: _library.favoriteChannels,
       isEligible: isEligible,
+      balance: FeedBalance(subjects: _subjects, foundWith: _foundWith),
+      boosted: _topicTiers[InterestTier.boosted.index],
     );
   }
 
@@ -4635,10 +4751,11 @@ class FeedCycleSession {
 
   /// Adds topics the user liked or watched since the last page.
   void _syncInterestQueries() {
-    final tiers = _service.deriveInterestTiers();
-    _queryTiers.addAll(tiers);
+    final interests = _service.deriveInterests();
+    _subjects = interests.subjects;
+    _querySubjects.addAll(interests.queries);
     final added =
-        tiers.keys.where((q) => !_interestQueries.contains(q)).toList();
+        interests.queries.keys.where((q) => !_interestQueries.contains(q)).toList();
     final phrases = added.where((q) => q.contains(' ')).toList()
       ..shuffle(_random);
     final words = added.where((q) => !q.contains(' ')).toList()
@@ -4723,21 +4840,22 @@ class FeedCycleSession {
       final requests = <({String provider, String query})>[];
       for (final provider in _enabledProviders) {
         final topics = usable(_randomTopics, provider);
-        final needsDiscovery =
-            topics + usable(_randomDiscovery, provider) < _minPool;
+        // Always at hand, because one subject may not fill the page.
+        final needsDiscovery = usable(_randomDiscovery, provider) < _minPool;
         if (needsDiscovery && !_cursor(provider, '').isDry) {
           requests.add((provider: provider, query: ''));
         }
 
         // Also search when Block A would reach a lower tier although a higher
         // one still has pages left.
+        if (_openQueries(provider).isEmpty) continue;
         final openTier = _highestOpenTier(provider);
-        if (openTier == null) continue;
         var ready = usable(_favorites, provider);
-        for (final tier in _topicTiers.take(openTier + 1)) {
+        for (final tier in _topicTiers.take((openTier ?? -1) + 1)) {
           ready += usable(tier, provider);
         }
-        if (topics < _minPool || ready < _blockACardsPerPage) {
+        if (topics < _minPool ||
+            (openTier != null && ready < _blockACardsPerPage)) {
           for (final query in _nextQueries(provider)) {
             requests.add((provider: provider, query: query));
           }
@@ -4780,7 +4898,13 @@ class FeedCycleSession {
           _pool(_discovery, provider).addAll(items);
           _pool(_randomDiscovery, provider).addAll([...items]..shuffle(_random));
         } else {
-          _pool(_topicTiers[_queryTiers[query] ?? 2], provider).addAll(items);
+          final subject = _querySubjects[query]!;
+          for (final item in items) {
+            _foundWith.putIfAbsent(item.originalUrl, () => subject);
+          }
+          if (!subject.isHint) {
+            _pool(_topicTiers[subject.tier.index], provider).addAll(items);
+          }
           _pool(topicBatches, provider).addAll(items);
         }
       }
@@ -4800,8 +4924,12 @@ class FeedCycleSession {
     }
   }
 
+  /// Leaves out hints, which never enter Block A.
   int? _highestOpenTier(String provider) {
-    final tiers = [for (final q in _openQueries(provider)) _queryTiers[q] ?? 2];
+    final tiers = [
+      for (final q in _openQueries(provider))
+        if (!_querySubjects[q]!.isHint) _querySubjects[q]!.tier.index,
+    ];
     return tiers.isEmpty ? null : tiers.reduce(min);
   }
 
@@ -4818,11 +4946,17 @@ class FeedCycleSession {
   List<String> _rotatedQueries(String provider) {
     final open = _openQueries(provider);
     if (open.length <= _queriesPerRound) return open;
-    final turn = _queryTurns[provider] ?? 0;
+    // Each provider starts with another subject.
+    final turn =
+        _queryTurns[provider] ?? _browseProviders.indexOf(provider);
     _queryTurns[provider] = turn + 1;
     final tier = _highestOpenTier(provider);
-    final top = open.where((q) => (_queryTiers[q] ?? 2) == tier).toList();
-    final first = top[turn % top.length];
+    final top = open.where((q) {
+      final subject = _querySubjects[q]!;
+      return !subject.isHint && subject.tier.index == tier;
+    }).toList();
+    final first = (top.isEmpty ? open : top)[
+        turn % (top.isEmpty ? open : top).length];
     final others = open.where((q) => q != first).toList();
     return [first, others[turn % others.length]];
   }
