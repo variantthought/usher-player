@@ -31,3 +31,17 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A app
           git diff --cached --quiet || { git commit -qm "Usher Web from ${GITHUB_SHA::7}"; git push; }
+      - name: Second copy for usherplayer.com
+        run: |
+          # Same build, opened at the main address instead of /usher-player/app/.
+          # Cloudflare Pages publishes the web-domain branch.
+          rm -rf domain && cp -r site/app domain
+          find domain -name index.html -exec sed -i 's#<base href="/usher-player/app/">#<base href="/">#' {} +
+          test "$(grep -rl '<base href="/">' domain --include=index.html | wc -l)" = 4
+          cd domain
+          git init -q -b web-domain
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -qm "Usher Web for usherplayer.com from ${GITHUB_SHA::7}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" web-domain
