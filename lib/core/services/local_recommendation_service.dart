@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'dart:ui' show PlatformDispatcher;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:http/http.dart' as http;
 import '../../providers/odysee_provider.dart';
 import '../../router/player_router.dart';
@@ -2340,6 +2341,83 @@ class LocalRecommendationService {
     return false;
   }
 
+  /// A web page may not read YouTube's own channel lists, so the web player
+  /// asks the helper sites that also serve its YouTube search.
+  @visibleForTesting
+  static bool needsHelperForYouTubeChannels = kIsWeb;
+
+  static const int _channelsPerHelperRequest = 20;
+
+  static final RegExp _youTubeChannelIdRegex =
+      RegExp(r'^UC[a-zA-Z0-9_-]{22}$');
+
+  bool _isYouTubeChannel(FavoriteChannel c) =>
+      c.platform == VideoPlatform.youtube &&
+      c.instanceHost != 'archive.org' &&
+      _youTubeChannelIdRegex.hasMatch(c.channelId.trim());
+
+  /// The newest uploads of [channels] by channel ID. Channels the helper sites
+  /// do not know yet are left out.
+  Future<Map<String, List<VideoItem>>> _fetchYouTubeUploadsFromHelperSites(
+    List<FavoriteChannel> channels,
+  ) async {
+    final ids = {for (final c in channels) c.channelId.trim()}.toList();
+    final batches = await Future.wait([
+      for (var i = 0; i < ids.length; i += _channelsPerHelperRequest)
+        _guardProvider(
+          () => _firstNonEmpty([
+            for (final base in _pipedInstances)
+              _fetchPipedChannelFeed(
+                base,
+                ids.skip(i).take(_channelsPerHelperRequest).join(','),
+              ),
+          ]),
+          timeout: const Duration(seconds: 7),
+        ),
+    ]);
+    final byChannel = <String, List<VideoItem>>{};
+    for (final item in batches.expand((b) => b)) {
+      final id = item.channelId;
+      if (id != null) byChannel.putIfAbsent(id, () => []).add(item);
+    }
+    return byChannel;
+  }
+
+  Future<List<VideoItem>> _fetchPipedChannelFeed(
+    String base,
+    String channelIds,
+  ) async {
+    try {
+      final res = await http
+          .get(
+            Uri.parse('$base/feed/unauthenticated?channels=$channelIds'),
+            headers: _headers,
+          )
+          .timeout(const Duration(seconds: 6));
+      if (res.statusCode != 200) return const [];
+      final decoded = jsonDecode(res.body);
+      if (decoded is! List) return const [];
+      final videos = library.includeShorts
+          ? decoded
+          : decoded.where((v) => v is Map && v['isShort'] != true).toList();
+      return _parsePipedVideoList(videos, limit: videos.length);
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Finds uploads of a channel the helper sites do not follow yet.
+  Future<List<VideoItem>> _searchYouTubeChannelByName(
+    FavoriteChannel channel,
+  ) async {
+    final found = await _firstNonEmpty([
+      for (final base in _pipedInstances) _queryPipedMirror(base, channel.name),
+    ]);
+    return found
+        .where((v) => v.channelId == channel.channelId.trim())
+        .toList();
+  }
+
   Future<List<VideoItem>> _fetchFavoriteChannelUploads(
     String normalizedFilter,
   ) async {
@@ -2355,11 +2433,19 @@ class LocalRecommendationService {
     }
     if (favorites.isEmpty) return const [];
 
+    final fromHelperSites = needsHelperForYouTubeChannels
+        ? _fetchYouTubeUploadsFromHelperSites(
+            favorites.where(_isYouTubeChannel).toList(),
+          )
+        : Future.value(const <String, List<VideoItem>>{});
     final perChannelLists = await Future.wait(
       favorites.map(
         (c) => _guardProvider(
-          () => _fetchUploadsForChannel(c),
-          timeout: const Duration(seconds: 10),
+          () async => needsHelperForYouTubeChannels && _isYouTubeChannel(c)
+              ? (await fromHelperSites)[c.channelId.trim()] ??
+                  await _searchYouTubeChannelByName(c)
+              : await _fetchUploadsForChannel(c),
+          timeout: const Duration(seconds: 12),
         ),
       ),
     );
