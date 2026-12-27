@@ -773,9 +773,9 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   }
 
   Future<void> _handleMoreMyKind(VideoItem item) async {
-    final keywords = _recommendationService.extractTopicKeywordsForVideo(item);
-    if (keywords.isNotEmpty) {
-      await widget.library.boostTopics(keywords);
+    final topic = _recommendationService.extractTopicPhraseForVideo(item);
+    if (topic.isNotEmpty) {
+      await widget.library.boostTopics([topic]);
     }
     if (!mounted) return;
     setState(() => _boostedUrls.add(item.originalUrl));
@@ -784,8 +784,8 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          keywords.isNotEmpty
-              ? 'Boosted topics: ${keywords.take(3).join(', ')}'
+          topic.isNotEmpty
+              ? 'More My Kind: $topic'
               : 'Saved taste preference for future Feed refreshes',
         ),
         duration: const Duration(seconds: 2),
@@ -879,6 +879,10 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     final keys = LocalRecommendationService.videoIdentityKeys(item);
     if (!widget.library.markShownInFeed(keys, since: _feedStartedAt)) {
       return;
+    }
+    final reason = _feedCycle?.reasonFor(item);
+    if (reason != null && reason.sources.isNotEmpty) {
+      widget.library.markHistoryCardShown(reason.sources);
     }
     _feedMemorySaveTimer?.cancel();
     _feedMemorySaveTimer = Timer(const Duration(seconds: 2), _saveFeedMemory);
@@ -1140,7 +1144,9 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                         Expanded(
                           child: Text(
                             _activeSearchQuery.isEmpty
-                                ? 'Suggested from local history: "$_activeTopicLabel"'
+                                ? (_feedCycle != null
+                                    ? 'Your favorites first, then your topics'
+                                    : 'Suggested from local history: "$_activeTopicLabel"')
                                 : 'Results for: $_activeTopicLabel',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -1225,6 +1231,13 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                             child: LayoutBuilder(
                               builder: (context, constraints) {
                                 final maxWidth = constraints.maxWidth;
+                                final lastFavorite =
+                                    _feedCycle?.lastFavoriteUrl;
+                                final favoritesEnd = lastFavorite == null
+                                    ? -1
+                                    : _items.indexWhere(
+                                        (v) => v.originalUrl == lastFavorite,
+                                      );
                                 if (maxWidth < 600) {
                                   return ListView.builder(
                                     padding: const EdgeInsets.fromLTRB(
@@ -1239,7 +1252,16 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                                       if (index >= _items.length) {
                                         return _buildLoadMoreFooter();
                                       }
-                                      return _buildVideoCard(_items[index]);
+                                      final card =
+                                          _buildVideoCard(_items[index]);
+                                      return index == favoritesEnd
+                                          ? Column(
+                                              children: [
+                                                card,
+                                                _buildUpToDateLine(),
+                                              ],
+                                            )
+                                          : card;
                                     },
                                   );
                                 }
@@ -1261,7 +1283,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                                             (crossAxisCount - 1)) /
                                     crossAxisCount;
                                 final mainAxisExtent =
-                                    (cardWidth * 9 / 16) + 150.0;
+                                    (cardWidth * 9 / 16) + 168.0;
 
                                 return Center(
                                   child: ConstrainedBox(
@@ -1270,34 +1292,50 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                                     ),
                                     child: CustomScrollView(
                                       slivers: [
-                                        SliverPadding(
-                                          padding: EdgeInsets.fromLTRB(
-                                            horizontalPadding,
-                                            8,
-                                            horizontalPadding,
-                                            _showLoadMoreFooter ? 8 : 20,
+                                        for (final (:from, :to) in [
+                                          if (favoritesEnd >= 0)
+                                            (from: 0, to: favoritesEnd + 1),
+                                          (
+                                            from: favoritesEnd + 1,
+                                            to: _items.length,
                                           ),
-                                          sliver: SliverGrid(
-                                            gridDelegate:
-                                                SliverGridDelegateWithFixedCrossAxisCount(
-                                              crossAxisCount: crossAxisCount,
-                                              crossAxisSpacing:
-                                                  crossAxisSpacing,
-                                              mainAxisSpacing: mainAxisSpacing,
-                                              mainAxisExtent: mainAxisExtent,
+                                        ]) ...[
+                                          if (from > 0)
+                                            SliverToBoxAdapter(
+                                              child: _buildUpToDateLine(),
                                             ),
-                                            delegate:
-                                                SliverChildBuilderDelegate(
-                                              (context, index) {
-                                                return _buildVideoCard(
-                                                  _items[index],
+                                          SliverPadding(
+                                            padding: EdgeInsets.fromLTRB(
+                                              horizontalPadding,
+                                              from > 0 ? 0 : 8,
+                                              horizontalPadding,
+                                              _showLoadMoreFooter ||
+                                                      to < _items.length
+                                                  ? 8
+                                                  : 20,
+                                            ),
+                                            sliver: SliverGrid(
+                                              gridDelegate:
+                                                  SliverGridDelegateWithFixedCrossAxisCount(
+                                                crossAxisCount: crossAxisCount,
+                                                crossAxisSpacing:
+                                                    crossAxisSpacing,
+                                                mainAxisSpacing:
+                                                    mainAxisSpacing,
+                                                mainAxisExtent: mainAxisExtent,
+                                              ),
+                                              delegate:
+                                                  SliverChildBuilderDelegate(
+                                                (context, index) =>
+                                                    _buildVideoCard(
+                                                  _items[from + index],
                                                   isGridCard: true,
-                                                );
-                                              },
-                                              childCount: _items.length,
+                                                ),
+                                                childCount: to - from,
+                                              ),
                                             ),
                                           ),
-                                        ),
+                                        ],
                                         if (_showLoadMoreFooter)
                                           SliverToBoxAdapter(
                                             child: _buildLoadMoreFooter(),
@@ -1334,6 +1372,26 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     );
   }
 
+  Widget _buildUpToDateLine() {
+    const line = Expanded(child: Divider(color: Colors.white24));
+    return const Padding(
+      padding: EdgeInsets.fromLTRB(4, 4, 4, 14),
+      child: Row(
+        children: [
+          line,
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: 10),
+            child: Text(
+              'You are up to date with your favorites',
+              style: TextStyle(color: Colors.white70, fontSize: 12.5),
+            ),
+          ),
+          line,
+        ],
+      ),
+    );
+  }
+
   Widget _buildVideoCard(VideoItem item, {bool isGridCard = false}) {
     _rememberShown(item);
     final badge = _badgeStyle(item);
@@ -1346,6 +1404,9 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     final isFavoriteChannel = widget.library.isFavoriteVideo(item);
     final thumbUrl = item.thumbnailUrl?.trim() ?? '';
     final channelText = item.channelName.trim();
+    final reason = _activeSearchQuery.isEmpty
+        ? _feedCycle?.reasonFor(item)?.text
+        : null;
 
     return Card(
       color: const Color(0xFF1A1A1A),
@@ -1564,6 +1625,19 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                             ],
                           ],
                         ),
+                        if (reason != null) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            reason,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white54,
+                              fontSize: 11.5,
+                              fontStyle: FontStyle.italic,
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),

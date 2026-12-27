@@ -58,6 +58,35 @@ class OdyseeProvider {
     return _executeClaimSearch(params, maxItems: limit);
   }
 
+  /// Trending videos of the last 30 days, in [languages] when given.
+  Future<List<VideoItem>> fetchPopular({
+    int limit = 10,
+    int page = 1,
+    List<String> languages = const [],
+  }) async {
+    final now = DateTime.now();
+    final since = now.subtract(const Duration(days: 30));
+    final items = await _executeClaimSearch(
+      {
+        'page': page,
+        'page_size': limit,
+        'claim_type': const ['stream'],
+        'stream_types': const ['video'],
+        'order_by': const ['trending_mixed'],
+        'release_time': '>${since.millisecondsSinceEpoch ~/ 60000 * 60}',
+        if (languages.isNotEmpty) 'any_languages': languages,
+        'not_tags': const ['mature', 'nsfw', 'porn', 'xxx', 'sex'],
+        'has_source': true,
+        'no_totals': true,
+      },
+      maxItems: limit,
+    );
+    final latest = now.subtract(newUploadHold);
+    return items
+        .where((v) => v.publishedAt?.isBefore(latest) ?? true)
+        .toList();
+  }
+
   /// Searches Odysee videos by keyword, sorted newest-first by release_time.
   Future<List<VideoItem>> searchVideos(
     String query, {
