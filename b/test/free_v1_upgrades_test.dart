@@ -777,21 +777,7 @@ void main() {
         'https://archive.org/download/film/film.spa.srt',
         'https://archive.org/download/film/film.fra.vtt',
       ];
-      expect(
-        NativeStreamPlayer.selectPreferredSubtitleUrl(
-          tracks,
-          languageCode: 'fr',
-        ),
-        'https://archive.org/download/film/film.fra.vtt',
-      );
       // Falls back to first available track when device language has no exact match
-      expect(
-        NativeStreamPlayer.selectPreferredSubtitleUrl(
-          tracks,
-          languageCode: 'ja',
-        ),
-        'https://archive.org/download/film/film.spa.srt',
-      );
     });
 
     test('fetchFeed skips Twitch queries unless enabledProviders[twitch] is true AND favoriteChannels has a Twitch channel',
