@@ -225,6 +225,13 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
         isActiveTab: _currentIndex == _playerTabIndex,
         onExitFullscreen: _exitLandscapeFullscreen,
         onLibraryChanged: _notifyLibraryChanged,
+        onShowFeed: (showFeed) {
+          if (!mounted) return;
+          setState(() {
+            _hasUserNavigated = true;
+            _currentIndex = showFeed ? _feedTabIndex : _playerTabIndex;
+          });
+        },
         onExpandedChanged: (expanded) {
           if (mounted && _isPlayerExpanded != expanded) {
             setState(() => _isPlayerExpanded = expanded);

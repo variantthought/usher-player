@@ -53,6 +53,9 @@ class UnifiedPlayerScreen extends StatefulWidget {
   final VoidCallback? onLibraryChanged;
   final ValueChanged<bool>? onExpandedChanged;
 
+  /// After "Not Today": true goes to the Feed, false (Undo) comes back here.
+  final ValueChanged<bool>? onShowFeed;
+
   const UnifiedPlayerScreen({
     super.key,
     this.initialUrl,
@@ -63,6 +66,7 @@ class UnifiedPlayerScreen extends StatefulWidget {
     this.onExitFullscreen,
     this.onLibraryChanged,
     this.onExpandedChanged,
+    this.onShowFeed,
   });
 
   @override
@@ -1778,6 +1782,81 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       const SnackBar(
         content: Text('Channel blocked'),
         duration: Duration(seconds: 2),
+      ),
+    );
+  }
+
+  /// Closes the video and empties the Player.
+  void _closeVideo() {
+    // Anything still loading for this video is no longer wanted.
+    _loadNonce++;
+    setState(() {
+      _urlController.clear();
+      _isPlaying = false;
+      _loadedUrl = '';
+      _activeRoute = null;
+      _resolvedStreamUrl = null;
+      _peerTubeEmbedUrl = null;
+      _archiveEmbedUrl = null;
+      _pendingFallbackPeerTubeEmbedUrl = null;
+      _pendingFallbackArchiveEmbedUrl = null;
+      _restrictionTitle = null;
+      _restrictionMessage = null;
+      _restrictionUrl = null;
+      _isUnsupportedLink = false;
+      _isResolving = false;
+      _isBoostedCurrentVideo = false;
+      _isPossibleAi = false;
+      _stopAiPillPulse();
+    });
+  }
+
+  /// Closes the video, goes back to the Feed and keeps the video out of it
+  /// until tomorrow, without touching tastes.
+  Future<void> _handleNotTodayCurrentVideo() async {
+    final lib = widget.library;
+    final route = _activeRoute;
+    if (lib == null || route == null) return;
+    final seed = _loadedSeedItem;
+    final loadedUrl = _loadedUrl;
+    final current = _buildCurrentVideoItem(
+      _historyRoute ?? route,
+      title: _resolvedTitle,
+      channelName: _resolvedChannelName,
+      channelId: _resolvedChannelId,
+      thumbnailUrl: _resolvedThumbnailUrl,
+      instanceHost: _resolvedInstanceHost,
+    );
+    // The Feed may know the video by another address than the Player.
+    final keys = {
+      ...LocalRecommendationService.videoIdentityKeys(current),
+      if (seed != null) ...LocalRecommendationService.videoIdentityKeys(seed),
+    };
+    _closeVideo();
+    try {
+      await lib.hideForToday(keys);
+    } catch (_) {}
+    if (!mounted) return;
+    widget.onLibraryChanged?.call();
+    widget.onShowFeed?.call(true);
+
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: const Text('Not today. It may come back another day.'),
+        duration: const Duration(seconds: 5),
+        persist: false,
+        action: SnackBarAction(
+          label: 'Undo',
+          onPressed: () {
+            unawaited(lib.undoHideForToday(keys).catchError((_) {}));
+            if (!mounted) return;
+            widget.onShowFeed?.call(false);
+            _urlController.text = loadedUrl;
+            _loadUrl(loadedUrl, seedItem: seed);
+          },
+        ),
       ),
     );
   }
@@ -3514,29 +3593,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                                         color: Colors.white54,
                                         size: 19,
                                       ),
-                                      onPressed: () {
-                                        setState(() {
-                                          _urlController.clear();
-                                          _isPlaying = false;
-                                          _loadedUrl = '';
-                                          _activeRoute = null;
-                                          _resolvedStreamUrl = null;
-                                          _peerTubeEmbedUrl = null;
-                                          _archiveEmbedUrl = null;
-                                          _pendingFallbackPeerTubeEmbedUrl =
-                                              null;
-                                          _pendingFallbackArchiveEmbedUrl =
-                                              null;
-                                          _restrictionTitle = null;
-                                          _restrictionMessage = null;
-                                          _restrictionUrl = null;
-                                          _isUnsupportedLink = false;
-                                          _isResolving = false;
-                                          _isBoostedCurrentVideo = false;
-                                          _isPossibleAi = false;
-                                          _stopAiPillPulse();
-                                        });
-                                      },
+                                      onPressed: _closeVideo,
                                     ),
                                 ],
                               ),
@@ -3782,6 +3839,32 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                                   ),
                                   child: const Text(
                                     "👎 Don't Like",
+                                    style: TextStyle(
+                                      color: Colors.white70,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                OutlinedButton(
+                                  onPressed: _handleNotTodayCurrentVideo,
+                                  style: OutlinedButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 6,
+                                    ),
+                                    side: const BorderSide(
+                                      color: Colors.white24,
+                                    ),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                  ),
+                                  child: const Text(
+                                    '👋 Not Today',
                                     style: TextStyle(
                                       color: Colors.white70,
                                       fontSize: 12,
