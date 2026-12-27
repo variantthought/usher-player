@@ -1708,18 +1708,25 @@ class LocalRecommendationService {
 
   /// Whether [item] holds every word of [query], so "red car" never brings a
   /// video about something else red.
-  static bool holdsAllWords(VideoItem item, String query) =>
-      _heldWords(item, WordFamily.wordsOf(_plain(query))) ==
-      WordFamily.wordsOf(_plain(query)).length;
+  static bool holdsAllWords(
+    VideoItem item,
+    String query, {
+    bool withDescription = true,
+  }) {
+    final words = WordFamily.wordsOf(_plain(query));
+    return _heldWords(item, words, withDescription: withDescription) ==
+        words.length;
+  }
 
   static int _heldWords(
     VideoItem item,
     Set<String> words, {
     bool withChannel = false,
+    bool withDescription = true,
   }) {
     final text = _plain([
       item.title,
-      item.description ?? '',
+      if (withDescription) item.description ?? '',
       ...item.tags,
       if (withChannel) ...[item.channelName, item.channelId ?? ''],
     ].join(' '));
@@ -4837,6 +4844,9 @@ class _FeedCursor {
 class _FeedPool {
   final List<VideoItem> fresh = [];
   final List<VideoItem> shown = [];
+
+  /// Videos that only mention the topic, the last choice.
+  final List<VideoItem> mentions = [];
 }
 
 /// The turn of one topic: 2 cards, possibly from two sites.
@@ -4954,7 +4964,7 @@ class FeedCycleSession {
         items.any((v) => _isUsable(v, isEligible));
     return isAny(_favorites) ||
         isAny(_laterFavorites) ||
-        _pools.values.any((p) => isAny(p.fresh) || isAny(p.shown)) ||
+        _pools.values.any((p) => isAny(p.fresh) || isAny(p.shown) || isAny(p.mentions)) ||
         _enabledSites.any(
           (site) =>
               !_cursor('$site|').isDry ||
@@ -5209,6 +5219,7 @@ class FeedCycleSession {
             );
         var taken = _take(pool.fresh, count, cards, reason: reason);
         taken += _take(pool.shown, count - taken, cards, reason: reason);
+        taken += _take(pool.mentions, count - taken, cards, reason: reason);
         if (taken > 0) usedNow.add(subject.key);
         turn.left -= taken;
         if (taken < count) {
@@ -5240,12 +5251,18 @@ class FeedCycleSession {
       if (open.isEmpty) return;
       final query = open.first;
       final items = await _fetchPage(site, query);
-      _store(
-        pool,
-        items
-            .where((v) => LocalRecommendationService.holdsAllWords(v, query))
-            .toList(),
-      );
+      final matching = items
+          .where((v) => LocalRecommendationService.holdsAllWords(v, query))
+          .toList();
+      // A video that names the topic in its title or tags is about it; one that
+      // only mentions it in the description comes after.
+      bool isAbout(VideoItem v) => LocalRecommendationService.holdsAllWords(
+            v,
+            query,
+            withDescription: false,
+          );
+      _store(pool, matching.where(isAbout).toList());
+      pool.mentions.addAll(matching.where((v) => !isAbout(v)));
     }
   }
 

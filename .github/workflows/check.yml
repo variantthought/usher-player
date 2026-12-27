@@ -12,9 +12,15 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
-      - run: cd w && flutter pub get && flutter build web --no-web-resources-cdn
-      - run: pip install playwright && playwright install --with-deps chromium
-      - run: mkdir shots && (python3 -m http.server 8080 -d w/build/web >/dev/null 2>&1 &) && sleep 2 && python3 shot.py usher_local_library_v1
+      - run: cd w && flutter pub get && flutter analyze --no-fatal-infos --no-fatal-warnings
+      - if: always()
+        run: cd w && flutter test
+      - if: always()
+        run: cd w && flutter build web --no-web-resources-cdn
+      - if: always()
+        run: pip install playwright && playwright install --with-deps chromium
+      - if: always()
+        run: mkdir shots && (python3 -m http.server 8080 -d w/build/web >/dev/null 2>&1 &) && sleep 2 && python3 shot.py usher_local_library_v1
       - if: always()
         run: |
           pip install pillow
