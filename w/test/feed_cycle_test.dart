@@ -24,6 +24,12 @@ class _FakeLibrary extends LocalLibrary {
   List<FavoriteChannel> favoriteChannels = [];
   @override
   bool hideWatchedInFeed = false;
+
+  /// Whether the videos in [history] were watched in the last 24 hours.
+  bool watchedToday = true;
+
+  @override
+  bool wasWatchedToday(VideoItem item, {DateTime? now}) => watchedToday;
   @override
   bool includeShorts = true;
   Set<String> disabled = {'twitch'};
@@ -65,7 +71,7 @@ class _FakeWeb {
     final q = r.url.queryParameters;
     if (host == 'yewtu.be' || (hasBackupMirror && host == _backupMirror)) {
       if (dry.contains('youtube')) return http.Response('[]', 200);
-      if (r.url.path.endsWith('/trending')) return http.Response('[]', 200);
+      if (!r.url.path.endsWith('/search')) return http.Response('[]', 200);
       final page = youTubeIgnoresPage && host == 'yewtu.be' ? 1 : int.parse(q['page']!);
       final kind = q['sort_by'] == 'upload_date' ? 'browse' : 'topic';
       calls.add('youtube|$kind|${q['q']}|${q['page']}');
@@ -74,7 +80,7 @@ class _FakeWeb {
           {
             'type': 'video',
             'videoId': _youTubeId('$kind-${q['q']}-$page-$i'),
-            'title': '$kind clip $page $i',
+            'title': '$kind ${q['q']} clip $page $i',
             'author': 'YT $kind ${q['q']} $page $i',
             'authorId': 'UC$kind${q['q']}$page$i',
             'lengthSeconds': 600,
@@ -91,7 +97,7 @@ class _FakeWeb {
           for (var i = 0; i < videosPerPage; i++)
             {
               'uuid': 'u-$query-${q['start']}-$i',
-              'name': '$kind clip',
+              'name': '$kind $query clip',
               'url': 'https://pt.example/w/u-$query-${q['start']}-$i',
               'channel': {
                 'name': 'pt $query ${q['start']} $i',
@@ -119,7 +125,7 @@ class _FakeWeb {
               {
                 'name': 'v$query${p['page']}x$i',
                 'claim_id': 'c$query${p['page']}x$i',
-                'value': {'title': '$kind clip'},
+                'value': {'title': '$kind $query clip'},
                 // No channel: anonymous uploads are not one channel either.
               },
           ],
@@ -133,7 +139,7 @@ class _FakeWeb {
         });
       }
       final query = q['q']!;
-      final kind = query == 'mediatype:(movies)' ? 'browse' : 'topic';
+      final kind = query.startsWith('mediatype:') ? 'browse' : 'topic';
       calls.add('archive|$kind|$query|${q['page']}');
       if (kind == 'topic' && noTopics.contains('archive')) {
         return _json({
@@ -147,7 +153,7 @@ class _FakeWeb {
             for (var i = 0; i < videosPerPage; i++)
               {
                 'identifier': 'ia${query.hashCode}-${q['page']}-$i',
-                'title': '$kind clip',
+                'title': '$kind $query clip',
               },
           ],
         },
@@ -221,11 +227,24 @@ String _provider(VideoItem v) =>
 
 String _kind(VideoItem v) => v.title.split(' ').first;
 
+const _sites = ['youtube', 'peertube', 'odysee', 'archive'];
+
 const _fullCycle = [
   'youtube', 'youtube', 'peertube', 'peertube', //
   'odysee', 'odysee', 'archive', 'archive',
   'youtube', 'peertube', 'odysee', 'archive',
 ];
+
+/// [count] ★ Favorite YouTube channels.
+List<FavoriteChannel> _channels(int count) => [
+      for (var i = 0; i < count; i++)
+        FavoriteChannel(
+          id: 'fav$i',
+          name: 'Fav UC${'$i'.padLeft(22, 'a')}',
+          channelId: 'UC${'$i'.padLeft(22, 'a')}',
+          platform: VideoPlatform.youtube,
+        ),
+    ];
 
 Future<void> _withSession(
   _FakeLibrary library,
@@ -254,17 +273,18 @@ void main() {
         final feed = <VideoItem>[];
         for (var page = 0; page < 6; page++) {
           final cards = await session.nextPage();
+          expect(cards.length, 24, reason: 'page $page');
           expect(
-            cards.map(_provider).toList(),
-            [..._fullCycle, ..._fullCycle],
-            reason: 'page $page',
+            cards.skip(8).take(4).map(_provider).toList(),
+            _sites,
           );
           feed.addAll(cards);
         }
-        // Three subjects of 2 cards each; new things take the other places.
-        for (var i = 0; i < feed.length; i += 12) {
-          final topics = feed.skip(i).take(12).where((v) => _kind(v) == 'topic');
-          expect(topics.length, inInclusiveRange(3, 6), reason: 'round $i');
+        for (var step = 0; step < feed.length; step += 12) {
+          final cards = feed.sublist(step, step + 12);
+          // 3 topics with 2 cards each; popular videos fill the rest.
+          expect(cards.take(8).where((v) => _kind(v) == 'topic').length, 6);
+          expect(cards.skip(8).map(_kind), everyElement('browse'));
         }
         _expectNoRepeats(feed);
         expect(session.hasMore, isTrue);
@@ -335,13 +355,13 @@ void main() {
       });
     });
 
-    test('skips dry providers without filling their place', () async {
+    test('a site with nothing leaves its places to the others', () async {
       final web = _FakeWeb(dry: {'odysee'});
       await _withSession(_FakeLibrary(), web, (session, _) async {
-        final cycle = _fullCycle.where((p) => p != 'odysee').toList();
         for (var page = 0; page < 3; page++) {
           final cards = await session.nextPage();
-          expect(cards.map(_provider).toList(), [...cycle, ...cycle]);
+          expect(cards.length, 24);
+          expect(cards.map(_provider), isNot(contains('odysee')));
         }
       });
     });
@@ -412,63 +432,12 @@ void main() {
       final web = _FakeWeb()..noTopics = {'archive'};
       await _withSession(_FakeLibrary(), web, (session, _) async {
         final cards = await session.nextPage();
-        expect(cards.map(_provider).toList(), [..._fullCycle, ..._fullCycle]);
+        expect(cards.length, 24);
         expect(
           cards.where((v) => _provider(v) == 'archive').map(_kind).toSet(),
           {'browse'},
         );
       });
-    });
-
-    test('Block A empties each source before using the next one', () {
-      Map<String, List<VideoItem>> source(String name, int count) => {
-            'youtube': [
-              for (var i = 0; i < count; i++)
-                VideoItem(
-                  id: '$name$i',
-                  title: name,
-                  channelName: '$name channel $i',
-                  source: VideoPlatform.youtube,
-                  originalUrl: 'https://videos.example/$name$i',
-                ),
-            ],
-          };
-      final cards = LocalRecommendationService.composeFeedCycles(
-        blockA: [
-          source('favorite', 1),
-          source('like', 2),
-          source('bookmark', 1),
-          source('habit', 1),
-          source('discovery', 3),
-        ],
-        interest: [source('random', 3)],
-        seenVideoIds: {},
-        channelCounts: {},
-        cycles: 3,
-      );
-      expect(cards.map((v) => v.title), [
-        'favorite', 'like', 'random', //
-        'like', 'bookmark', 'random',
-        'habit', 'discovery', 'random',
-      ]);
-    });
-
-    test('ranks boosted topics ahead of watched videos', () {
-      final library = _FakeLibrary()
-        ..boostedTopics = ['astronomy']
-        ..history = [
-          VideoItem(
-            id: 'h',
-            title: 'Dovetail joinery woodworking',
-            channelName: 'Someone',
-            source: VideoPlatform.youtube,
-            originalUrl: 'https://youtu.be/aaaaaaaaaaa',
-          ),
-        ];
-      final tiers =
-          LocalRecommendationService(library: library).deriveInterestTiers();
-      expect(tiers['astronomy'], 1);
-      expect(tiers.values, contains(2));
     });
 
     VideoItem video(String title, {List<String> tags = const []}) => VideoItem(
@@ -480,78 +449,178 @@ void main() {
           tags: tags,
         );
 
-    test('serves bookmarks, then More My Kind, then watched videos', () {
+    test('serves favorites, bookmarks, More My Kind, then history', () async {
       final library = _FakeLibrary()
-        ..bookmarks = [video('Baroque violin masterclass')]
-        ..boostedTopics = ['astronomy']
+        ..favoriteChannels = _channels(12)
+        ..bookmarks = [
+          for (final t in ['Baroque violin', 'Slow bread', 'Alpine hiking',
+              'Copper kettles'])
+            video(t),
+        ]
+        ..boostedTopics = ['astronomy', 'woodworking', 'jazz', 'origami']
         ..history = [
-          video('Dovetail joinery basics'),
-          video('Dovetail joinery advanced'),
+          for (final t in ['Iran war', 'Coral reefs', 'Steam engines',
+              'Desert foxes'])
+            video(t),
         ];
-      final interests =
-          LocalRecommendationService(library: library).deriveInterests();
-      expect(
-        interests.subjects.map((s) => s.tier).toSet().toList(),
-        InterestTier.values,
-      );
-      expect(interests.subjects.any((s) => s.isHint), isFalse);
+      await _withSession(library, _FakeWeb(), (session, _) async {
+        final steps = <List<VideoItem>>[];
+        for (var page = 0; page < 4; page++) {
+          final cards = await session.nextPage();
+          expect(cards.length, 24);
+          steps
+            ..add(cards.sublist(0, 12))
+            ..add(cards.sublist(12));
+        }
+        FeedReasonKind kind(VideoItem v) => session.reasonFor(v)!.kind;
+        for (final (i, expected) in [
+          FeedReasonKind.favorite,
+          FeedReasonKind.favorite,
+          FeedReasonKind.favorite,
+          FeedReasonKind.bookmark,
+          FeedReasonKind.moreMyKind,
+          FeedReasonKind.history,
+          // Starts over; favorites have shown their 2 cards.
+          FeedReasonKind.bookmark,
+          FeedReasonKind.moreMyKind,
+        ].indexed) {
+          expect(steps[i].take(8).map(kind), everyElement(expected),
+              reason: 'step $i');
+          // Never picked from the user's own topics.
+          expect(steps[i].skip(8).map(_kind), everyElement('browse'));
+          expect(steps[i].skip(8).map(_provider), _sites);
+        }
+        _expectNoRepeats(steps.expand((s) => s).toList());
+      });
     });
 
-    test('one watched video gives one card a round, and only in the + 4',
+    test('a history topic gives 2 cards in 24 hours, then is forgotten',
         () async {
       final library = _FakeLibrary()
         ..boostedTopics = []
-        ..history = [
-          video('Iran war explained', tags: ['iran', 'war', 'tehran']),
-        ];
-      await _withSession(library, _FakeWeb(), (session, _) async {
-        for (var page = 0; page < 3; page++) {
-          final cards = await session.nextPage();
-          expect(
-            cards.map(_provider).toList(),
-            [..._fullCycle, ..._fullCycle],
-          );
-          for (final round in [cards.take(12), cards.skip(12)]) {
-            expect(round.take(8).map(_kind), everyElement('browse'));
-            expect(round.skip(8).where((v) => _kind(v) == 'topic').length, 1);
+        ..history = [video('Iran war explained', tags: ['iran', 'war'])];
+      Future<int> topicCards() async {
+        var count = 0;
+        await _withSession(library, _FakeWeb(), (session, _) async {
+          for (var page = 0; page < 3; page++) {
+            for (final v in await session.nextPage()) {
+              final reason = session.reasonFor(v)!;
+              if (reason.kind != FeedReasonKind.history) continue;
+              expect(reason.detail, 'iran war');
+              library.markHistoryCardShown(reason.sources);
+              count++;
+            }
           }
+        });
+        return count;
+      }
+
+      expect(await topicCards(), 2);
+      expect(await topicCards(), 0, reason: 'after a refresh');
+      library.history = [video('Coral reefs')];
+      library.watchedToday = false;
+      expect(await topicCards(), 0, reason: 'a day later');
+    });
+
+    test('one topic never takes more than 2 cards a step', () async {
+      final library = _FakeLibrary()..boostedTopics = ['astronomy'];
+      await _withSession(library, _FakeWeb(), (session, _) async {
+        final cards = await session.nextPage();
+        for (final step in [cards.take(12), cards.skip(12)]) {
+          expect(step.where((v) => _kind(v) == 'topic').length, 2);
         }
       });
     });
 
-    test('one subject never takes more than 2 cards a round', () async {
-      for (final library in [
-        _FakeLibrary()..boostedTopics = ['astronomy'],
-        _FakeLibrary()
-          ..boostedTopics = []
-          ..history = [
-            for (var i = 0; i < 6; i++) video('Iran war part$i'),
-          ],
-      ]) {
+    test('words stay together', () {
+      bool holds(String title) => LocalRecommendationService.holdsAllWords(
+            video(title),
+            'red car',
+          );
+      expect(holds('My red sports car'), isTrue);
+      expect(holds('Red cars of Cuba'), isTrue);
+      expect(holds('Red wine'), isFalse);
+      expect(holds('Car repair'), isFalse);
+
+      final found = LocalRecommendationService.keepWordsTogether(
+        [video('Red wine'), video('The red car'), video('Beyoncé live')],
+        'the red car',
+      );
+      expect(found.map((v) => v.title), ['The red car']);
+      expect(
+        LocalRecommendationService.keepWordsTogether(
+          [video('Beyoncé live')],
+          'beyonce live',
+        ),
+        hasLength(1),
+      );
+    });
+
+    test('More My Kind keeps the words of a video together', () {
+      final service = LocalRecommendationService(library: _FakeLibrary());
+      expect(
+        service.extractTopicPhraseForVideo(
+          video('Understanding quantum physics today',
+              tags: ['quantum physics']),
+        ),
+        'quantum physics',
+      );
+      // Words saved one by one by older versions.
+      final library = _FakeLibrary()
+        ..boostedTopics = ['physics', 'quantum', 'jazz']
+        ..watchedToday = false
+        ..history = [video('Quantum physics lecture')];
+      expect(
+        LocalRecommendationService(library: library)
+            .deriveInterests()
+            .subjects
+            .map((s) => s.key),
+        ['quantum physics', 'jazz'],
+      );
+    });
+
+    test('favorites share 24 places, and each has at least 1 card', () async {
+      for (final (channels, places) in [(5, 10), (12, 24), (13, 24), (30, 30)]) {
+        final library = _FakeLibrary()
+          ..favoriteChannels = _channels(channels)
+          ..boostedTopics = ['astronomy'];
         await _withSession(library, _FakeWeb(), (session, _) async {
-          final cards = await session.nextPage();
-          for (final round in [cards.take(12), cards.skip(12)]) {
-            expect(
-              round.where((v) => _kind(v) == 'topic').length,
-              inInclusiveRange(1, 2),
-            );
+          final cards = <VideoItem>[];
+          for (var page = 0; page < 3; page++) {
+            cards.addAll(await session.nextPage());
           }
+          final firstTopic = cards.indexWhere((v) => _kind(v) == 'topic');
+          final before = cards
+              .take(firstTopic)
+              .where((v) => _kind(v) == 'favorite')
+              .toList();
+          expect(before.length, places, reason: '$channels favorites');
+          expect(before.map((v) => v.channelName).toSet().length, channels);
+          // The line comes only when no favorite is left.
+          final total = cards.where((v) => _kind(v) == 'favorite').length;
+          expect(session.lastFavoriteUrl != null, total == channels * 2,
+              reason: '$channels favorites');
         });
       }
     });
 
-    test('a general video on the same subject counts for the limit', () {
-      final iran = FeedSubject({'iran', 'war'}, InterestTier.history);
-      final balance = FeedBalance(subjects: [iran], foundWith: {})
-        ..startRound();
-      for (final title in ['Iran today', 'War news']) {
-        expect(balance.hasRoomFor(video(title), isInterest: false), isTrue);
-        balance.count(video(title), isInterest: false);
-      }
-      expect(balance.hasRoomFor(video('In Iran'), isInterest: false), isFalse);
-      expect(balance.hasRoomFor(video('Jazz'), isInterest: false), isTrue);
-      balance.startRound();
-      expect(balance.hasRoomFor(video('In Iran'), isInterest: false), isTrue);
+    test('the second card has the most buzz for its age', () {
+      final now = DateTime.utc(2026, 12, 27);
+      VideoItem upload(String title, int daysAgo, int? views) => VideoItem(
+            id: title,
+            title: title,
+            channelName: 'Fav',
+            source: VideoPlatform.youtube,
+            originalUrl: 'https://videos.example/$title',
+            publishedAt: now.subtract(Duration(days: daysAgo)),
+            viewCount: views,
+          );
+      String? pick(List<VideoItem> v) =>
+          LocalRecommendationService.mostBuzz(v, now: now)?.title;
+      expect(pick([upload('a', 2, 200), upload('b', 5, 9000)]), 'b');
+      expect(pick([upload('a', 2, 2000), upload('b', 10, 3000)]), 'a');
+      expect(pick([upload('a', 2, null), upload('b', 5, 9000)]), 'a');
+      expect(pick([]), isNull);
     });
 
     test('ends when every provider is out of videos', () async {
@@ -601,10 +670,8 @@ void main() {
       final library = _FakeLibrary()..boostedTopics = [];
       await _withSession(library, _FakeWeb(), (session, _) async {
         final cards = await session.nextPage();
-        expect(
-          cards.map(_provider).toList(),
-          [..._fullCycle, ..._fullCycle],
-        );
+        expect(cards.map(_provider).toList(), [..._fullCycle, ..._fullCycle]);
+        expect(cards.map(_kind).toSet(), {'browse'});
       });
     });
   });
@@ -629,11 +696,7 @@ void main() {
       final all = <VideoItem>[];
       for (var visit = 0; visit < 4; visit++) {
         final feed = await newFeed();
-        expect(
-          feed.map(_provider).toList(),
-          [..._fullCycle, ..._fullCycle],
-          reason: 'visit $visit',
-        );
+        expect(feed.length, 24, reason: 'visit $visit');
         for (final v in feed) {
           library.markShownInFeed(
             LocalRecommendationService.videoIdentityKeys(v),
@@ -688,39 +751,6 @@ void main() {
         (await openFeed(library)).take(2).map((v) => v.title).toSet(),
         {'favorite clip 2', 'favorite clip 3'},
       );
-    });
-
-    test('favorites not shown yet come first, then those shown longest ago',
-        () async {
-      final library = _FakeLibrary()
-        ..favoriteChannels = [
-          for (final c in ['a', 'b', 'c', 'd', 'e'])
-            FavoriteChannel(
-              id: c,
-              name: 'Fav UC${c * 22}',
-              channelId: 'UC${c * 22}',
-              platform: VideoPlatform.youtube,
-            ),
-        ];
-      final shown = <String>[];
-      var time = DateTime.now().subtract(const Duration(hours: 1));
-      for (var visit = 0; visit < 5; visit++) {
-        final favorites =
-            (await openFeed(library)).where((v) => _kind(v) == 'favorite');
-        expect(favorites.length, 4, reason: 'visit $visit');
-        for (final v in favorites) {
-          shown.add(v.originalUrl);
-          time = time.add(const Duration(seconds: 1));
-          library.markShownInFeed(
-            LocalRecommendationService.videoIdentityKeys(v),
-            now: time,
-            since: time,
-          );
-        }
-      }
-      // 5 channels with 2 videos each: all 10 have their turn, twice.
-      expect(shown.take(10).toSet().length, 10);
-      expect(shown.skip(10).toSet().length, 10);
     });
 
     test('videos shown before come back when there is nothing newer', () async {

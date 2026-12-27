@@ -463,6 +463,8 @@ class _LibraryScreenState extends State<LibraryScreen>
                             [
                               item.channelName,
                               item.source.name.toUpperCase(),
+                              if (widget.library.isNotFinished(item))
+                                'not finished',
                             ].join(' • '),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,

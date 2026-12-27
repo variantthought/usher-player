@@ -1332,10 +1332,10 @@ class LocalRecommendationService {
   Future<List<VideoItem>> _fetchPopularPage(String provider, int page) async {
     switch (provider) {
       case 'youtube':
-        return page == 1 ? _fetchYouTubePopular() : const [];
+        return page == 1 ? await _fetchYouTubePopular() : const [];
       case 'peertube':
         final own = await _fetchPeerTubePopular(page, _languages());
-        return own.isNotEmpty ? own : _fetchPeerTubePopular(page, const []);
+        return own.isNotEmpty ? own : await _fetchPeerTubePopular(page, const []);
       case 'odysee':
         final own = await _odyseeProvider.fetchPopular(
           limit: providerPageLimit,
@@ -1344,7 +1344,7 @@ class LocalRecommendationService {
         );
         return own.isNotEmpty
             ? own
-            : _odyseeProvider.fetchPopular(
+            : await _odyseeProvider.fetchPopular(
                 limit: providerPageLimit,
                 page: page,
               );
@@ -1357,7 +1357,7 @@ class LocalRecommendationService {
         );
         return own.isNotEmpty
             ? own
-            : _searchInternetArchive(
+            : await _searchInternetArchive(
                 '',
                 rows: providerPageLimit,
                 page: page,
