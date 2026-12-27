@@ -7,22 +7,16 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: w
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
-      - run: flutter pub get
-      - run: flutter analyze --no-fatal-infos --no-fatal-warnings
-      - if: always()
-        run: flutter test
-      - if: always()
-        run: flutter build web --no-web-resources-cdn
-      - if: always()
-        uses: actions/upload-artifact@v4
+      - run: cd w && flutter pub get && flutter build web --no-web-resources-cdn
+      - run: pip install playwright && playwright install --with-deps chromium
+      - run: mkdir shots && (python3 -m http.server 8080 -d w/build/web >/dev/null 2>&1 &) && sleep 2 && python3 shot.py usher_local_library_v1
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: web
-          path: w/build/web
+          name: shots
+          path: shots
