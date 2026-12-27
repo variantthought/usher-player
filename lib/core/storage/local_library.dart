@@ -151,7 +151,8 @@ class LocalLibrary {
   static const int _maxFeedMemoryEntries = 3000;
   static const int _maxHealthLines = 100;
 
-  /// How long the "All" Feed avoids a video after showing it.
+  /// How long the "All" Feed remembers showing a video. Such a video is not
+  /// hidden, it only comes after the ones not shown yet.
   static const Duration feedMemoryWindow = Duration(days: 30);
 
   static const String startTabFeed = 'feed';
@@ -948,19 +949,34 @@ class LocalLibrary {
       shownAt != null &&
       now.millisecondsSinceEpoch - shownAt < feedMemoryWindow.inMilliseconds;
 
-  /// Whether the "All" Feed showed the video with these identity [keys] within
-  /// [feedMemoryWindow].
-  bool wasShownInFeed(Set<String> keys, {DateTime? now}) {
-    if (_feedMemory.isEmpty) return false;
+  /// When the "All" Feed last showed the video with these identity [keys]
+  /// (milliseconds since epoch), or null if not within [feedMemoryWindow].
+  int? lastShownInFeed(Set<String> keys, {DateTime? now}) {
+    if (_feedMemory.isEmpty) return null;
     final time = now ?? DateTime.now();
-    return keys.any((k) => _isRecentlyShown(_feedMemory[k], time));
+    int? last;
+    for (final key in keys) {
+      final shownAt = _feedMemory[key];
+      if (!_isRecentlyShown(shownAt, time)) continue;
+      if (last == null || shownAt! > last) last = shownAt;
+    }
+    return last;
   }
 
+  bool wasShownInFeed(Set<String> keys, {DateTime? now}) =>
+      lastShownInFeed(keys, now: now) != null;
+
   /// Remembers a shown video by its identity [keys]. Returns false when it was
-  /// already remembered. Call [saveFeedMemory] to keep it across restarts.
-  bool markShownInFeed(Set<String> keys, {DateTime? now}) {
+  /// already remembered, at [since] or later when given. Call [saveFeedMemory]
+  /// to keep it across restarts.
+  bool markShownInFeed(Set<String> keys, {DateTime? now, DateTime? since}) {
     final time = now ?? DateTime.now();
-    if (keys.isEmpty || wasShownInFeed(keys, now: time)) return false;
+    if (keys.isEmpty) return false;
+    final last = lastShownInFeed(keys, now: time);
+    if (last != null &&
+        (since == null || last >= since.millisecondsSinceEpoch)) {
+      return false;
+    }
     // A video ID covers all URL variants, so URLs are kept only without one.
     final ids = keys.where((k) => !k.startsWith('url:')).toList();
     for (final key in ids.isEmpty ? keys : ids) {
@@ -989,7 +1005,7 @@ class LocalLibrary {
       _notTodayDate = today;
     }
     _notToday.addAll(keys);
-    // Otherwise the Feed would leave it out for 30 days, as already shown.
+    // Tomorrow it comes back as a video not shown yet.
     keys.forEach(_feedMemory.remove);
     await _persist();
   }

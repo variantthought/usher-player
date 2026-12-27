@@ -42,12 +42,13 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   List<VideoItem> _items = [];
 
   /// Every video already shown in this Feed, across cycles and Load More pages.
-  /// Replaced on refresh; [LocalLibrary.wasShownInFeed] covers earlier Feeds.
+  /// Replaced on refresh; [LocalLibrary.lastShownInFeed] covers earlier Feeds.
   Set<String> _seenVideoIds = <String>{};
 
   /// Set while the "All" Feed runs the 12-card cycle; null for searches,
   /// single-provider chips and the starter Feed.
   FeedCycleSession? _feedCycle;
+  DateTime? _feedStartedAt;
 
   /// False while another tab covers the Feed, which stays built underneath.
   bool _isTabVisible = true;
@@ -310,38 +311,23 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
 
       final seenVideoIds = <String>{};
       if (_selectedPlatform == 'all' && queryText.isEmpty && !isFreshBrowse) {
-        var skippedShown = false;
-        bool wasShown(VideoItem item) {
-          final shown = widget.library.wasShownInFeed(
+        final cycle = _recommendationService.startFeedCycle(
+          seenVideoIds: seenVideoIds,
+          connectedPeerTubeHosts: connectedHosts,
+          fetchExtraTier2: fetchExtraTier2,
+          isAllowed: (item) => !_dismissedUrls.contains(item.originalUrl),
+          lastShownAt: (item) => widget.library.lastShownInFeed(
             LocalRecommendationService.videoIdentityKeys(item),
-          );
-          if (shown) skippedShown = true;
-          return shown;
-        }
-
-        FeedCycleSession startCycle({required bool skipShown}) =>
-            _recommendationService.startFeedCycle(
-              seenVideoIds: seenVideoIds,
-              connectedPeerTubeHosts: connectedHosts,
-              fetchExtraTier2: fetchExtraTier2,
-              isAllowed: (item) =>
-                  !_dismissedUrls.contains(item.originalUrl) &&
-                  !(skipShown && wasShown(item)),
-            );
-        var cycle = startCycle(skipShown: true);
-        var firstPage = await cycle.nextPage();
-        if (!mounted || generation != _loadGeneration) return;
-        if (firstPage.isEmpty && skippedShown) {
-          // Nothing new right now: older videos are better than an empty Feed.
-          cycle = startCycle(skipShown: false);
-          firstPage = await cycle.nextPage();
-        }
+          ),
+        );
+        final firstPage = await cycle.nextPage();
         if (!mounted || generation != _loadGeneration) return;
         _lastFeedConfigSignature = _computeFeedConfigSignature();
         setState(() {
           _items = firstPage;
           _seenVideoIds = seenVideoIds;
           _feedCycle = cycle;
+          _feedStartedAt = DateTime.now();
           _activeTopicLabel = topic;
           _activeSearchQuery = queryText;
           _isFreshBrowseFeed = false;
@@ -887,11 +873,13 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   }
 
   /// Remembers a card of the "All" Feed once it is drawn, so videos the user
-  /// never scrolled to can still come up later.
+  /// never scrolled to still count as new later.
   void _rememberShown(VideoItem item) {
     if (_feedCycle == null || !_isTabVisible) return;
     final keys = LocalRecommendationService.videoIdentityKeys(item);
-    if (!widget.library.markShownInFeed(keys)) return;
+    if (!widget.library.markShownInFeed(keys, since: _feedStartedAt)) {
+      return;
+    }
     _feedMemorySaveTimer?.cancel();
     _feedMemorySaveTimer = Timer(const Duration(seconds: 2), _saveFeedMemory);
   }

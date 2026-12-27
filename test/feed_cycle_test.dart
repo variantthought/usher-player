@@ -612,14 +612,14 @@ void main() {
   group('Feed memory', () {
     test('a new Feed leaves out videos shown in an earlier one', () async {
       final library = _FakeLibrary();
-      bool isNew(VideoItem v) => !library
-          .wasShownInFeed(LocalRecommendationService.videoIdentityKeys(v));
+      int? lastShownAt(VideoItem v) => library
+          .lastShownInFeed(LocalRecommendationService.videoIdentityKeys(v));
 
       Future<List<VideoItem>> newFeed() => http.runWithClient(
             () => LocalRecommendationService(library: library)
                 .startFeedCycle(
                   seenVideoIds: <String>{},
-                  isAllowed: isNew,
+                  lastShownAt: lastShownAt,
                   random: Random(7),
                 )
                 .nextPage(),
@@ -642,6 +642,101 @@ void main() {
         all.addAll(feed);
       }
       _expectNoRepeats(all);
+    });
+
+    const favorite = FavoriteChannel(
+      id: 'fav',
+      name: 'Fav UCaaaaaaaaaaaaaaaaaaaaaa',
+      channelId: 'UCaaaaaaaaaaaaaaaaaaaaaa',
+      platform: VideoPlatform.youtube,
+    );
+
+    Future<List<VideoItem>> openFeed(_FakeLibrary library) =>
+        http.runWithClient(
+          () => LocalRecommendationService(library: library)
+              .startFeedCycle(
+                seenVideoIds: <String>{},
+                lastShownAt: (v) => library.lastShownInFeed(
+                  LocalRecommendationService.videoIdentityKeys(v),
+                ),
+                random: Random(7),
+              )
+              .nextPage(),
+          () => MockClient(_FakeWeb().handle),
+        );
+
+    test('favorites lead every new Feed until watched', () async {
+      final library = _FakeLibrary()
+        ..favoriteChannels = [favorite]
+        ..hideWatchedInFeed = true;
+      for (var visit = 0; visit < 4; visit++) {
+        final feed = await openFeed(library);
+        expect(
+          feed.take(2).map((v) => v.title).toSet(),
+          {'favorite clip 0', 'favorite clip 1'},
+          reason: 'visit $visit',
+        );
+        for (final v in feed) {
+          library.markShownInFeed(
+            LocalRecommendationService.videoIdentityKeys(v),
+          );
+        }
+      }
+      // The channel's next videos take the place of the watched ones.
+      library.history = (await openFeed(library)).take(2).toList();
+      expect(
+        (await openFeed(library)).take(2).map((v) => v.title).toSet(),
+        {'favorite clip 2', 'favorite clip 3'},
+      );
+    });
+
+    test('favorites not shown yet come first, then those shown longest ago',
+        () async {
+      final library = _FakeLibrary()
+        ..favoriteChannels = [
+          for (final c in ['a', 'b', 'c', 'd', 'e'])
+            FavoriteChannel(
+              id: c,
+              name: 'Fav UC${c * 22}',
+              channelId: 'UC${c * 22}',
+              platform: VideoPlatform.youtube,
+            ),
+        ];
+      final shown = <String>[];
+      var time = DateTime.now().subtract(const Duration(hours: 1));
+      for (var visit = 0; visit < 5; visit++) {
+        final favorites =
+            (await openFeed(library)).where((v) => _kind(v) == 'favorite');
+        expect(favorites.length, 4, reason: 'visit $visit');
+        for (final v in favorites) {
+          shown.add(v.originalUrl);
+          time = time.add(const Duration(seconds: 1));
+          library.markShownInFeed(
+            LocalRecommendationService.videoIdentityKeys(v),
+            now: time,
+            since: time,
+          );
+        }
+      }
+      // 5 channels with 2 videos each: all 10 have their turn, twice.
+      expect(shown.take(10).toSet().length, 10);
+      expect(shown.skip(10).toSet().length, 10);
+    });
+
+    test('videos shown before come back when there is nothing newer', () async {
+      final library = _FakeLibrary()..boostedTopics = [];
+      final web = _FakeWeb(videosPerPage: 3)..youTubeIgnoresPage = true;
+      Future<List<VideoItem>> feed() => http.runWithClient(
+            () => LocalRecommendationService(library: library)
+                .startFeedCycle(
+                  seenVideoIds: <String>{},
+                  lastShownAt: (_) => 1,
+                  random: Random(7),
+                )
+                .nextPage(),
+            () => MockClient(web.handle),
+          );
+      expect((await feed()).map(_provider), contains('youtube'));
     });
 
     test('forgets a video after 30 days and matches URL variants', () {

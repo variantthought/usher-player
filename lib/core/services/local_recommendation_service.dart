@@ -1306,11 +1306,15 @@ class LocalRecommendationService {
 
   /// Starts a new personalized "All" Feed. Call [FeedCycleSession.nextPage] for
   /// the first page and for each Load More.
+  ///
+  /// [lastShownAt] tells when an earlier Feed showed a video, or null. That
+  /// never hides a video: it only comes after the ones not shown yet.
   FeedCycleSession startFeedCycle({
     required Set<String> seenVideoIds,
     List<String> connectedPeerTubeHosts = const [],
     Future<List<VideoItem>> Function()? fetchExtraTier2,
     bool Function(VideoItem item)? isAllowed,
+    int? Function(VideoItem item)? lastShownAt,
     Random? random,
   }) {
     _pipedNextPageTokens.clear();
@@ -1323,6 +1327,7 @@ class LocalRecommendationService {
           : _defaultPeerTubeHosts,
       fetchExtraTier2: fetchExtraTier2,
       isAllowed: isAllowed,
+      lastShownAt: lastShownAt,
       random: random ?? Random(),
     );
   }
@@ -2454,7 +2459,8 @@ class LocalRecommendationService {
     final allUploads = <VideoItem>[];
     final seenUrls = <String>{};
     for (final list in perChannelLists) {
-      final eligible = list.where((item) {
+      // Watched and "Not Today" videos leave their place to the channel's next.
+      final eligible = filterWatched(list, library).where((item) {
         if (library.isBlockedVideo(item)) return false;
         if (_isLessened(item, disliked)) return false;
         if (!library.includeShorts && isShortVideo(item)) return false;
@@ -4694,6 +4700,7 @@ class FeedCycleSession {
   final List<String> _peerTubeHosts;
   final Future<List<VideoItem>> Function()? _fetchExtraTier2;
   final bool Function(VideoItem item)? _isAllowed;
+  final int? Function(VideoItem item)? _lastShownAt;
   final Random _random;
   final String _youTubeFallbackQuery;
 
@@ -4708,6 +4715,10 @@ class FeedCycleSession {
   // so the other block skips it.
   final Map<String, List<VideoItem>> _randomTopics = {};
   final Map<String, List<VideoItem>> _randomDiscovery = {};
+
+  /// Videos an earlier Feed showed, used when a provider has nothing newer.
+  /// ★ Favorites are never put here.
+  final Map<String, List<VideoItem>> _shownBefore = {};
 
   final Map<String, int> _channelCounts = {};
   final Set<String> _fetchedFavoriteIds = {};
@@ -4726,11 +4737,13 @@ class FeedCycleSession {
     required List<String> peerTubeHosts,
     required Future<List<VideoItem>> Function()? fetchExtraTier2,
     required bool Function(VideoItem item)? isAllowed,
+    required int? Function(VideoItem item)? lastShownAt,
     required Random random,
   })  : _seenVideoIds = seenVideoIds,
         _peerTubeHosts = peerTubeHosts,
         _fetchExtraTier2 = fetchExtraTier2,
         _isAllowed = isAllowed,
+        _lastShownAt = lastShownAt,
         _random = random,
         _youTubeFallbackQuery = LocalRecommendationService._newThingsQuery();
 
@@ -4744,7 +4757,7 @@ class FeedCycleSession {
       );
 
   List<Map<String, List<VideoItem>>> get _blockASources =>
-      [_favorites, ..._topicTiers, _discovery];
+      [_favorites, ..._topicTiers, _discovery, _shownBefore];
 
   Iterable<String> get _enabledProviders =>
       _browseProviders.where(_library.isProviderEnabled);
@@ -4763,7 +4776,7 @@ class FeedCycleSession {
     final isEligible = _eligibilityCheck();
     return LocalRecommendationService.composeFeedCycles(
       blockA: _blockASources,
-      interest: [_randomTopics, _randomDiscovery],
+      interest: [_randomTopics, _randomDiscovery, _shownBefore],
       seenVideoIds: _seenVideoIds,
       channelCounts: _channelCounts,
       cycles: _cyclesForPage(),
@@ -4883,9 +4896,11 @@ class FeedCycleSession {
     }
     byProvider.forEach((provider, items) {
       _pool(_favorites, provider).addAll(
-        LocalRecommendationService._roundRobinFavoriteChannels(
-          items,
-          favorites,
+        _notShownFirst(
+          LocalRecommendationService._roundRobinFavoriteChannels(
+            items,
+            favorites,
+          ),
         ),
       );
     });
@@ -4894,8 +4909,28 @@ class FeedCycleSession {
     for (final group in results.skip(1)) {
       final items = _newDiscoveryItems(group);
       LocalRecommendationService.sortNewestFirst(items);
-      _pool(_favorites, 'peertube').addAll(items);
+      _pool(_favorites, 'peertube').addAll(_notShownFirst(items));
     }
+  }
+
+  /// Videos no earlier Feed showed, then the others, longest ago first, so
+  /// every favorite gets its turn and none disappears.
+  List<VideoItem> _notShownFirst(List<VideoItem> items) {
+    final fresh = <VideoItem>[];
+    final shown = <({VideoItem item, int at, int place})>[];
+    for (final (place, item) in items.indexed) {
+      final at = _lastShownAt?.call(item);
+      if (at == null) {
+        fresh.add(item);
+      } else {
+        shown.add((item: item, at: at, place: place));
+      }
+    }
+    shown.sort((a, b) {
+      final byTime = a.at.compareTo(b.at);
+      return byTime != 0 ? byTime : a.place.compareTo(b.place);
+    });
+    return [...fresh, for (final s in shown) s.item];
   }
 
   List<VideoItem> _pool(Map<String, List<VideoItem>> pools, String provider) =>
@@ -4978,14 +5013,18 @@ class FeedCycleSession {
           gotNewItems: gotNewItems,
         );
 
-        final items = _newDiscoveryItems(page);
+        final items = <VideoItem>[];
+        for (final item in _newDiscoveryItems(page)) {
+          final wasShown = _lastShownAt?.call(item) != null;
+          (wasShown ? _pool(_shownBefore, provider) : items).add(item);
+        }
         LocalRecommendationService.sortNewestFirst(items);
         if (query.isEmpty) {
           _pool(_discovery, provider).addAll(items);
           _pool(_randomDiscovery, provider).addAll([...items]..shuffle(_random));
         } else {
           final subject = _querySubjects[query]!;
-          for (final item in items) {
+          for (final item in page) {
             _foundWith.putIfAbsent(item.originalUrl, () => subject);
           }
           if (!subject.isHint) {
