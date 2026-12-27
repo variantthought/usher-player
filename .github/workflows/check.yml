@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dir: [ a, b, w ]
+        dir: [ old ]
     defaults:
       run:
         working-directory: ${{ matrix.dir }}
