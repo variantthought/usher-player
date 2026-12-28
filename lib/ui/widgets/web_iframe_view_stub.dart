@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 
 class WebIframeView extends StatefulWidget {
@@ -41,3 +43,12 @@ bool openExternalUrlInBrowser(String url) => false;
 bool isFullTabWebMode() => false;
 
 void closeCurrentBrowserTab() {}
+
+Future<bool> enterBrowserFullscreen() async => false;
+
+void exitBrowserFullscreen() {}
+
+StreamSubscription<bool>? watchBrowserFullscreen(
+  void Function(bool isFullscreen) onChanged,
+) =>
+    null;

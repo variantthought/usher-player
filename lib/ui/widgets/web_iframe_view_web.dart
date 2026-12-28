@@ -248,3 +248,43 @@ void closeCurrentBrowserTab() {
     web.window.close();
   } catch (_) {}
 }
+
+/// True only when the whole Usher page is full screen, not when a video's own
+/// player has taken the screen by itself.
+bool _isPageFullscreen() => _isSameObject(
+      web.document.fullscreenElement,
+      web.document.documentElement,
+    );
+
+/// Asks the browser for real full screen, without its address bar. Must be
+/// called straight from a tap. False when the browser refuses (iPhone).
+Future<bool> enterBrowserFullscreen() async {
+  try {
+    final page = web.document.documentElement;
+    if (page == null || !web.document.fullscreenEnabled) return false;
+    await page
+        .requestFullscreen(web.FullscreenOptions(navigationUI: 'hide'))
+        .toDart;
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+void exitBrowserFullscreen() {
+  try {
+    if (_isPageFullscreen()) {
+      web.document.exitFullscreen().toDart.catchError((Object _) => null);
+    }
+  } catch (_) {}
+}
+
+/// Tells when the page enters or leaves full screen, also when the person
+/// leaves with the Back button or Esc.
+StreamSubscription<bool>? watchBrowserFullscreen(
+  void Function(bool isFullscreen) onChanged,
+) =>
+    const web.EventStreamProvider<web.Event>('fullscreenchange')
+        .forTarget(web.document)
+        .map((_) => _isPageFullscreen())
+        .listen(onChanged);

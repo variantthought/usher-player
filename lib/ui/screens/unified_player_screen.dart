@@ -136,6 +136,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   bool _isPipSupported = false;
   bool _isFillMode = false;
   bool _isExpandedStage = false;
+
+  /// Web only: the browser gave Usher the whole screen.
+  bool _isBrowserFullscreen = false;
+  StreamSubscription<bool>? _browserFullscreenSub;
   Timer? _orientationUnlockTimer;
 
   /// How long a video may take to start before Usher says it is slow.
@@ -167,6 +171,22 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     final next = !_isExpandedStage;
     setState(() => _isExpandedStage = next);
     widget.onExpandedChanged?.call(next);
+    if (!kIsWeb) return;
+    // If the browser refuses, the player stays expanded with its buttons.
+    if (next) {
+      unawaited(enterBrowserFullscreen());
+    } else {
+      exitBrowserFullscreen();
+    }
+  }
+
+  void _onBrowserFullscreenChanged(bool isFullscreen) {
+    if (!mounted || _isBrowserFullscreen == isFullscreen) return;
+    setState(() {
+      _isBrowserFullscreen = isFullscreen;
+      if (!isFullscreen) _isExpandedStage = false;
+    });
+    if (!isFullscreen) widget.onExpandedChanged?.call(false);
   }
 
   bool get _isTwitchDisabledForActiveRoute =>
@@ -185,6 +205,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   void initState() {
     super.initState();
     _urlController = TextEditingController(text: widget.initialUrl ?? '');
+    _browserFullscreenSub = watchBrowserFullscreen(_onBrowserFullscreenChanged);
     _aiPulseController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 900),
@@ -3074,6 +3095,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
 
   @override
   void dispose() {
+    _browserFullscreenSub?.cancel();
     _slowStartTimer?.cancel();
     _screenAwake.release();
     _orientationUnlockTimer?.cancel();
@@ -3380,7 +3402,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
               ),
         body: LayoutBuilder(
           builder: (context, constraints) {
-            const double expandedBarHeight = 54.0;
+            // In real full screen the video takes the place of the buttons.
+            final bool hideExpandedBar = isExpanded && _isBrowserFullscreen;
+            final double expandedBarHeight = hideExpandedBar ? 0.0 : 54.0;
             final double maxStageHeight = (kIsWeb && constraints.maxWidth > 600)
                 ? (constraints.maxHeight * 0.62)
                 : constraints.maxHeight;
@@ -3427,7 +3451,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                     ),
                   ),
                 ),
-                if (isExpanded)
+                if (isExpanded && !hideExpandedBar)
                   Container(
                     height: expandedBarHeight,
                     color: const Color(0xFF000000),
