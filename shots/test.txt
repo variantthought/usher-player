@@ -1,0 +1,30 @@
+✅ /home/runner/work/usher-player/usher-player/test/feed_cycle_test.dart: 12-card Feed cycle Block B uses discovery when a provider finds no topics
+✅ /home/runner/work/usher-player/usher-player/test/feed_cycle_test.dart: 12-card Feed cycle serves favorites, bookmarks, More My Kind, then history
+✅ /home/runner/work/usher-player/usher-player/test/feed_cycle_test.dart: 12-card Feed cycle a site without a topic does not change the order
+✅ /home/runner/work/usher-player/usher-player/test/feed_cycle_test.dart: 12-card Feed cycle a history topic gives 2 cards in 24 hours, then is forgotten
+✅ /home/runner/work/usher-player/usher-player/test/feed_cycle_test.dart: 12-card Feed cycle one topic never takes more than 2 cards a step
+✅ /home/runner/work/usher-player/usher-player/test/feed_cycle_test.dart: 12-card Feed cycle words stay together
+✅ /home/runner/work/usher-player/usher-player/test/feed_cycle_test.dart: 12-card Feed cycle More My Kind keeps the words of a video together
+✅ /home/runner/work/usher-player/usher-player/test/archive_patience_test.dart: only a refusal counts as blocked
+✅ /home/runner/work/usher-player/usher-player/test/archive_patience_test.dart: a slow or busy Archive is tried again, a missing film is not
+✅ /home/runner/work/usher-player/usher-player/test/archive_patience_test.dart: the film is asked for its first byte only
+✅ /home/runner/work/usher-player/usher-player/test/archive_patience_test.dart: knows Archive addresses and the page of a film
+✅ /home/runner/work/usher-player/usher-player/test/feed_cycle_test.dart: 12-card Feed cycle favorites share 24 places, and each has at least 1 card
+✅ /home/runner/work/usher-player/usher-player/test/feed_cycle_test.dart: 12-card Feed cycle the second card has the most buzz for its age
+✅ /home/runner/work/usher-player/usher-player/test/feed_cycle_test.dart: 12-card Feed cycle ends when every provider is out of videos
+✅ /home/runner/work/usher-player/usher-player/test/feed_cycle_test.dart: 12-card Feed cycle applies filters changed after the first page to both blocks
+✅ /home/runner/work/usher-player/usher-player/test/archive_patience_test.dart: "Keep waiting" is offered only for a slow film
+✅ /home/runner/work/usher-player/usher-player/test/feed_cycle_test.dart: 12-card Feed cycle hides watched videos in both blocks only when asked
+✅ /home/runner/work/usher-player/usher-player/test/feed_cycle_test.dart: 12-card Feed cycle keeps the pattern when there are favorites but no topics yet
+✅ /home/runner/work/usher-player/usher-player/test/feed_cycle_test.dart: Feed memory a new Feed leaves out videos shown in an earlier one
+✅ /home/runner/work/usher-player/usher-player/test/feed_cycle_test.dart: Feed memory favorites lead every new Feed until watched
+✅ /home/runner/work/usher-player/usher-player/test/feed_cycle_test.dart: Feed memory videos shown before come back when there is nothing newer
+✅ /home/runner/work/usher-player/usher-player/test/feed_cycle_test.dart: Feed memory forgets a video after 30 days and matches URL variants
+✅ /home/runner/work/usher-player/usher-player/test/feed_cycle_test.dart: Feed memory stays out of the exported backup
+✅ /home/runner/work/usher-player/usher-player/test/feed_cycle_test.dart: videoIdentityKeys matches URL variants of one video
+✅ /home/runner/work/usher-player/usher-player/test/caption_overlay_test.dart: finds the foot of the picture
+✅ /home/runner/work/usher-player/usher-player/test/caption_overlay_test.dart: the caption is at the foot of the picture in Size(360.0, 202.5)
+✅ /home/runner/work/usher-player/usher-player/test/caption_overlay_test.dart: the caption is at the foot of the picture in Size(360.0, 500.0)
+::endgroup::
+
+::error::80 tests passed, 1 failed.
