@@ -30,10 +30,8 @@ class LibraryScreen extends StatefulWidget {
 }
 
 /// Shown when Odysee is turned on, and under its switch.
-final String odyseeWarning = isHostedWeb
-    ? "Odysee's feed is not available on the web version. "
-        'You can still paste an Odysee link.'
-    : 'Odysee videos can be slow to start, and some may not play.';
+final String odyseeWarning =
+    'Odysee videos can be slow to start, and some may not play.';
 
 class _LibraryScreenState extends State<LibraryScreen>
     with SingleTickerProviderStateMixin {
@@ -1032,7 +1030,7 @@ class _LibraryScreenState extends State<LibraryScreen>
         const Center(
           child: Text(
             kIsWeb
-                ? 'Usher Web v0.28 (from app v1.0.4.16) • Apache 2.0'
+                ? 'Usher Web v0.29 (from app v1.0.4.16) • Apache 2.0'
                 : 'Usher Free v1.0.4.18 (CC 0.0.3) • Apache 2.0',
             style: TextStyle(
               color: Colors.white38,

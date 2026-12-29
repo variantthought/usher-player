@@ -146,7 +146,8 @@ class LocalLibrary {
   static const int _maxHistoryEntries = 200;
 
   /// From version 4, "Hide Watched in Feed" is on by default.
-  static const int _schemaVersion = 4;
+  /// From version 5, Odysee is on by default on the web too.
+  static const int _schemaVersion = 5;
   static const int _maxTopicEntries = 50;
   static const int _maxFeedMemoryEntries = 3000;
   static const int _maxHealthLines = 100;
@@ -177,11 +178,7 @@ class LocalLibrary {
   List<BlockedChannel> _blockedChannels = [];
   Map<String, bool> _enabledProviders = _initialProviders();
 
-  /// Odysee starts off on the hosted web player, where its feed is refused.
-  static Map<String, bool> _initialProviders() => {
-        ...defaultEnabledProviders,
-        if (isHostedWeb) 'odysee': false,
-      };
+  static Map<String, bool> _initialProviders() => Map.of(defaultEnabledProviders);
 
   /// "Source Health": one line per Feed load in which a source gave nothing,
   /// newest first. Stays on the device and out of the backup.
@@ -490,6 +487,12 @@ class LocalLibrary {
           _enabledProviders[key] = entry.value as bool;
         }
       }
+    }
+    // Old web data saved Odysee off; turn it on once for the hosted web player.
+    if (isHostedWeb &&
+        (decoded['schemaVersion'] is! num ||
+            decoded['schemaVersion'] < _schemaVersion)) {
+      _enabledProviders['odysee'] = true;
     }
 
     _sourceHealthLog = [

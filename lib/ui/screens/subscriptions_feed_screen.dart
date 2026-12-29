@@ -273,9 +273,6 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     if (silent.length > 1 && silent.length == asked.length) {
       _sourceNotice =
           'No source answered. Check your internet connection, then tap to retry.';
-    } else if (isHostedWeb && silent.length == 1 && silent.first == 'Odysee') {
-      _sourceNotice = "Odysee's feed is not available on the web version. "
-          'You can still paste an Odysee link.';
     } else if (silent.isNotEmpty) {
       _sourceNotice = '${silent.join(', ')} did not answer. Tap to retry.';
     } else if (nothingNew.isNotEmpty) {

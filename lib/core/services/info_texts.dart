@@ -120,7 +120,7 @@ const List<InfoSection> _help = [
     '- **The video is slow to start:** some sources take longer, Odysee above all. Give it a moment.',
     '- **An ad plays on YouTube:** it comes from YouTube. Usher adds no ads of its own and does not block YouTube’s.',
     '- **A source is missing from the Feed:** it may not be answering. Tap the warning line to try again. Library > Preferences > Source Health shows the reason.',
-    '- **Odysee on the web version:** its videos cannot be searched or suggested there, but you can paste an Odysee link.',
+    
   ]),
   InfoSection('About the “Possible AI” label', [
     'This label is a guess from the information that comes with the video. It is not proof, and a video without the label may still be made with AI.',
@@ -152,7 +152,7 @@ const List<InfoSection> _proCon = [
       'No TV app, casting or downloads',
       'The Android app is installed and updated by hand',
       'Made and supported by one person',
-      'On the web version, Odysee cannot be searched',
+      
     ],
   ),
   InfoSection(

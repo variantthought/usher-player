@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../core/models/video_item.dart';
 import '../core/services/source_health.dart';
@@ -17,10 +18,15 @@ class OdyseeProvider {
 
   final http.Client _httpClient;
   final SourceHealth? _health;
+  final bool onWeb;
 
-  OdyseeProvider({http.Client? httpClient, SourceHealth? health})
-      : _httpClient = httpClient ?? http.Client(),
-        _health = health;
+  OdyseeProvider({
+    http.Client? httpClient,
+    SourceHealth? health,
+    bool? onWeb,
+  })  : _httpClient = httpClient ?? http.Client(),
+        _health = health,
+        onWeb = onWeb ?? kIsWeb;
 
   /// Asks for videos released at least [newUploadHold] ago.
   static String _releasedBeforeHold() {
@@ -28,11 +34,19 @@ class OdyseeProvider {
     return '<${latest.millisecondsSinceEpoch ~/ 60000 * 60}';
   }
 
-  Map<String, String> get _headers => const {
-        'Content-Type': 'application/json',
+  Map<String, String> get _headers {
+    if (onWeb) {
+      return const {
+        'Content-Type': 'text/plain',
         'Accept': 'application/json',
-        'User-Agent': _browserUserAgent,
       };
+    }
+    return const {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      'User-Agent': _browserUserAgent,
+    };
+  }
 
   /// Fetches recent ongoing video uploads across Odysee, sorted newest-first
   /// by release_time, paginated by [page]. [holdNewUploads] leaves out videos
