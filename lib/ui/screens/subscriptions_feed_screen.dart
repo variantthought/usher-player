@@ -190,7 +190,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       case VideoPlatform.odysee:
         return widget.library.isProviderEnabled('odysee');
       case VideoPlatform.twitch:
-        return _canShowTwitchInFeed;
+        return widget.library.isProviderEnabled('twitch');
       case VideoPlatform.directStream:
       case VideoPlatform.unknown:
         return true;

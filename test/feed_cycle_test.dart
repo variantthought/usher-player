@@ -184,6 +184,24 @@ class _FakeWeb {
         },
       });
     }
+    if (host == 'gql.twitch.tv') {
+      return _json({
+        'data': {
+          'streams': {
+            'edges': [
+              for (var i = 0; i < 30; i++)
+                {
+                  'node': {
+                    'title': 'stream $i',
+                    'viewersCount': 100 - i,
+                    'broadcaster': {'login': 'tw$i', 'displayName': 'TW$i'},
+                  },
+                },
+            ],
+          },
+        },
+      });
+    }
     if (r.url.path == '/feed/unauthenticated') {
       if (helpersDown) return _json([]);
       if (helpersSlowMs > 0) {
@@ -335,12 +353,32 @@ Future<void> _withSession(
   );
 }
 
+/// Every block has the sites of [block], in that order. This is JP's rule.
+void _expectBlocks(
+  List<VideoItem> feed,
+  List<String> block, {
+  required int blocks,
+}) {
+  expect(feed.map(_provider).toList(), [
+    for (var i = 0; i < blocks; i++) ...block,
+  ]);
+}
+
 void _expectNoRepeats(List<VideoItem> feed) {
   expect(feed.map((v) => v.originalUrl).toSet().length, feed.length);
 }
 
 void main() {
   group('12-card Feed cycle', () {
+    VideoItem video(String title, {List<String> tags = const []}) => VideoItem(
+          id: title,
+          title: title,
+          channelName: 'Someone',
+          source: VideoPlatform.youtube,
+          originalUrl: 'https://videos.example/${title.hashCode}',
+          tags: tags,
+        );
+
     test('repeats 2x2 + 4 random interest within and across pages', () async {
       await _withSession(_FakeLibrary(), _FakeWeb(), (session, _) async {
         final feed = <VideoItem>[];
@@ -569,18 +607,18 @@ void main() {
         });
       });
 
-      test('the 4 single cards stay, whatever fills the 2x2', () async {
+      test('8 YouTube favorites never take the places of another site',
+          () async {
         final library = _FakeLibrary()..favoriteChannels = _channels(8);
         await _withSession(library, _FakeWeb(), (session, _) async {
           final feed = [
-            for (var page = 0; page < 3; page++) ...await session.nextPage(),
+            for (var page = 0; page < 5; page++) ...await session.nextPage(),
           ];
-          expect(feed.length, 72);
-          expect(feed.take(8).map(_kind), everyElement('favorite'));
-          for (var step = 0; step < feed.length; step += 12) {
-            final single = feed.skip(step + 8).take(4);
-            expect(single.map(_provider).toList(), _sites);
-            expect(single.map(_kind), everyElement('browse'));
+          _expectBlocks(feed, _fullCycle, blocks: 10);
+          // 2 new posts of favorites in each block, until all 16 are shown.
+          for (var step = 0; step < 8 * 12; step += 12) {
+            expect(feed.skip(step).take(2).map(_kind),
+                everyElement('favorite'));
           }
           _expectNoRepeats(feed);
         });
@@ -622,14 +660,87 @@ void main() {
       });
     });
 
-    test('a site with nothing leaves its places to the others', () async {
+    test('a site with nothing never gives its places to another', () async {
       final web = _FakeWeb(dry: {'odysee'});
       await _withSession(_FakeLibrary(), web, (session, _) async {
-        for (var page = 0; page < 3; page++) {
-          final cards = await session.nextPage();
-          expect(cards.length, 24);
-          expect(cards.map(_provider), isNot(contains('odysee')));
+        final feed = [
+          for (var page = 0; page < 3; page++) ...await session.nextPage(),
+        ];
+        _expectBlocks(
+          feed,
+          _fullCycle.where((s) => s != 'odysee').toList(),
+          blocks: 6,
+        );
+      });
+    });
+
+    test('Twitch on: 2 of each site, Twitch too, then 5 random', () async {
+      final library = _FakeLibrary()
+        ..disabled = {}
+        ..favoriteChannels = _channels(3);
+      await _withSession(library, _FakeWeb(), (session, _) async {
+        final feed = [
+          for (var page = 0; page < 3; page++) ...await session.nextPage(),
+        ];
+        _expectBlocks(
+          feed,
+          [
+            for (final site in [..._sites, 'twitch']) ...[site, site],
+            ..._sites,
+            'twitch',
+          ],
+          blocks: 6,
+        );
+        _expectNoRepeats(feed);
+      });
+    });
+
+    test('each site goes through all its options at its own pace', () async {
+      final library = _FakeLibrary()
+        ..favoriteChannels = _channels(4)
+        ..bookmarks = [
+          for (final t in ['Baroque violin', 'Slow bread', 'Alpine hiking',
+              'Copper kettles'])
+            video(t),
+        ]
+        ..boostedTopics = ['astronomy', 'woodworking', 'jazz', 'origami'];
+      // Archive has nothing of the user's interests.
+      final web = _FakeWeb()..noTopics = {'archive'};
+      await _withSession(library, web, (session, _) async {
+        final feed = [
+          for (var page = 0; page < 6; page++) ...await session.nextPage(),
+        ];
+        _expectBlocks(feed, _fullCycle, blocks: 12);
+        List<FeedReasonKind> places(int first) => [
+              for (var step = 0; step < feed.length; step += 12)
+                for (final v in feed.skip(step + first).take(2))
+                  session.reasonFor(v)!.kind,
+            ];
+        List<FeedReasonKind> times(int n, FeedReasonKind kind) =>
+            List.filled(n, kind);
+        // YouTube: its 4 favorites, then all 4 bookmarks, then More My Kind.
+        expect(places(0).take(8), times(8, FeedReasonKind.favorite));
+        // The others are not kept back by YouTube, and each has all 4 of both.
+        for (final first in [2, 4]) {
+          final own = places(first).take(16);
+          expect(own.where((k) => k == FeedReasonKind.bookmark).length, 8);
+          expect(own.where((k) => k == FeedReasonKind.moreMyKind).length, 8);
+          expect(own.take(6), times(6, FeedReasonKind.bookmark));
         }
+        expect(places(6).toSet(), {FeedReasonKind.popular});
+        // One topic never floods a block.
+        for (var step = 0; step < feed.length; step += 12) {
+          final topics = <String, int>{};
+          for (final v in feed.skip(step).take(8)) {
+            final reason = session.reasonFor(v)!;
+            if (reason.kind == FeedReasonKind.bookmark ||
+                reason.kind == FeedReasonKind.moreMyKind) {
+              topics.update(reason.detail, (n) => n + 1, ifAbsent: () => 1);
+            }
+          }
+          expect(topics.values.every((n) => n <= 2), isTrue);
+        }
+        _expectNoRepeats(feed);
       });
     });
 
@@ -707,15 +818,6 @@ void main() {
       });
     });
 
-    VideoItem video(String title, {List<String> tags = const []}) => VideoItem(
-          id: title,
-          title: title,
-          channelName: 'Someone',
-          source: VideoPlatform.youtube,
-          originalUrl: 'https://videos.example/${title.hashCode}',
-          tags: tags,
-        );
-
     test('serves favorites, bookmarks, More My Kind, then history', () async {
       final library = _FakeLibrary()
         ..favoriteChannels = _channels(12)
@@ -732,7 +834,7 @@ void main() {
         ];
       await _withSession(library, _FakeWeb(), (session, _) async {
         final steps = <List<VideoItem>>[];
-        for (var page = 0; page < 4; page++) {
+        for (var page = 0; page < 6; page++) {
           final cards = await session.nextPage();
           expect(cards.length, 24);
           steps
@@ -740,29 +842,42 @@ void main() {
             ..add(cards.sublist(12));
         }
         FeedReasonKind kind(VideoItem v) => session.reasonFor(v)!.kind;
-        for (final (i, expected) in [
-          FeedReasonKind.favorite,
-          FeedReasonKind.favorite,
-          FeedReasonKind.favorite,
-          FeedReasonKind.bookmark,
-          FeedReasonKind.moreMyKind,
-          FeedReasonKind.history,
-          // Starts over; favorites have shown their 2 cards.
-          FeedReasonKind.bookmark,
-          FeedReasonKind.moreMyKind,
-        ].indexed) {
-          expect(steps[i].take(8).map(kind), everyElement(expected),
-              reason: 'step $i');
+        _expectBlocks(steps.expand((s) => s).toList(), _fullCycle, blocks: 12);
+        for (final step in steps) {
+          // YouTube has 2 favorites for each of the 12 blocks.
+          expect(step.take(2).map(kind), everyElement(FeedReasonKind.favorite));
           // Never picked from the user's own topics.
-          expect(steps[i].skip(8).map(_kind), everyElement('browse'));
-          expect(steps[i].skip(8).map(_provider), _sites);
+          expect(step.skip(8).map(_kind), everyElement('browse'));
         }
+        // The other sites have no favorite: all 4 bookmarks, all 4 of More My
+        // Kind, then history.
+        final after = <FeedReasonKind>[];
+        for (final first in [2, 4, 6]) {
+          final own = [
+            for (final step in steps) ...step.skip(first).take(2).map(kind),
+          ];
+          final firstHistory = own.indexOf(FeedReasonKind.history);
+          final before =
+              firstHistory < 0 ? own.take(16) : own.take(firstHistory);
+          expect(
+            before.where((k) => k == FeedReasonKind.bookmark).length,
+            greaterThanOrEqualTo(8),
+          );
+          expect(
+            before.where((k) => k == FeedReasonKind.moreMyKind).length,
+            greaterThanOrEqualTo(8),
+          );
+          after.addAll(own);
+        }
+        // 2 cards for each of the 4 topics of the last 24 hours, in all.
+        expect(after.where((k) => k == FeedReasonKind.history).length, 8);
         _expectNoRepeats(steps.expand((s) => s).toList());
       });
     });
 
-    test('a site without a topic does not change the order', () async {
+    test('a site without a topic keeps its places', () async {
       final library = _FakeLibrary()
+        ..boostedTopics = []
         ..bookmarks = [
           for (final t in ['Baroque violin', 'Slow bread', 'Alpine hiking',
               'Copper kettles'])
@@ -771,10 +886,11 @@ void main() {
       final web = _FakeWeb()..noTopics = {'archive'};
       await _withSession(library, web, (session, _) async {
         final cards = await session.nextPage();
-        expect(
-          cards.take(8).map((v) => session.reasonFor(v)!.kind),
-          everyElement(FeedReasonKind.bookmark),
-        );
+        _expectBlocks(cards, _fullCycle, blocks: 2);
+        FeedReasonKind kind(VideoItem v) => session.reasonFor(v)!.kind;
+        expect(cards.take(6).map(kind), everyElement(FeedReasonKind.bookmark));
+        expect(cards.skip(6).take(2).map(kind),
+            everyElement(FeedReasonKind.popular));
       });
     });
 
@@ -863,27 +979,22 @@ void main() {
       );
     });
 
-    test('favorites share 24 places, and each has at least 1 card', () async {
-      for (final (channels, places) in [(5, 10), (12, 24), (13, 24), (30, 30)]) {
+    test('every favorite is shown, 2 cards of its site in each block',
+        () async {
+      for (final channels in [1, 5, 13]) {
         final library = _FakeLibrary()
           ..favoriteChannels = _channels(channels)
           ..boostedTopics = ['astronomy'];
         await _withSession(library, _FakeWeb(), (session, _) async {
-          final cards = <VideoItem>[];
-          for (var page = 0; page < 3; page++) {
-            cards.addAll(await session.nextPage());
+          final feed = <VideoItem>[];
+          while (feed.length < (channels + 1) * 12) {
+            feed.addAll(await session.nextPage());
           }
-          final firstTopic = cards.indexWhere((v) => _kind(v) == 'topic');
-          final before = cards
-              .take(firstTopic)
-              .where((v) => _kind(v) == 'favorite')
-              .toList();
-          expect(before.length, places, reason: '$channels favorites');
-          expect(before.map((v) => v.channelName).toSet().length, channels);
-          // The line comes only when no favorite is left.
-          final total = cards.where((v) => _kind(v) == 'favorite').length;
-          expect(session.lastFavoriteUrl != null, total == channels * 2,
-              reason: '$channels favorites');
+          final favorites =
+              feed.where((v) => _kind(v) == 'favorite').toList();
+          expect(favorites.length, channels * 2, reason: '$channels');
+          expect(favorites.map((v) => v.channelName).toSet().length, channels);
+          expect(session.lastFavoriteUrl, favorites.last.originalUrl);
         });
       }
     });

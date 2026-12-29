@@ -1363,8 +1363,84 @@ class LocalRecommendationService {
                 page: page,
                 popularIn: const [],
               );
+      case 'twitch':
+        return page == 1 ? await _fetchTwitchPopular() : const [];
       default:
         return const [];
+    }
+  }
+
+  /// The most watched live streams on Twitch, one per channel.
+  Future<List<VideoItem>> _fetchTwitchPopular() async {
+    const query = r'''
+      query UsherPopularTwitch {
+        streams(first: 30) {
+          edges {
+            node {
+              title
+              createdAt
+              viewersCount
+              previewImageURL(width: 640, height: 360)
+              broadcaster {
+                login
+                displayName
+              }
+              game {
+                name
+              }
+            }
+          }
+        }
+      }
+    ''';
+    try {
+      final res = await http
+          .post(
+            Uri.parse(_twitchGqlEndpoint),
+            headers: const {
+              'Client-ID': _twitchGqlClientId,
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({'query': query}),
+          )
+          .timeout(const Duration(seconds: 7));
+      if (res.statusCode != 200) return const [];
+      final decoded = jsonDecode(res.body);
+      final data = decoded is Map ? decoded['data'] : null;
+      final streams = data is Map ? data['streams'] : null;
+      final edges = streams is Map ? streams['edges'] : null;
+      if (edges is! List) return const [];
+
+      final items = <VideoItem>[];
+      for (final edge in edges) {
+        final node = edge is Map ? edge['node'] : null;
+        final broadcaster = node is Map ? node['broadcaster'] : null;
+        if (node is! Map || broadcaster is! Map) continue;
+        final login = broadcaster['login']?.toString().trim().toLowerCase();
+        if (login == null || login.isEmpty) continue;
+        final name = broadcaster['displayName']?.toString().trim() ?? '';
+        final title = node['title']?.toString().trim() ?? '';
+        final game = node['game'];
+        final gameName = game is Map ? game['name']?.toString().trim() : null;
+        items.add(
+          VideoItem(
+            id: 'twitch_live_$login',
+            title: title.isEmpty ? 'Live on Twitch' : 'LIVE: $title',
+            channelName: name.isEmpty ? login : name,
+            channelId: login,
+            thumbnailUrl: node['previewImageURL']?.toString(),
+            originalUrl: 'https://www.twitch.tv/$login',
+            instanceHost: 'twitch.tv',
+            publishedAt: _parseFlexibleDate(node['createdAt']?.toString()),
+            tags: [if (gameName != null && gameName.isNotEmpty) gameName],
+            source: VideoPlatform.twitch,
+            viewCount: _viewCount(node['viewersCount']),
+          ),
+        );
+      }
+      return items;
+    } catch (_) {
+      return const [];
     }
   }
 
@@ -4942,30 +5018,33 @@ class _FeedPool {
   final List<VideoItem> mentions = [];
 }
 
-/// The turn of one topic: 2 cards, possibly from two sites.
+/// The turn of one topic on one site: 2 cards.
 class _TopicTurn {
   final FeedSubject subject;
   int left;
-  final Set<String> missed = {};
 
   _TopicTurn(this.subject, this.left);
 }
 
-/// One run of the "All" Feed. Every step is the same 12 cards: the 2x2 of each
-/// site, then 4 random popular ones. The 2x2 is filled with ★ Favorites until
-/// none are left, then bookmarks, "More My Kind" and history, and starts over
-/// with other videos. Whatever runs out leaves its places to the next.
+/// One run of the "All" Feed. Every step is the same block: 2 cards of each
+/// site, then 1 random popular card of each site. That is 2x2 + 4, or 2x2 + 5
+/// when Twitch is on.
+///
+/// JP's rule, not to be changed: every site is treated the same and keeps its
+/// places. They are filled from that site only: its ★ Favorites, then
+/// bookmarks, "More My Kind" and history, then its popular videos. Each site
+/// goes through all of these at its own pace, and never takes the places of
+/// another.
 class FeedCycleSession {
   static const int stepsPerPage = 2;
-  static const int _gridCards = 8;
-  static const int _randomCards = 4;
+  static const int _cardsPerSite = 2;
   static const int _cardsPerTopic = 2;
 
   /// The ★ Favorites get 2 cards each while they fit in these places, and
   /// always at least 1.
   static const int favoritePlaces = 24;
 
-  static const int _maxTopicAttempts = 8;
+  static const int _maxTopicAttempts = 12;
   static const int _maxFetchesPerTopic = 3;
   static const int _maxPopularRounds = 3;
   static const int _minPopular = 6;
@@ -4974,6 +5053,7 @@ class FeedCycleSession {
     'peertube',
     'odysee',
     'archive',
+    'twitch',
   ];
   static const Map<String, String> _siteNames = {
     'youtube': 'YouTube',
@@ -4999,8 +5079,11 @@ class FeedCycleSession {
   bool _hadFavorites = false;
 
   List<FeedSubject> _subjects = const [];
-  List<_TopicTurn> _turns = [];
-  final Set<String> _servedHistory = {};
+
+  /// The topics still to come on each site, in order.
+  final Map<String, List<_TopicTurn>> _turns = {};
+  final Set<String> _sitesWithOrder = {};
+  final Map<String, int> _historyCards = {};
 
   /// Site and topic pairs that have nothing.
   final Set<String> _emptyPairs = {};
@@ -5015,7 +5098,6 @@ class FeedCycleSession {
   final Map<String, FeedReason> _reasons = {};
   String? _lastFavoriteUrl;
   bool _started = false;
-  bool _hasOrder = false;
 
   FeedCycleSession._(
     this._service, {
@@ -5086,52 +5168,45 @@ class FeedCycleSession {
     final cards = <VideoItem>[];
     _takeFavorites(_favorites, cards);
     await _takeTopics(cards);
-
-    // The 2x2 stays full when everything else has run out.
     final sites = _enabledSites.toList();
-    var perSite = 2;
-    while (cards.length < _gridCards) {
-      final before = cards.length;
-      for (final site in sites) {
-        final have = cards.where((v) => _siteOf(v) == site).length;
-        _takePopular(site, min(perSite - have, _gridCards - cards.length), cards);
-      }
-      if (cards.length == before && perSite >= _gridCards) break;
-      perSite += 2;
+    for (final site in sites) {
+      _takePopular(site, _room(site, cards), cards);
     }
 
-    final random = <VideoItem>[];
-    while (random.length < _randomCards) {
-      final before = random.length;
-      for (final site in sites) {
-        _takePopular(site, min(1, _randomCards - random.length), random);
+    final grid = [
+      for (final site in sites) ...cards.where((v) => _siteOf(v) == site),
+    ];
+    for (final card in grid) {
+      if (reasonFor(card)?.kind == FeedReasonKind.favorite) {
+        _lastFavoriteUrl = card.originalUrl;
       }
-      if (random.length == before) break;
     }
-    return [...cards, ...random];
+    final random = <VideoItem>[];
+    for (final site in sites) {
+      _takePopular(site, 1, random);
+    }
+    return [...grid, ...random];
   }
+
+  /// How many of the places of [site] in the 2x2 are still empty.
+  static int _room(String site, List<VideoItem> cards) =>
+      _cardsPerSite - cards.where((v) => _siteOf(v) == site).length;
 
   static String _siteOf(VideoItem item) =>
       LocalRecommendationService._providerBucketKey(item);
 
   // ---------------------------------------------------------------- Favorites
 
-  /// 2 cards per site, then again while there is room, so favorites of one site
-  /// fill the places of a site without any.
+  /// Each site's own favorites, in its own places.
   void _takeFavorites(List<VideoItem> queue, List<VideoItem> cards) {
-    while (cards.length < _gridCards) {
-      final before = cards.length;
-      for (final site in LocalRecommendationService._providerRotationOrder) {
-        final taken = _take(
-          queue,
-          min(2, _gridCards - cards.length),
-          cards,
-          reason: (_) => const FeedReason(FeedReasonKind.favorite),
-          where: (v) => _siteOf(v) == site,
-        );
-        if (taken > 0) _lastFavoriteUrl = cards.last.originalUrl;
-      }
-      if (cards.length == before) return;
+    for (final site in _enabledSites) {
+      _take(
+        queue,
+        _room(site, cards),
+        cards,
+        reason: (_) => const FeedReason(FeedReasonKind.favorite),
+        where: (v) => _siteOf(v) == site,
+      );
     }
   }
 
@@ -5197,11 +5272,13 @@ class FeedCycleSession {
   void _readTopics() {
     _subjects = _service.deriveInterests().subjects;
     final known = {for (final s in _subjects) s.key: s};
-    _turns = [
-      for (final turn in _turns)
-        if (known[turn.subject.key] case final subject?)
-          _TopicTurn(subject, turn.left)..missed.addAll(turn.missed),
-    ];
+    for (final site in _turns.keys.toList()) {
+      _turns[site] = [
+        for (final turn in _turns[site]!)
+          if (known[turn.subject.key] case final subject?)
+            _TopicTurn(subject, turn.left),
+      ];
+    }
   }
 
   String _pairKey(String site, FeedSubject subject) => '$site|${subject.key}';
@@ -5212,83 +5289,79 @@ class FeedCycleSession {
       subject.queries.any((q) => !_cursor('$site|$q').isDry);
 
   /// A history topic gives 2 cards in all, also across refreshes.
-  bool _isHistoryDone(FeedSubject subject) =>
-      subject.tier == InterestTier.history &&
-      (_servedHistory.contains(subject.key) ||
-          _library.historyCardsShown(subject.sources) >= _cardsPerTopic);
+  int _historyLeft(FeedSubject subject) =>
+      _cardsPerTopic -
+      max(
+        _historyCards[subject.key] ?? 0,
+        _library.historyCardsShown(subject.sources),
+      );
 
-  /// Gives each topic its turn. When the order starts over, favorites that
-  /// still have a card come before them.
-  void _startOrder(Set<String> usedNow) {
-    if (_hasOrder) {
-      _favorites.addAll(_laterFavorites);
-      _laterFavorites.clear();
+  bool _isHistoryDone(FeedSubject subject) =>
+      subject.tier == InterestTier.history && _historyLeft(subject) <= 0;
+
+  /// Gives each topic its turn on [site]. When its order starts over, its
+  /// favorites that still have a card come first.
+  void _startOrder(String site, List<VideoItem> cards) {
+    if (!_sitesWithOrder.add(site)) {
+      _favorites.addAll(_laterFavorites.where((v) => _siteOf(v) == site));
+      _laterFavorites.removeWhere((v) => _siteOf(v) == site);
+      _takeFavorites(_favorites, cards);
     }
-    _hasOrder = true;
     final disliked = _service._dislikedFamilies();
-    for (final tier in InterestTier.values) {
-      for (final subject in _subjects.where((s) => s.tier == tier)) {
-        if (usedNow.contains(subject.key) || _isHistoryDone(subject)) continue;
-        if (_enabledSites
-            .every((s) => _emptyPairs.contains(_pairKey(s, subject)))) {
-          continue;
-        }
-        // Topics of a family the user wants less of skip some of their turns.
-        if (_random.nextInt(100) >= disliked.keepPercentFor(subject.key)) {
-          continue;
-        }
-        _turns.add(
-          _TopicTurn(subject, _cardsPerTopic)
-            ..missed.addAll(
-              _enabledSites
-                  .where((s) => _emptyPairs.contains(_pairKey(s, subject))),
-            ),
-        );
-      }
-    }
+    _turns[site] = [
+      for (final tier in InterestTier.values)
+        for (final subject in _subjects.where((s) => s.tier == tier))
+          if (!_isHistoryDone(subject) &&
+              !_emptyPairs.contains(_pairKey(site, subject)) &&
+              // Topics of a family the user wants less of skip some turns.
+              _random.nextInt(100) < disliked.keepPercentFor(subject.key))
+            _TopicTurn(subject, _cardsPerTopic),
+    ];
   }
 
+  /// Fills the places of each site with its own next topics. One topic has 2
+  /// cards at most in a block, so a site skips a topic that another site has
+  /// just shown, and comes back to it in the next block.
   Future<void> _takeTopics(List<VideoItem> cards) async {
-    final usedNow = <String>{};
-    var hasStartedOver = false;
-    for (var attempt = 0;
-        attempt < _maxTopicAttempts && cards.length < _gridCards;
-        attempt++) {
-      if (_turns.isEmpty) {
-        if (hasStartedOver) return;
-        hasStartedOver = _hasOrder;
-        _startOrder(usedNow);
-        _takeFavorites(_favorites, cards);
-        if (_turns.isEmpty) continue;
-      }
-
+    final inBlock = <String, int>{};
+    final startedNow = <String>{};
+    for (var attempt = 0; attempt < _maxTopicAttempts; attempt++) {
       final jobs = <({String site, _TopicTurn turn, int count})>[];
-      var open = _gridCards - cards.length;
-      final sites = _enabledSites.toList()
-        ..sort((a, b) {
-          int have(String s) => cards.where((v) => _siteOf(v) == s).length;
-          final byCount = have(a).compareTo(have(b));
-          return byCount != 0
-              ? byCount
-              : _sites.indexOf(a).compareTo(_sites.indexOf(b));
-        });
-      // Topic by topic, each from the emptiest site that may have it. A topic
-      // that has to wait for its site also holds back the ones after it.
-      for (final turn in _turns) {
-        if (open <= 0) break;
-        final site = sites
-            .where((s) =>
-                !turn.missed.contains(s) && !jobs.any((j) => j.site == s))
-            .firstOrNull;
-        if (site == null) break;
-        final count = min(turn.left, open);
-        jobs.add((site: site, turn: turn, count: count));
-        open -= count;
+      final reserved = {...inBlock};
+      for (final site in _enabledSites) {
+        ({String site, _TopicTurn turn, int count})? next() {
+          for (final turn in _turns[site] ?? const <_TopicTurn>[]) {
+            final key = turn.subject.key;
+            final count = [
+              turn.left,
+              _room(site, cards),
+              _cardsPerTopic - (reserved[key] ?? 0),
+              if (turn.subject.tier == InterestTier.history)
+                _historyLeft(turn.subject),
+            ].reduce(min);
+            if (count > 0) return (site: site, turn: turn, count: count);
+          }
+          return null;
+        }
+
+        if (_room(site, cards) <= 0) continue;
+        var job = next();
+        if (job == null &&
+            (_turns[site] ?? const []).isEmpty &&
+            startedNow.add(site)) {
+          _startOrder(site, cards);
+          if (_room(site, cards) <= 0) continue;
+          job = next();
+        }
+        if (job == null) continue;
+        jobs.add(job);
+        reserved.update(
+          job.turn.subject.key,
+          (n) => n + job!.count,
+          ifAbsent: () => job!.count,
+        );
       }
-      if (jobs.isEmpty) {
-        _turns.clear();
-        continue;
-      }
+      if (jobs.isEmpty) return;
 
       await Future.wait([
         for (final j in jobs) _fetchTopic(j.site, j.turn.subject, j.count),
@@ -5310,21 +5383,23 @@ class FeedCycleSession {
                   ? subject.sources
                   : const {},
             );
-        var taken = _take(pool.fresh, count, cards, reason: reason);
-        taken += _take(pool.shown, count - taken, cards, reason: reason);
-        taken += _take(pool.mentions, count - taken, cards, reason: reason);
-        if (taken > 0) usedNow.add(subject.key);
+        bool isSite(VideoItem v) => _siteOf(v) == site;
+        var taken = _take(pool.fresh, count, cards, reason: reason, where: isSite);
+        taken += _take(pool.shown, count - taken, cards,
+            reason: reason, where: isSite);
+        taken += _take(pool.mentions, count - taken, cards,
+            reason: reason, where: isSite);
+        inBlock.update(subject.key, (n) => n + taken, ifAbsent: () => taken);
+        if (subject.tier == InterestTier.history) {
+          _historyCards.update(subject.key, (n) => n + taken,
+              ifAbsent: () => taken);
+        }
         turn.left -= taken;
-        if (taken < count) {
-          turn.missed.add(site);
-          if (taken == 0) _emptyPairs.add(_pairKey(site, subject));
-        }
-        if (turn.left <= 0 || _enabledSites.every(turn.missed.contains)) {
-          _turns.remove(turn);
-          if (subject.tier == InterestTier.history) {
-            _servedHistory.add(subject.key);
-          }
-        }
+        if (taken == 0) _emptyPairs.add(_pairKey(site, subject));
+        if (taken < count || turn.left <= 0) _turns[site]!.remove(turn);
+      }
+      for (final turns in _turns.values) {
+        turns.removeWhere((t) => _isHistoryDone(t.subject));
       }
     }
   }
@@ -5499,10 +5574,9 @@ class FeedCycleSession {
     final notToday = _library.notTodayKeys();
     return (item) {
       final site = _siteOf(item);
-      final isSiteOn = site == 'twitch'
-          ? _service._shouldFetchFavoriteTwitch
-          : _library.isProviderEnabled(site);
-      if (!isSiteOn || _library.isBlockedVideo(item)) return false;
+      if (!_library.isProviderEnabled(site) || _library.isBlockedVideo(item)) {
+        return false;
+      }
       if (_service._isLessened(item, disliked)) return false;
       if (!_library.includeShorts &&
           LocalRecommendationService.isShortVideo(item)) {
