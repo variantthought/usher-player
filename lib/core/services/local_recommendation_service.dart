@@ -5227,14 +5227,25 @@ class FeedCycleSession {
     for (final c in open) {
       _fetchedFavoriteIds.add(c.channel.id);
     }
-    // Quiet channels last; before them, those not shown yet, then newest first.
+    // Quiet channels last. Active channels sort by newest post first,
+    // regardless of whether they were shown before, so a favorite's new
+    // post stays first until watched. Quiet channels keep today's order:
+    // not shown yet first, then newest first.
     int compare(
       ({VideoItem item, bool isQuiet}) a,
       ({VideoItem item, bool isQuiet}) b,
     ) {
       if (a.isQuiet != b.isQuiet) return a.isQuiet ? 1 : -1;
-      final byShown = (_lastShownAt?.call(a.item) ?? 0)
-          .compareTo(_lastShownAt?.call(b.item) ?? 0);
+      if (!a.isQuiet) {
+        // Both active: newest first, ignore last-shown.
+        final aTime = a.item.publishedAt?.millisecondsSinceEpoch ?? 0;
+        final bTime = b.item.publishedAt?.millisecondsSinceEpoch ?? 0;
+        return bTime.compareTo(aTime);
+      }
+      // Both quiet: not shown yet first, then newest first.
+      final aShown = _lastShownAt?.call(a.item) ?? 0;
+      final bShown = _lastShownAt?.call(b.item) ?? 0;
+      final byShown = aShown.compareTo(bShown);
       if (byShown != 0) return byShown;
       final aTime = a.item.publishedAt?.millisecondsSinceEpoch ?? 0;
       final bTime = b.item.publishedAt?.millisecondsSinceEpoch ?? 0;

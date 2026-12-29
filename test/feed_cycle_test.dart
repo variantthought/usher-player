@@ -38,6 +38,25 @@ class _FakeLibrary extends LocalLibrary {
   bool isProviderEnabled(String providerKey) => !disabled.contains(providerKey);
 }
 
+/// A library whose [watchedKeys] return an explicit set, bypassing history
+/// persistence so tests can mark videos as watched without disk I/O.
+class _WatchedLibrary extends _FakeLibrary {
+  final Set<String> extraWatched = {};
+  @override
+  Set<String> get watchedKeys => {...super.watchedKeys, ...extraWatched};
+}
+
+/// A library whose [notTodayKeys] return an explicit set, bypassing
+/// persistence so tests can mark videos as Not Today without disk I/O.
+class _NotTodayLibrary extends _FakeLibrary {
+  final Set<String> extraNotToday = {};
+  @override
+  Set<String> notTodayKeys({DateTime? now}) => {
+    ...super.notTodayKeys(now: now),
+    ...extraNotToday,
+  };
+}
+
 /// A mirror from the service's second group, tried after `yewtu.be`.
 const _backupMirror = 'inv.perditum.com';
 
@@ -86,6 +105,9 @@ class _FakeWeb {
 
   /// Milliseconds to delay helper /feed/unauthenticated responses.
   int helpersSlowMs = 0;
+
+  /// Per-channel first-hours offset for RSS published dates.
+  Map<String, int> channelFirstHours = {};
 
   _FakeWeb({this.dry = const {}, this.videosPerPage = 30});
 
@@ -271,8 +293,11 @@ class _FakeWeb {
       for (final id in ids) {
         final fail = apiChannelFail.contains(id);
         channels[id] = {
-          'all': fail ? null : _rssXml(id, shorts: newestShorts),
-          'videos': fail ? null : _rssXml(id),
+          'all': fail ? null
+              : _rssXml(id, shorts: newestShorts,
+                  firstHours: channelFirstHours[id] ?? 30),
+          'videos': fail ? null
+              : _rssXml(id, firstHours: channelFirstHours[id] ?? 30),
         };
       }
       return _json({'channels': channels});
@@ -284,7 +309,8 @@ class _FakeWeb {
 
   /// One of YouTube's lists for [channelId]: [shorts] Shorts, the newest, then
   /// 4 normal videos. YouTube's list of normal videos has no Shorts.
-  String _rssXml(String channelId, {int shorts = 0}) {
+  /// [firstHours] offsets the published hours of the newest normal video.
+  String _rssXml(String channelId, {int shorts = 0, int firstHours = 30}) {
     final now = DateTime.now().toUtc();
     String entry(String title, String key, String path, int hours) {
       final id = _youTubeId(key);
@@ -301,7 +327,7 @@ class _FakeWeb {
       for (var i = 0; i < shorts; i++)
         entry('short clip $i', 'short-$channelId-$i', 'shorts/', i + 1),
       for (var i = 0; i < 4; i++)
-        entry('favorite clip $i', 'fav-$channelId-$i', 'watch?v=', i + 30),
+        entry('favorite clip $i', 'fav-$channelId-$i', 'watch?v=', firstHours + i),
     ].take(15);
     return '<feed>${entries.join()}</feed>';
   }
@@ -646,7 +672,243 @@ void main() {
           expect(web.apiMostAtOnce, 3);
         });
       });
+
+    // --- v0.25: favorite's newest post stays first until watched ---
+
+    test('shown favorite stays first ahead of never-shown older posts',
+        () async {
+      LocalRecommendationService.needsHelperForYouTubeChannels = true;
+      addTearDown(
+        () => LocalRecommendationService.needsHelperForYouTubeChannels = false,
+      );
+      const idA = 'UCaaaaaaaaaaaaaaaaaaaaaa';
+      const idB = 'UCbbbbbbbbbbbbbbbbbbbbbb';
+      // Channel A: newest post 30h ago; Channel B: newest 31h ago (older).
+      final web = _FakeWeb()..channelFirstHours = {idA: 30, idB: 31};
+      final library = _FakeLibrary()
+        ..favoriteChannels = [
+          FavoriteChannel(
+            id: idA, name: 'Fav A', channelId: idA,
+            platform: VideoPlatform.youtube,
+          ),
+          FavoriteChannel(
+            id: idB, name: 'Fav B', channelId: idB,
+            platform: VideoPlatform.youtube,
+          ),
+        ];
+
+      // First feed: both favorites appear; capture A's clip 0 identity keys.
+      final shownKeys = <String>{};
+      await _withSession(library, web, (session, _) async {
+        final feed = [...await session.nextPage()];
+        final favorites =
+            feed.where((v) => _kind(v) == 'favorite').toList();
+        final aClip0 = favorites.firstWhere((v) => v.channelId == idA);
+        shownKeys.addAll(LocalRecommendationService.videoIdentityKeys(aClip0));
+      });
+
+      // Second feed: A (30h, shown before) stays first ahead of B (31h,
+      // never shown). v0.24 sorts by last-shown (B wins); v0.25 sorts by
+      // publishedAt newest first (A wins).
+      await http.runWithClient(
+        () async {
+          final seen = <String>{};
+          final session = LocalRecommendationService(library: library)
+              .startFeedCycle(
+                seenVideoIds: seen,
+                lastShownAt: (item) {
+                  final keys = LocalRecommendationService.videoIdentityKeys(item);
+                  return shownKeys.any(keys.contains)
+                      ? DateTime.now().millisecondsSinceEpoch
+                      : null;
+                },
+                random: Random(7),
+              );
+          final feed = [...await session.nextPage()];
+          final favorites =
+              feed.where((v) => _kind(v) == 'favorite').toList();
+          // A's clip 0 (30h, shown before) must be the first favorite card,
+          // ahead of B's clip 0 (31h, never shown).
+          final aClip0 = favorites.firstWhere(
+            (v) => LocalRecommendationService.videoIdentityKeys(v)
+                .any(shownKeys.contains),
+          );
+          expect(favorites.indexOf(aClip0), 0);
+        },
+        () => MockClient(web.handle),
+      );
     });
+
+    test('shown favorite removed when watched with Hide Watched on',
+        () async {
+      LocalRecommendationService.needsHelperForYouTubeChannels = true;
+      addTearDown(
+        () => LocalRecommendationService.needsHelperForYouTubeChannels = false,
+      );
+      const idA = 'UCaaaaaaaaaaaaaaaaaaaaaa';
+      final web = _FakeWeb();
+
+      // First feed: capture A's clip 0 watch keys.
+      final watchedKeys = <String>{};
+      await _withSession(
+        _FakeLibrary()
+          ..favoriteChannels = [
+            FavoriteChannel(
+              id: idA, name: 'Fav A', channelId: idA,
+              platform: VideoPlatform.youtube,
+            ),
+          ],
+        web,
+        (session, _) async {
+          final feed = [...await session.nextPage()];
+          final favorites =
+              feed.where((v) => _kind(v) == 'favorite').toList();
+          expect(favorites.isNotEmpty, isTrue);
+          final aClip0 = favorites.firstWhere(
+            (v) => v.channelId == idA && v.title == 'favorite clip 0',
+          );
+          watchedKeys.addAll(
+            LocalRecommendationService.videoIdentityKeys(aClip0),
+          );
+        },
+      );
+
+      // New library with A's clip 0 in watchedKeys and Hide Watched on.
+      final library2 = _WatchedLibrary()
+        ..favoriteChannels = [
+          FavoriteChannel(
+            id: idA, name: 'Fav A', channelId: idA,
+            platform: VideoPlatform.youtube,
+          ),
+        ]
+        ..hideWatchedInFeed = true
+        ..extraWatched.addAll(watchedKeys);
+
+      // New feed: A's clip 0 is gone.
+      await _withSession(library2, web, (session, _) async {
+        final feed = [...await session.nextPage()];
+        expect(
+          feed.where((v) => _kind(v) == 'favorite').map((v) => v.channelId),
+          isNot(contains(idA)),
+        );
+      });
+    });
+
+    test('shown favorite removed when marked Not Today', () async {
+      LocalRecommendationService.needsHelperForYouTubeChannels = true;
+      addTearDown(
+        () => LocalRecommendationService.needsHelperForYouTubeChannels = false,
+      );
+      const idA = 'UCaaaaaaaaaaaaaaaaaaaaaa';
+      final web = _FakeWeb();
+
+      // First feed: capture A's clip 0 video identity keys.
+      final notTodayKeys = <String>{};
+      await _withSession(
+        _FakeLibrary()
+          ..favoriteChannels = [
+            FavoriteChannel(
+              id: idA, name: 'Fav A', channelId: idA,
+              platform: VideoPlatform.youtube,
+            ),
+          ],
+        web,
+        (session, _) async {
+          final feed = [...await session.nextPage()];
+          final favorites =
+              feed.where((v) => _kind(v) == 'favorite').toList();
+          expect(favorites.isNotEmpty, isTrue);
+          final aClip0 = favorites.firstWhere(
+            (v) => v.channelId == idA && v.title == 'favorite clip 0',
+          );
+          notTodayKeys.addAll(
+            LocalRecommendationService.videoIdentityKeys(aClip0),
+          );
+        },
+      );
+
+      // New library with A's clip 0 in notTodayKeys.
+      final library2 = _NotTodayLibrary()
+        ..favoriteChannels = [
+          FavoriteChannel(
+            id: idA, name: 'Fav A', channelId: idA,
+            platform: VideoPlatform.youtube,
+          ),
+        ]
+        ..extraNotToday.addAll(notTodayKeys);
+
+      // New feed: A's clip 0 is gone.
+      await _withSession(library2, web, (session, _) async {
+        final feed = [...await session.nextPage()];
+        expect(
+          feed.where((v) => _kind(v) == 'favorite').map((v) => v.channelId),
+          isNot(contains(idA)),
+        );
+      });
+    });
+
+    test('two quiet favorites: not shown yet comes before shown even if older',
+        () async {
+      LocalRecommendationService.needsHelperForYouTubeChannels = true;
+      addTearDown(
+        () => LocalRecommendationService.needsHelperForYouTubeChannels = false,
+      );
+      const idA = 'UCaaaaaaaaaaaaaaaaaaaaaa';
+      const idB = 'UCbbbbbbbbbbbbbbbbbbbbbb';
+      // Both channels are quiet: all uploads older than 14 days (336h).
+      // A: 400h ago (shown before); B: 401h ago (older, never shown).
+      final web = _FakeWeb()..channelFirstHours = {idA: 400, idB: 401};
+      final library = _FakeLibrary()
+        ..favoriteChannels = [
+          FavoriteChannel(
+            id: idA, name: 'Fav A', channelId: idA,
+            platform: VideoPlatform.youtube,
+          ),
+          FavoriteChannel(
+            id: idB, name: 'Fav B', channelId: idB,
+            platform: VideoPlatform.youtube,
+          ),
+        ];
+
+      // First feed: both appear; capture A's clip 0 identity keys.
+      final shownKeys = <String>{};
+      await _withSession(library, web, (session, _) async {
+        final feed = [...await session.nextPage()];
+        final favorites =
+            feed.where((v) => _kind(v) == 'favorite').toList();
+        final aClip0 = favorites.firstWhere((v) => v.channelId == idA);
+        shownKeys.addAll(LocalRecommendationService.videoIdentityKeys(aClip0));
+      });
+
+      // Second feed: both quiet. B (401h, never shown) comes before A (400h,
+      // shown before) even though B's post is older.
+      await http.runWithClient(
+        () async {
+          final seen = <String>{};
+          final session = LocalRecommendationService(library: library)
+              .startFeedCycle(
+                seenVideoIds: seen,
+                lastShownAt: (item) {
+                  final keys = LocalRecommendationService.videoIdentityKeys(item);
+                  return shownKeys.any(keys.contains)
+                      ? DateTime.now().millisecondsSinceEpoch
+                      : null;
+                },
+                random: Random(7),
+              );
+          final feed = [...await session.nextPage()];
+          final favorites =
+              feed.where((v) => _kind(v) == 'favorite').toList();
+          expect(favorites.length, 2);
+          final bClip0 = favorites.firstWhere((v) => v.channelId == idB);
+          final aClip0 = favorites.firstWhere((v) => v.channelId == idA);
+          expect(favorites.indexOf(bClip0), 0);
+          expect(favorites.indexOf(aClip0), 1);
+        },
+        () => MockClient(web.handle),
+      );
+    });
+  });
 
     test('phone: 6 new Shorts do not hide the normal videos', () async {
       final library = _FakeLibrary()
