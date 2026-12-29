@@ -21,6 +21,7 @@ class SubscriptionsFeedScreen extends StatefulWidget {
   final ValueChanged<VideoItem> onPlayVideo;
   final VoidCallback? onLibraryChanged;
   final int libraryRevision;
+  final DateTime Function()? clock;
 
   const SubscriptionsFeedScreen({
     super.key,
@@ -29,6 +30,7 @@ class SubscriptionsFeedScreen extends StatefulWidget {
     required this.onPlayVideo,
     this.onLibraryChanged,
     this.libraryRevision = 0,
+    this.clock,
   });
 
   @override
@@ -36,8 +38,7 @@ class SubscriptionsFeedScreen extends StatefulWidget {
       _SubscriptionsFeedScreenState();
 }
 
-class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen>
-    with WidgetsBindingObserver {
+class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   late final LocalRecommendationService _recommendationService;
   final TextEditingController _searchController = TextEditingController();
 
@@ -60,6 +61,9 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen>
 
   /// Tracks time away and signals when the user returns after 30+ minutes.
   final _feedReturn = FeedReturn();
+
+  /// Listens to app lifecycle (page hidden/shown).
+  late final AppLifecycleListener _pageListener;
 
   Timer? _feedMemorySaveTimer;
   final Set<String> _boostedUrls = <String>{};
@@ -98,7 +102,6 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen>
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
     _recommendationService = LocalRecommendationService(
       library: widget.library,
     );
@@ -106,6 +109,25 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen>
     _searchController.clear();
     _activeSearchQuery = '';
     _loadFeed();
+    _pageListener = AppLifecycleListener(
+      onHide: () => _onFeedVisibility(page: false),
+      onShow: () => _onFeedVisibility(page: true),
+    );
+  }
+
+  void _onFeedVisibility({bool? tab, bool? page}) {
+    if (!mounted) return;
+    final isBack = _feedReturn.setVisible(
+      tab: tab,
+      page: page,
+      now: widget.clock?.call(),
+    );
+    if (isBack &&
+        !_isLoading &&
+        _searchController.text.isEmpty &&
+        _activeSearchQuery.isEmpty) {
+      _loadFeed();
+    }
   }
 
   @override
@@ -916,27 +938,9 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen>
       _feedMemorySaveTimer!.cancel();
       _saveFeedMemory();
     }
-    WidgetsBinding.instance.removeObserver(this);
+    _pageListener.dispose();
     _searchController.dispose();
     super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      _isPageVisible = true;
-      if (_feedReturn.update()) {
-        if (!_isLoading &&
-            _searchController.text.isEmpty &&
-            _activeSearchQuery.isEmpty &&
-            mounted) {
-          _loadFeed();
-        }
-      }
-    } else if (state == AppLifecycleState.paused) {
-      _isPageVisible = false;
-      _feedReturn.update();
-    }
   }
 
   @override
@@ -945,24 +949,54 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen>
     _isTabVisible = Visibility.of(context);
 
     // Check tab visibility changes in post-frame (never load during build).
-    if (wasTabVisible != _isTabVisible) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        if (_feedReturn.update()) {
-          if (!_isLoading &&
-              _searchController.text.isEmpty &&
-              _activeSearchQuery.isEmpty) {
-            _loadFeed();
-          }
-        }
-      });
+    final isTabVisible = _isTabVisible;
+    if (isTabVisible != _feedReturn.tabVisible) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _onFeedVisibility(tab: isTabVisible),
+      );
     }
-
     final showTwitchChip = _canShowTwitchInFeed;
     final showYouTubeChip = widget.library.isProviderEnabled('youtube');
     final showPeerTubeChip = widget.library.isProviderEnabled('peertube');
     final showOdyseeChip = widget.library.isProviderEnabled('odysee');
     final showArchiveChip = widget.library.isProviderEnabled('archive');
+
+    if (!_isPlatformChipVisible(_selectedPlatform)) {
+      _selectedPlatform = 'all';
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _loadFeed();
+      });
+    } else if (_items.any((v) => !_isItemAllowedByProviderSettings(v))) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        setState(() {
+          final allowed =
+              _items.where(_isItemAllowedByProviderSettings).toList();
+          if (_feedCycle != null) {
+            _items = allowed;
+          } else if (_selectedPlatform == 'all' && !_isFreshBrowseFeed) {
+            final interleaved =
+                LocalRecommendationService.interleaveProviderBuckets(
+              allowed,
+              maxConsecutivePerProvider: 2,
+              dislikedTopics: widget.library.dislikedTopics,
+              favorites: widget.library.favoriteChannels,
+            );
+            _items = LocalRecommendationService.enforceMaxConsecutivePerProvider(
+              interleaved,
+              maxConsecutivePerProvider: 2,
+            );
+          } else if (_selectedPlatform == 'all') {
+            _items = LocalRecommendationService.enforceMaxConsecutivePerProvider(
+              allowed,
+              maxConsecutivePerProvider: 2,
+            );
+          } else {
+            _items = allowed;
+          }
+        });
+      });
+    }
 
     return Scaffold(
       backgroundColor: const Color(0xFF121212),
