@@ -168,6 +168,14 @@ class _FakeWeb {
       }
       final p = jsonDecode(r.body)['params'] as Map<String, dynamic>;
       final query = p['text'] ?? '';
+      final isOdyseeFavorite =
+          p.containsKey('channel') || p.containsKey('channel_ids');
+      if (isOdyseeFavorite) {
+        final ps = p['page_size'];
+        odyseePageSizeRequested.add(
+          ps is int ? ps : int.tryParse(ps?.toString() ?? '') ?? -1,
+        );
+      }
       final slug = '$query'.replaceAll(' ', '-');
       final kind = query == '' ? 'browse' : 'topic';
       calls.add('odysee|$kind|$query|${p['page']}');
@@ -192,6 +200,12 @@ class _FakeWeb {
         });
       }
       final query = q['q']!;
+      final isArchiveFavorite = query.startsWith('creator:');
+      if (isArchiveFavorite) {
+        archiveRowsRequested.add(
+          int.tryParse(q['rows'] ?? '') ?? -1,
+        );
+      }
       final kind = query.startsWith('mediatype:') ? 'browse' : 'topic';
       calls.add('archive|$kind|$query|${q['page']}');
       if (kind == 'topic' && noTopics.contains('archive')) {
@@ -1530,28 +1544,27 @@ void main() {
     test('Archive Shorts toggle only changes what is shown', () async {
       final web = _FakeWeb();
 
-      // Shorts off: no Shorts shown (if Archive returns anything)
-      final libraryOff = _FakeLibrary()
-        ..includeShorts = false
-        ..favoriteChannels = [
-          FavoriteChannel(
-            id: 'ar1',
-            name: 'Test Archive',
-            channelId: 'testcreator',
-            platform: VideoPlatform.directStream,
-            instanceHost: 'archive.org',
-          ),
-        ];
-      await _withSession(libraryOff, web, (session, _) async {
-        final feed = [...await session.nextPage()];
-        final archiveVideos =
-            feed.where((v) => v.instanceHost == 'archive.org').toList();
-        for (final v in archiveVideos) {
-          expect(v.originalUrl, isNot(contains('/shorts/')));
-        }
-      });
+      // a. Requests 15 videos with Shorts on and off.
+      for (final shortsOn in [true, false]) {
+        web.archiveRowsRequested.clear();
+        final library = _FakeLibrary()
+          ..includeShorts = shortsOn
+          ..favoriteChannels = [
+            FavoriteChannel(
+              id: 'ar1',
+              name: 'Test Archive',
+              channelId: 'testcreator',
+              platform: VideoPlatform.directStream,
+              instanceHost: 'archive.org',
+            ),
+          ];
+        await _withSession(library, web, (session, _) async {
+          await session.nextPage();
+          expect(web.archiveRowsRequested, contains(15));
+        });
+      }
 
-      // Shorts on, 8 newest watched, Hide Watched on: next 2 appear.
+      // b. Shorts on, 8 newest watched, Hide Watched on: next 2 appear.
       final watchedKeys = <String>{};
       await _withSession(
         _FakeLibrary()
@@ -1606,7 +1619,8 @@ void main() {
         }
       });
 
-      // Shorts off: no Short is shown, normal videos are.
+      // c. Shorts off: no Short is shown, normal videos are.
+      web.archiveRowsRequested.clear();
       final library3 = _FakeLibrary()
         ..includeShorts = false
         ..favoriteChannels = [
@@ -1623,6 +1637,7 @@ void main() {
         final favorites =
             feed.where((v) => v.instanceHost == 'archive.org').toList();
         expect(favorites.isNotEmpty, isTrue);
+        expect(web.archiveRowsRequested, contains(15));
         for (final v in favorites) {
           expect(v.originalUrl, isNot(contains('/shorts/')));
         }
@@ -1630,8 +1645,83 @@ void main() {
     });
 
     test('Odysee Shorts toggle only changes what is shown', () async {
-      // Shorts off: no Shorts shown (if Odysee returns anything)
-      final libraryOff = _FakeLibrary()
+      final web = _FakeWeb();
+
+      // a. Requests 15 videos with Shorts on and off.
+      for (final shortsOn in [true, false]) {
+        web.odyseePageSizeRequested.clear();
+        final library = _FakeLibrary()
+          ..includeShorts = shortsOn
+          ..favoriteChannels = [
+            FavoriteChannel(
+              id: 'od1',
+              name: 'Test Odysee',
+              channelId: 'testclaim',
+              platform: VideoPlatform.odysee,
+            ),
+          ];
+        await _withSession(library, web, (session, _) async {
+          await session.nextPage();
+          expect(web.odyseePageSizeRequested, contains(15));
+        });
+      }
+
+      // b. Shorts on, 8 newest watched, Hide Watched on: next 2 appear.
+      final watchedKeys = <String>{};
+      await _withSession(
+        _FakeLibrary()
+          ..includeShorts = true
+          ..favoriteChannels = [
+            FavoriteChannel(
+              id: 'od1',
+              name: 'Test Odysee',
+              channelId: 'testclaim',
+              platform: VideoPlatform.odysee,
+            ),
+          ],
+        web,
+        (session, _) async {
+          final feed = [...await session.nextPage()];
+          final favorites =
+              feed.where((v) => v.source == VideoPlatform.odysee).toList();
+          expect(favorites.isNotEmpty, isTrue);
+          for (final v in favorites.take(8)) {
+            watchedKeys.addAll(
+              LocalRecommendationService.videoIdentityKeys(v),
+            );
+          }
+        },
+      );
+
+      final library2 = _WatchedLibrary()
+        ..includeShorts = true
+        ..favoriteChannels = [
+          FavoriteChannel(
+            id: 'od1',
+            name: 'Test Odysee',
+            channelId: 'testclaim',
+            platform: VideoPlatform.odysee,
+          ),
+        ]
+        ..hideWatchedInFeed = true
+        ..extraWatched.addAll(watchedKeys);
+
+      await _withSession(library2, web, (session, _) async {
+        final feed = [...await session.nextPage()];
+        final favorites =
+            feed.where((v) => v.source == VideoPlatform.odysee).toList();
+        expect(favorites.length, greaterThanOrEqualTo(2),
+            reason: 'next 2 uploads appear after 8 watched');
+        for (final v in favorites) {
+          final keys = LocalRecommendationService.videoIdentityKeys(v);
+          expect(keys.any(watchedKeys.contains), isFalse,
+              reason: 'watched video should not reappear');
+        }
+      });
+
+      // c. Shorts off: no Short is shown, normal videos are.
+      web.odyseePageSizeRequested.clear();
+      final library3 = _FakeLibrary()
         ..includeShorts = false
         ..favoriteChannels = [
           FavoriteChannel(
@@ -1641,31 +1731,15 @@ void main() {
             platform: VideoPlatform.odysee,
           ),
         ];
-      await _withSession(libraryOff, _FakeWeb(), (session, _) async {
+      await _withSession(library3, web, (session, _) async {
         final feed = [...await session.nextPage()];
-        final odyseeVideos =
+        final favorites =
             feed.where((v) => v.source == VideoPlatform.odysee).toList();
-        for (final v in odyseeVideos) {
+        expect(favorites.isNotEmpty, isTrue);
+        expect(web.odyseePageSizeRequested, contains(15));
+        for (final v in favorites) {
           expect(v.originalUrl, isNot(contains('/shorts/')));
         }
-      });
-
-      // Shorts on: Shorts not filtered out (can appear)
-      final libraryOn = _FakeLibrary()
-        ..includeShorts = true
-        ..favoriteChannels = [
-          FavoriteChannel(
-            id: 'od1',
-            name: 'Test Odysee',
-            channelId: 'testclaim',
-            platform: VideoPlatform.odysee,
-          ),
-        ];
-      await _withSession(libraryOn, _FakeWeb(), (session, _) async {
-        final feed = [...await session.nextPage()];
-        final odyseeVideos =
-            feed.where((v) => v.source == VideoPlatform.odysee).toList();
-        // Odysee API may not respond in test env; if it does, Shorts are kept
       });
     });
   });
