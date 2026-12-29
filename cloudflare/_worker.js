@@ -76,91 +76,49 @@ export default {
       }
     }
 
-    // Cache key: this URL with sorted IDs, no Origin (cache is shared).
-    const cacheKey = new URL(request.url);
-    cacheKey.searchParams.set('channels', [...ids].sort().join(','));
-    cacheKey.searchParams.delete('origin');
-
-    // Try cache first.
-    let cached = null;
+    // One stored answer per set of channels, whatever their order or the caller.
+    const cacheKey = `https://usherplayer.com/api/youtube?channels=${[...ids].sort().join(',')}`;
+    let body = null;
     try {
-      cached = await caches.default.match(cacheKey);
+      const stored = await caches.default.match(cacheKey);
+      if (stored) body = await stored.text();
     } catch (_) {
-      // Cache error never breaks the answer.
+      // A cache error never breaks the answer.
     }
-    if (cached) {
-      const body = await cached.text();
-      const corsHeaders = {};
-      const origin = request.headers.get('Origin');
-      if (origin === 'https://variantthought.github.io') {
-        corsHeaders['Access-Control-Allow-Origin'] = origin;
-      }
-      return new Response(body, {
-        status: 200,
-        headers: {
-          'Content-Type': 'application/json; charset=utf-8',
-          'Cache-Control': 'no-store',
-          'Vary': 'Origin',
-          ...corsHeaders,
-        },
+
+    if (body === null) {
+      // One failing list or channel never fails the others.
+      const results = await Promise.all(ids.map((id) => fetchChannel(id)));
+      body = JSON.stringify({
+        channels: Object.fromEntries(ids.map((id, i) => [id, results[i]])),
       });
-    }
-
-    // CORS: only the GitHub Pages mirror is allowed to call directly.
-    const origin = request.headers.get('Origin');
-    const allowOrigin = origin === 'https://variantthought.github.io' ? origin : null;
-
-    // Fetch both public YouTube lists per channel, in parallel.
-    // 6-second limit covers reading the body.
-    // One failing list (or channel) never fails the others; overall stays 200.
-    const results = await Promise.all(ids.map((id) => fetchChannel(id)));
-
-    const allSucceeded = results.every(
-      (r) => r.all !== null || r.videos !== null,
-    );
-
-    const channels = {};
-    for (let i = 0; i < ids.length; i++) {
-      channels[ids[i]] = results[i];
-    }
-
-    // Store successful answers in cache for 5 minutes, only when every list
-    // succeeded, via ctx.waitUntil so it doesn't block the response.
-    if (allSucceeded) {
-      try {
-        const responseToCache = new Response(JSON.stringify({ channels }), {
-          status: 200,
-          headers: {
-            'Content-Type': 'application/json; charset=utf-8',
-          },
-        });
-        ctx.waitUntil(
-          caches.default.put(cacheKey, responseToCache.clone()).then(() => {
-            // Expire after 5 minutes.
-            setTimeout(() => {
-              caches.default.delete(cacheKey);
-            }, 300000);
-          }),
-        );
-      } catch (_) {
-        // Cache error never breaks the answer.
+      // Keep it 5 minutes, only when YouTube gave every list.
+      if (results.every((r) => r.all !== null && r.videos !== null)) {
+        try {
+          const stored = new Response(body, {
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': 'public, max-age=300',
+            },
+          });
+          ctx.waitUntil(caches.default.put(cacheKey, stored).catch(() => {}));
+        } catch (_) {
+          // A cache error never breaks the answer.
+        }
       }
     }
 
-    const corsHeaders = {};
-    if (allowOrigin !== null) {
-      corsHeaders['Access-Control-Allow-Origin'] = allowOrigin;
+    const headers = {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Vary': 'Origin',
+    };
+    // The copy of Usher Web on GitHub Pages uses this address too.
+    const origin = request.headers.get('Origin');
+    if (origin === 'https://variantthought.github.io') {
+      headers['Access-Control-Allow-Origin'] = origin;
     }
-
-    return new Response(JSON.stringify({ channels }), {
-      status: 200,
-      headers: {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': 'no-store',
-        'Vary': 'Origin',
-        ...corsHeaders,
-      },
-    });
+    return new Response(body, { status: 200, headers });
   },
 };
 
@@ -177,17 +135,27 @@ async function fetchChannel(id) {
   return { all: allXml, videos: videosXml };
 }
 
-// Fetches one YouTube RSS URL with a 6-second limit covering the body read.
+// Reads one YouTube list, 6 seconds at most, body included. Null if it fails.
 async function fetchYtXml(url) {
+  const controller = new AbortController();
+  let timer;
+  const tooSlow = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      resolve(null);
+      controller.abort();
+    }, 6000);
+  });
+  const read = (async () => {
+    try {
+      const res = await fetch(url, { signal: controller.signal });
+      return res.ok ? await res.text() : null;
+    } catch (_) {
+      return null;
+    }
+  })();
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 6000);
-    const res = await fetch(url, { signal: controller.signal });
-    const text = await res.text();
-    clearTimeout(timeout);
-    if (!res.ok) return null;
-    return text;
-  } catch (_) {
-    return null;
+    return await Promise.race([read, tooSlow]);
+  } finally {
+    clearTimeout(timer);
   }
 }

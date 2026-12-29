@@ -2469,57 +2469,95 @@ class LocalRecommendationService {
     return byChannel;
   }
 
-  /// Calls https://usherplayer.com/api/youtube?channels=... in groups of 10.
-  /// Joins "all" and "videos" by video id; no 4 or 6 limit. One failing group
-  /// never fails the others.
-  Future<Map<String, List<VideoItem>>> _fetchYouTubeUploadsFromApi(
+  /// Asks YouTube, through usherplayer.com, for the uploads of [channels] in
+  /// groups of 10. All groups start at once. Gives, for each channel ID, the
+  /// answer of its group, so a slow or failed group never holds the others.
+  Map<String, Future<Map<String, List<VideoItem>>>> _startYouTubeApi(
     List<FavoriteChannel> channels,
-  ) async {
-    final result = <String, List<VideoItem>>{};
-    final ids = <String>[];
-    for (final c in channels) {
-      final cid = c.channelId.trim();
-      if (cid.isNotEmpty && !ids.contains(cid)) ids.add(cid);
-    }
+  ) {
+    final names = {
+      for (final c in channels) c.channelId.trim(): c.name,
+    };
+    final ids = names.keys.toList();
+    final answers = <String, Future<Map<String, List<VideoItem>>>>{};
     for (var i = 0; i < ids.length; i += _youtubeApiGroupSize) {
-      final group = ids.skip(i).take(_youtubeApiGroupSize).join(',');
-      try {
-        final res = await http
-            .get(
-              Uri.parse('https://usherplayer.com/api/youtube?channels=$group'),
-              headers: const {'Accept': 'application/json'},
-            )
-            .timeout(const Duration(seconds: 10));
-        if (res.statusCode != 200) continue;
-        final decoded = jsonDecode(res.body);
-        final channelsMap =
-            (decoded as Map?)?['channels'] as Map<String, dynamic>? ??
-                <String, dynamic>{};
-        channelsMap.forEach((channelId, data) {
-          final entry = data as Map?;
-          if (entry == null) return;
-          final allXml = entry['all'] as String?;
-          final videosXml = entry['videos'] as String?;
-          final items = <VideoItem>[];
-          if (allXml != null && allXml.isNotEmpty) {
-            items.addAll(_parseYouTubeRssItems(allXml, channelId));
-          }
-          final seenIds = items.map((e) => e.id).toSet();
-          if (videosXml != null && videosXml.isNotEmpty) {
-            for (final v in _parseYouTubeRssItems(videosXml, channelId)) {
-              if (!seenIds.contains(v.id)) {
-                seenIds.add(v.id);
-                items.add(v);
-              }
-            }
-          }
-          result[channelId] = items;
-        });
-      } catch (_) {
-        // One group fails: the others still count.
+      final group = ids.skip(i).take(_youtubeApiGroupSize).toList();
+      final answer = _fetchYouTubeApiGroup(group, names);
+      for (final id in group) {
+        answers[id] = answer;
       }
     }
-    return result;
+    return answers;
+  }
+
+  /// One group of [_startYouTubeApi]. Joins "all" and "videos" by video ID.
+  /// Channels YouTube did not answer for are left out. Never throws.
+  Future<Map<String, List<VideoItem>>> _fetchYouTubeApiGroup(
+    List<String> ids,
+    Map<String, String> names,
+  ) async {
+    try {
+      final res = await http.get(
+        Uri.parse(
+          'https://usherplayer.com/api/youtube?channels=${ids.join(',')}',
+        ),
+        headers: const {'Accept': 'application/json'},
+      ).timeout(const Duration(seconds: 8));
+      if (res.statusCode != 200) return const {};
+      final decoded = jsonDecode(res.body);
+      final lists = decoded is Map ? decoded['channels'] : null;
+      if (lists is! Map) return const {};
+
+      final uploads = <String, List<VideoItem>>{};
+      for (final id in ids) {
+        final entry = lists[id];
+        if (entry is! Map) continue;
+        final byId = <String, VideoItem>{};
+        for (final xml in [entry['all'], entry['videos']]) {
+          if (xml is! String) continue;
+          final items =
+              _parseYouTubeRssItems(xml, id, channelName: names[id] ?? '');
+          for (final item in items) {
+            byId.putIfAbsent(item.id, () => item);
+          }
+        }
+        if (byId.isNotEmpty) uploads[id] = byId.values.toList();
+      }
+      return uploads;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  /// The uploads of one favorite on the web: YouTube first. The helper sites
+  /// add missing video lengths, for which YouTube's answer waits 2 seconds at
+  /// most, and replace YouTube when it did not answer. Name search comes last.
+  Future<List<VideoItem>> _fetchYouTubeUploadsForWeb(
+    FavoriteChannel channel, {
+    required Future<Map<String, List<VideoItem>>>? youTube,
+    required Future<Map<String, List<VideoItem>>> helperSites,
+  }) async {
+    final id = channel.channelId.trim();
+    final uploads = (await youTube)?[id] ?? const <VideoItem>[];
+    if (uploads.isEmpty) {
+      final backup = (await helperSites)[id] ?? const <VideoItem>[];
+      return backup.isNotEmpty
+          ? backup
+          : await _searchYouTubeChannelByName(channel);
+    }
+    final helped = await helperSites.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () => const <String, List<VideoItem>>{},
+    );
+    final lengths = {
+      for (final v in helped[id] ?? const <VideoItem>[]) v.id: v.duration,
+    };
+    return [
+      for (final v in uploads)
+        v.duration == null && lengths[v.id] != null
+            ? v.copyWith(duration: lengths[v.id])
+            : v,
+    ];
   }
 
   Future<List<VideoItem>> _fetchPipedChannelFeed(
@@ -2629,88 +2667,28 @@ class LocalRecommendationService {
     }
     if (favorites.isEmpty) return const [];
 
-    final ytFavorites = favorites.where(_isYouTubeChannel).toList();
-    final otherFavorites = favorites.where((c) => !_isYouTubeChannel(c)).toList();
-
-    Map<String, List<VideoItem>> youtubeByChannel = {};
-
-    if (ytFavorites.isNotEmpty && needsHelperForYouTubeChannels) {
-      // Web: YouTube API and helpers run concurrently. Name search last.
-      final apiFuture = _fetchYouTubeUploadsFromApi(ytFavorites);
-      final helperFuture = _fetchYouTubeUploadsFromHelperSites(ytFavorites);
-      final results = await Future.wait<Map<String, List<VideoItem>>>(
-        [apiFuture, helperFuture],
-      );
-      youtubeByChannel = results[0];
-      final helperByChannel = results[1];
-
-      // For channels YouTube answered: helpers get max 2s for lengths.
-      // For channels YouTube missed: helpers get full 7s.
-      for (final c in ytFavorites) {
-        final cid = c.channelId.trim();
-        final ytItems = youtubeByChannel[cid];
-        if (ytItems == null || ytItems.isEmpty) {
-          // YouTube did not answer: helpers fill in (full 7s already ran above).
-          youtubeByChannel[cid] = helperByChannel[cid] ?? const [];
-        } else {
-          // YouTube answered: helpers only fill missing lengths.
-          final helperById = <String, VideoItem>{};
-          for (final h in helperByChannel[cid] ?? const []) {
-            helperById[h.id] = h;
-          }
-          youtubeByChannel[cid] = [
-            for (final item in ytItems)
-              if (item.duration == null &&
-                  helperById[item.id]?.duration != null)
-                item.copyWith(duration: helperById[item.id]!.duration)
-              else
-                item,
-          ];
-        }
-      }
-
-      // Name search stays last: channels neither source answered for.
-      final nameSearchFutures = <Future<void>>[];
-      for (final c in ytFavorites) {
-        final cid = c.channelId.trim();
-        if ((youtubeByChannel[cid] ?? const []).isEmpty) {
-          nameSearchFutures.add(_guardProvider(() async {
-            final byName = await _searchYouTubeChannelByName(c);
-            if (byName.isNotEmpty) {
-              youtubeByChannel[cid] = byName;
-            }
-            return const <VideoItem>[];
-          }, timeout: const Duration(seconds: 8)));
-        }
-      }
-      await Future.wait(nameSearchFutures);
-    } else if (ytFavorites.isNotEmpty) {
-      // Phone / non-web: parallel _guardProvider calls with 12s limit, exactly as before.
-      final ytResults = await Future.wait(ytFavorites.map(
-        (c) => _guardProvider(() => _fetchUploadsForChannel(c),
-            timeout: const Duration(seconds: 12)),
-      ));
-      for (var i = 0; i < ytFavorites.length; i++) {
-        youtubeByChannel[ytFavorites[i].channelId.trim()] = ytResults[i];
-      }
-    }
-
-    // Other platforms: unchanged.
-    final otherLists = await Future.wait(otherFavorites.map(
-      (c) => _guardProvider(() => _fetchUploadsForChannel(c),
-          timeout: const Duration(seconds: 12)),
-    ));
-
-    // Build per-channel results in favorites order.
-    final perChannelLists = <List<VideoItem>>[];
-    var otherIdx = 0;
-    for (final c in favorites) {
-      if (_isYouTubeChannel(c)) {
-        perChannelLists.add(youtubeByChannel[c.channelId.trim()] ?? const []);
-      } else {
-        perChannelLists.add(otherLists[otherIdx++]);
-      }
-    }
+    final webYouTube = needsHelperForYouTubeChannels
+        ? favorites.where(_isYouTubeChannel).toList()
+        : const <FavoriteChannel>[];
+    final youTube = _startYouTubeApi(webYouTube);
+    final helperSites = _fetchYouTubeUploadsFromHelperSites(webYouTube);
+    final perChannelLists = await Future.wait(
+      favorites.map(
+        (c) => needsHelperForYouTubeChannels && _isYouTubeChannel(c)
+            ? _guardProvider(
+                () => _fetchYouTubeUploadsForWeb(
+                  c,
+                  youTube: youTube[c.channelId.trim()],
+                  helperSites: helperSites,
+                ),
+                timeout: const Duration(seconds: 16),
+              )
+            : _guardProvider(
+                () => _fetchUploadsForChannel(c),
+                timeout: const Duration(seconds: 12),
+              ),
+      ),
+    );
 
     final disliked = _dislikedFamilies();
     return [
@@ -3206,7 +3184,9 @@ class LocalRecommendationService {
           final candidates = preFiltered.take(candidateCount).toList();
           final backfilled =
               await _backfillYouTubeRssDurations(candidates, channelId);
-          return backfilled;
+          return library.includeShorts
+              ? backfilled
+              : backfilled.where((item) => !isShortVideo(item)).toList();
         }
       }
     } catch (_) {}
