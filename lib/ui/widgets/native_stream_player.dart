@@ -38,6 +38,16 @@ class NativeStreamPlayer extends StatefulWidget {
 
   @override
   State<NativeStreamPlayer> createState() => _NativeStreamPlayerState();
+
+  /// Lets tests reach the static subtitle picker on [_NativeStreamPlayerState]
+  /// without instantiating the widget's state.
+  @visibleForTesting
+  static String? selectPreferredSubtitleUrl(
+    List<String> candidates, {
+    String? languageCode,
+  }) =>
+      _NativeStreamPlayerState.selectPreferredSubtitleUrl(candidates,
+          languageCode: languageCode);
 }
 
 class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
