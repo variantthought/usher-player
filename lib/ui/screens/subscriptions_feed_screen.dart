@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../core/models/video_item.dart';
 import '../../core/services/ai_content_detector.dart';
+import '../../core/services/feed_return.dart';
 import '../../core/services/local_recommendation_service.dart';
 import '../../core/services/source_health.dart';
 import '../../core/storage/local_library.dart';
@@ -35,7 +36,8 @@ class SubscriptionsFeedScreen extends StatefulWidget {
       _SubscriptionsFeedScreenState();
 }
 
-class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
+class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen>
+    with WidgetsBindingObserver {
   late final LocalRecommendationService _recommendationService;
   final TextEditingController _searchController = TextEditingController();
 
@@ -52,6 +54,13 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
 
   /// False while another tab covers the Feed, which stays built underneath.
   bool _isTabVisible = true;
+
+  /// False while the browser page is hidden/minimized.
+  bool _isPageVisible = true;
+
+  /// Tracks time away and signals when the user returns after 30+ minutes.
+  final _feedReturn = FeedReturn();
+
   Timer? _feedMemorySaveTimer;
   final Set<String> _boostedUrls = <String>{};
   final Set<String> _dismissedUrls = <String>{};
@@ -89,6 +98,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _recommendationService = LocalRecommendationService(
       library: widget.library,
     );
@@ -906,55 +916,53 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       _feedMemorySaveTimer!.cancel();
       _saveFeedMemory();
     }
+    WidgetsBinding.instance.removeObserver(this);
     _searchController.dispose();
     super.dispose();
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _isPageVisible = true;
+      if (_feedReturn.update()) {
+        if (!_isLoading &&
+            _searchController.text.isEmpty &&
+            _activeSearchQuery.isEmpty &&
+            mounted) {
+          _loadFeed();
+        }
+      }
+    } else if (state == AppLifecycleState.paused) {
+      _isPageVisible = false;
+      _feedReturn.update();
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final wasTabVisible = _isTabVisible;
     _isTabVisible = Visibility.of(context);
+
+    // Check tab visibility changes in post-frame (never load during build).
+    if (wasTabVisible != _isTabVisible) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (_feedReturn.update()) {
+          if (!_isLoading &&
+              _searchController.text.isEmpty &&
+              _activeSearchQuery.isEmpty) {
+            _loadFeed();
+          }
+        }
+      });
+    }
+
     final showTwitchChip = _canShowTwitchInFeed;
     final showYouTubeChip = widget.library.isProviderEnabled('youtube');
     final showPeerTubeChip = widget.library.isProviderEnabled('peertube');
     final showOdyseeChip = widget.library.isProviderEnabled('odysee');
     final showArchiveChip = widget.library.isProviderEnabled('archive');
-
-    if (!_isPlatformChipVisible(_selectedPlatform)) {
-      _selectedPlatform = 'all';
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _loadFeed();
-      });
-    } else if (_items.any((v) => !_isItemAllowedByProviderSettings(v))) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        setState(() {
-          final allowed =
-              _items.where(_isItemAllowedByProviderSettings).toList();
-          if (_feedCycle != null) {
-            _items = allowed;
-          } else if (_selectedPlatform == 'all' && !_isFreshBrowseFeed) {
-            final interleaved =
-                LocalRecommendationService.interleaveProviderBuckets(
-              allowed,
-              maxConsecutivePerProvider: 2,
-              dislikedTopics: widget.library.dislikedTopics,
-              favorites: widget.library.favoriteChannels,
-            );
-            _items = LocalRecommendationService.enforceMaxConsecutivePerProvider(
-              interleaved,
-              maxConsecutivePerProvider: 2,
-            );
-          } else if (_selectedPlatform == 'all') {
-            _items = LocalRecommendationService.enforceMaxConsecutivePerProvider(
-              allowed,
-              maxConsecutivePerProvider: 2,
-            );
-          } else {
-            _items = allowed;
-          }
-        });
-      });
-    }
 
     return Scaffold(
       backgroundColor: const Color(0xFF121212),
