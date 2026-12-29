@@ -64,6 +64,18 @@ class _FakeWeb {
   Set<String> unknownChannels = {};
   int channelFeedCalls = 0;
 
+  /// YouTube channel-list API (usherplayer.com/api/youtube) is down.
+  bool apiDown = false;
+
+  /// Channel IDs the /api/youtube endpoint returns null lists for.
+  Set<String> apiChannelFail = {};
+
+  /// Channel IDs whose "all" list leads with a Short.
+  Set<String> shortsInAll = {};
+
+  /// Helper sites (Piped channel feed) are down.
+  bool helpersDown = false;
+
   _FakeWeb({this.dry = const {}, this.videosPerPage = 30});
 
   Future<http.Response> handle(http.Request r) async {
@@ -162,6 +174,7 @@ class _FakeWeb {
       });
     }
     if (r.url.path == '/feed/unauthenticated') {
+      if (helpersDown) return _json([]);
       channelFeedCalls++;
       return _json([
         for (final id in q['channels']!.split(','))
@@ -212,10 +225,46 @@ class _FakeWeb {
         200,
       );
     }
+    if (host == 'usherplayer.com' && r.url.path == '/api/youtube') {
+      if (apiDown) throw http.ClientException('api down');
+      final ids = (q['channels'] ?? '').split(',').where((e) => e.isNotEmpty);
+      final channels = <String, dynamic>{};
+      for (final id in ids) {
+        final fail = apiChannelFail.contains(id);
+        channels[id] = {
+          'all': fail ? null : _rssXml(id, shorts: shortsInAll.contains(id)),
+          'videos': fail ? null : _rssXml(id, normalOnly: true),
+        };
+      }
+      return _json({'channels': channels});
+    }
     return http.Response('', 404);
   }
 
   http.Response _json(Object body) => http.Response(jsonEncode(body), 200);
+
+  /// YouTube RSS for [channelId]: four entries, newest first ($i=0).
+  /// If [shorts], the first entry is a Short (/shorts/ link). If [normalOnly],
+  /// Shorts are excluded.
+  String _rssXml(String channelId, {bool shorts = false, bool normalOnly = false}) {
+    final now = DateTime.now().toUtc();
+    final entries = <String>[];
+    for (var i = 0; i < 4; i++) {
+      final isShort = shorts && i == 0;
+      if (normalOnly && isShort) continue;
+      final link = isShort
+          ? '<link href="https://www.youtube.com/shorts/fav-$channelId-$i"/>'
+          : '<link href="https://www.youtube.com/watch?v=fav-$channelId-$i"/>';
+      entries.add(
+        '<entry><yt:videoId>fav-$channelId-$i</yt:videoId>'
+        '<title>${isShort ? 'short clip' : 'favorite clip $i'}</title>'
+        '<author><name>Fav $channelId</name></author>'
+        '<published>${now.subtract(Duration(hours: i + 1)).toIso8601String()}</published>'
+        '$link</entry>',
+      );
+    }
+    return '<feed>${entries.join()}</feed>';
+  }
 
   static final Map<String, String> _ids = {};
   static String _youTubeId(String key) => _ids.putIfAbsent(
@@ -336,6 +385,7 @@ void main() {
         ];
       final web = _FakeWeb()
         ..blocksChannelLists = true
+        ..apiDown = true
         ..unknownChannels = {ids.last};
       await _withSession(library, web, (session, _) async {
         final feed = [
@@ -354,6 +404,170 @@ void main() {
         expect(feed.map(_kind), isNot(contains('short')));
         // One request per helper site, not one per channel.
         expect(web.channelFeedCalls, lessThanOrEqualTo(5));
+      });
+    });
+
+    test('newest favorite post first', () async {
+      LocalRecommendationService.needsHelperForYouTubeChannels = true;
+      addTearDown(
+        () => LocalRecommendationService.needsHelperForYouTubeChannels = false,
+      );
+      final id = 'UCaaaaaaaaaaaaaaaaaaaaaa';
+      final library = _FakeLibrary()
+        ..favoriteChannels = [
+          FavoriteChannel(id: id, name: 'Fav $id', channelId: id, platform: VideoPlatform.youtube),
+        ];
+      final web = _FakeWeb();
+      await _withSession(library, web, (session, _) async {
+        final feed = [...await session.nextPage()];
+        expect(feed.take(2).map(_kind), everyElement('favorite'));
+        expect(feed.first.title, 'favorite clip 0');
+      });
+    });
+
+    test('shorts on and off', () async {
+      LocalRecommendationService.needsHelperForYouTubeChannels = true;
+      addTearDown(
+        () => LocalRecommendationService.needsHelperForYouTubeChannels = false,
+      );
+      final id = 'UCaaaaaaaaaaaaaaaaaaaaaa';
+      final chan = FavoriteChannel(
+        id: id,
+        name: 'Fav $id',
+        channelId: id,
+        platform: VideoPlatform.youtube,
+      );
+
+      // Shorts on: the Short appears.
+      await _withSession(
+        _FakeLibrary()..favoriteChannels = [chan],
+        _FakeWeb()..shortsInAll = {id},
+        (session, _) async {
+          final feed = [...await session.nextPage()];
+          expect(feed.where((v) => v.title == 'short clip').isNotEmpty, isTrue);
+        },
+      );
+
+      // Shorts off: the Short is hidden, normals still lead.
+      await _withSession(
+        _FakeLibrary()
+          ..includeShorts = false
+          ..favoriteChannels = [chan],
+        _FakeWeb()..shortsInAll = {id},
+        (session, _) async {
+          final feed = [...await session.nextPage()];
+          expect(feed.where((v) => v.title == 'short clip').isEmpty, isTrue);
+          expect(feed.take(2).every((v) => _kind(v) == 'favorite'), isTrue);
+          expect(feed.first.title, isNot('short clip'));
+        },
+      );
+    });
+
+    test('all newest shorts still leaves normals with shorts off', () async {
+      LocalRecommendationService.needsHelperForYouTubeChannels = true;
+      addTearDown(
+        () => LocalRecommendationService.needsHelperForYouTubeChannels = false,
+      );
+      final id = 'UCaaaaaaaaaaaaaaaaaaaaaa';
+      final library = _FakeLibrary()
+        ..includeShorts = false
+        ..favoriteChannels = [
+          FavoriteChannel(id: id, name: 'Fav $id', channelId: id, platform: VideoPlatform.youtube),
+        ];
+      final web = _FakeWeb()..shortsInAll = {id};
+      await _withSession(library, web, (session, _) async {
+        final feed = [...await session.nextPage(), ...await session.nextPage()];
+        final favorites =
+            feed.where((v) => _kind(v) == 'favorite').map((v) => v.title).toSet();
+        expect(favorites, isNot(contains('short clip')));
+        expect(favorites, isNotEmpty);
+      });
+    });
+
+    test('youtube down uses helpers', () async {
+      LocalRecommendationService.needsHelperForYouTubeChannels = true;
+      addTearDown(
+        () => LocalRecommendationService.needsHelperForYouTubeChannels = false,
+      );
+      final ids = [for (final c in ['a', 'b']) 'UC${c * 22}'];
+      final library = _FakeLibrary()
+        ..favoriteChannels = [
+          for (final id in ids)
+            FavoriteChannel(id: id, name: 'Fav $id', channelId: id, platform: VideoPlatform.youtube),
+        ];
+      final web = _FakeWeb()..apiDown = true;
+      await _withSession(library, web, (session, _) async {
+        final feed = [...await session.nextPage(), ...await session.nextPage()];
+        final favorites =
+            feed.where((v) => _kind(v) == 'favorite').map((v) => v.title).toSet();
+        expect(favorites, contains('favorite clip ${ids[0]} 1'));
+        expect(favorites, contains('favorite clip ${ids[1]} 1'));
+        expect(favorites, isNot(contains('stranger clip')));
+      });
+    });
+
+    test('helpers down still gives youtube', () async {
+      LocalRecommendationService.needsHelperForYouTubeChannels = true;
+      addTearDown(
+        () => LocalRecommendationService.needsHelperForYouTubeChannels = false,
+      );
+      final id = 'UCaaaaaaaaaaaaaaaaaaaaaa';
+      final library = _FakeLibrary()
+        ..favoriteChannels = [
+          FavoriteChannel(id: id, name: 'Fav $id', channelId: id, platform: VideoPlatform.youtube),
+        ];
+      final web = _FakeWeb()..helpersDown = true;
+      await _withSession(library, web, (session, _) async {
+        final feed = [...await session.nextPage()];
+        expect(feed.take(2).map(_kind), everyElement('favorite'));
+        expect(feed.first.title, 'favorite clip 0');
+      });
+    });
+
+    test('one failed channel does not affect others', () async {
+      LocalRecommendationService.needsHelperForYouTubeChannels = true;
+      addTearDown(
+        () => LocalRecommendationService.needsHelperForYouTubeChannels = false,
+      );
+      final ids = [for (final c in ['a', 'b', 'c']) 'UC${c * 22}'];
+      final library = _FakeLibrary()
+        ..favoriteChannels = [
+          for (final id in ids)
+            FavoriteChannel(id: id, name: 'Fav $id', channelId: id, platform: VideoPlatform.youtube),
+        ];
+      final web = _FakeWeb()
+        ..apiChannelFail = {ids.last}
+        ..unknownChannels = {ids.last};
+      await _withSession(library, web, (session, _) async {
+        final feed = [...await session.nextPage(), ...await session.nextPage()];
+        final favorites =
+            feed.where((v) => _kind(v) == 'favorite').map((v) => v.title).toSet();
+        // ids[0] and ids[1] are served by YouTube's own lists, so the failed
+        // last channel must not keep them from appearing.
+        expect(favorites, contains('favorite clip 0'));
+        expect(favorites, contains('favorite clip 1'));
+      });
+    });
+
+    test('every block stays 2x2 + 4 with favorites', () async {
+      LocalRecommendationService.needsHelperForYouTubeChannels = true;
+      addTearDown(
+        () => LocalRecommendationService.needsHelperForYouTubeChannels = false,
+      );
+      final id = 'UCaaaaaaaaaaaaaaaaaaaaaa';
+      final library = _FakeLibrary()
+        ..favoriteChannels = [
+          FavoriteChannel(id: id, name: 'Fav $id', channelId: id, platform: VideoPlatform.youtube),
+        ];
+      final web = _FakeWeb();
+      await _withSession(library, web, (session, _) async {
+        final feed = <VideoItem>[];
+        for (var page = 0; page < 3; page++) {
+          final cards = await session.nextPage();
+          expect(cards.length, 24, reason: 'page $page');
+          feed.addAll(cards);
+        }
+        _expectNoRepeats(feed);
       });
     });
 

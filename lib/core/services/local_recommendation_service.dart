@@ -2431,6 +2431,9 @@ class LocalRecommendationService {
 
   static const int _channelsPerHelperRequest = 20;
 
+  /// usherplayer.com/api/youtube accepts at most 10 channel IDs per request.
+  static const int _youtubeApiGroupSize = 10;
+
   static final RegExp _youTubeChannelIdRegex =
       RegExp(r'^UC[a-zA-Z0-9_-]{22}$');
 
@@ -2464,6 +2467,59 @@ class LocalRecommendationService {
       if (id != null) byChannel.putIfAbsent(id, () => []).add(item);
     }
     return byChannel;
+  }
+
+  /// Calls https://usherplayer.com/api/youtube?channels=... in groups of 10.
+  /// Joins "all" and "videos" by video id; no 4 or 6 limit. One failing group
+  /// never fails the others.
+  Future<Map<String, List<VideoItem>>> _fetchYouTubeUploadsFromApi(
+    List<FavoriteChannel> channels,
+  ) async {
+    final result = <String, List<VideoItem>>{};
+    final ids = <String>[];
+    for (final c in channels) {
+      final cid = c.channelId.trim();
+      if (cid.isNotEmpty && !ids.contains(cid)) ids.add(cid);
+    }
+    for (var i = 0; i < ids.length; i += _youtubeApiGroupSize) {
+      final group = ids.skip(i).take(_youtubeApiGroupSize).join(',');
+      try {
+        final res = await http
+            .get(
+              Uri.parse('https://usherplayer.com/api/youtube?channels=$group'),
+              headers: _headers,
+            )
+            .timeout(const Duration(seconds: 10));
+        if (res.statusCode != 200) continue;
+        final decoded = jsonDecode(res.body);
+        final channelsMap =
+            (decoded as Map?)?['channels'] as Map<String, dynamic>? ??
+                <String, dynamic>{};
+        channelsMap.forEach((channelId, data) {
+          final entry = data as Map?;
+          if (entry == null) return;
+          final allXml = entry['all'] as String?;
+          final videosXml = entry['videos'] as String?;
+          final items = <VideoItem>[];
+          if (allXml != null && allXml.isNotEmpty) {
+            items.addAll(_parseYouTubeRssItems(allXml, channelId));
+          }
+          final seenIds = items.map((e) => e.id).toSet();
+          if (videosXml != null && videosXml.isNotEmpty) {
+            for (final v in _parseYouTubeRssItems(videosXml, channelId)) {
+              if (!seenIds.contains(v.id)) {
+                seenIds.add(v.id);
+                items.add(v);
+              }
+            }
+          }
+          result[channelId] = items;
+        });
+      } catch (_) {
+        // One group fails: the others still count.
+      }
+    }
+    return result;
   }
 
   Future<List<VideoItem>> _fetchPipedChannelFeed(
@@ -2576,22 +2632,77 @@ class LocalRecommendationService {
     }
     if (favorites.isEmpty) return const [];
 
-    final fromHelperSites = needsHelperForYouTubeChannels
-        ? _fetchYouTubeUploadsFromHelperSites(
-            favorites.where(_isYouTubeChannel).toList(),
-          )
-        : Future.value(const <String, List<VideoItem>>{});
-    final perChannelLists = await Future.wait(
-      favorites.map(
-        (c) => _guardProvider(
-          () async => needsHelperForYouTubeChannels && _isYouTubeChannel(c)
-              ? (await fromHelperSites)[c.channelId.trim()] ??
-                  await _searchYouTubeChannelByName(c)
-              : await _fetchUploadsForChannel(c),
-          timeout: const Duration(seconds: 12),
-        ),
-      ),
-    );
+    final ytFavorites = favorites.where(_isYouTubeChannel).toList();
+    final otherFavorites = favorites.where((c) => !_isYouTubeChannel(c)).toList();
+
+    // YouTube on the web: usherplayer.com API first, helpers as a concurrent
+    // backup that may never delay YouTube by more than 2 seconds. Helpers only
+    // fill channels YouTube did not answer for and missing video lengths.
+    Map<String, List<VideoItem>> youtubeByChannel = {};
+    if (ytFavorites.isNotEmpty && needsHelperForYouTubeChannels) {
+      final helperFuture = _fetchYouTubeUploadsFromHelperSites(ytFavorites);
+      final apiFuture = _fetchYouTubeUploadsFromApi(ytFavorites);
+      youtubeByChannel = await apiFuture;
+      final helperByChannel = await helperFuture.timeout(
+        const Duration(seconds: 2),
+        onTimeout: () => <String, List<VideoItem>>{},
+      );
+      for (final c in ytFavorites) {
+        final cid = c.channelId.trim();
+        final ytItems = youtubeByChannel[cid];
+        if (ytItems == null || ytItems.isEmpty) {
+          // YouTube did not answer for this channel: helpers fill in.
+          youtubeByChannel[cid] = helperByChannel[cid] ?? const [];
+        } else {
+          // Helpers fill missing video lengths.
+          final helperById = <String, VideoItem>{};
+          for (final h in helperByChannel[cid] ?? const []) {
+            helperById[h.id] = h;
+          }
+          youtubeByChannel[cid] = [
+            for (final item in ytItems)
+              if (item.duration == null &&
+                  helperById[item.id]?.duration != null)
+                item.copyWith(duration: helperById[item.id]!.duration)
+              else
+                item,
+          ];
+        }
+      }
+      // Name search stays last: channels neither source answered for.
+      for (final c in ytFavorites) {
+        final cid = c.channelId.trim();
+        if ((youtubeByChannel[cid] ?? const []).isEmpty) {
+          final byName = await _guardProvider(
+            () => _searchYouTubeChannelByName(c),
+            timeout: const Duration(seconds: 8),
+          );
+          if (byName.isNotEmpty) youtubeByChannel[cid] = byName;
+        }
+      }
+    } else if (ytFavorites.isNotEmpty) {
+      // Phone / non-web: read YouTube RSS directly, exactly as before.
+      for (final c in ytFavorites) {
+        youtubeByChannel[c.channelId.trim()] = await _fetchUploadsForChannel(c);
+      }
+    }
+
+    // Other platforms: unchanged.
+    final otherLists = await Future.wait(otherFavorites.map(
+      (c) => _guardProvider(() => _fetchUploadsForChannel(c),
+          timeout: const Duration(seconds: 12)),
+    ));
+
+    // Build per-channel results in favorites order.
+    final perChannelLists = <List<VideoItem>>[];
+    var otherIdx = 0;
+    for (final c in favorites) {
+      if (_isYouTubeChannel(c)) {
+        perChannelLists.add(youtubeByChannel[c.channelId.trim()] ?? const []);
+      } else {
+        perChannelLists.add(otherLists[otherIdx++]);
+      }
+    }
 
     final disliked = _dislikedFamilies();
     return [
@@ -2966,6 +3077,96 @@ class LocalRecommendationService {
     return const [];
   }
 
+
+  /// Parses YouTube RSS [xml] for [channelId] into items. Marks Shorts by
+  /// their /shorts/ link. Does not filter Shorts and imposes no per-channel
+  /// limit, so callers (web API vs phone RSS) apply their own rules.
+  List<VideoItem> _parseYouTubeRssItems(String xml, String channelId) {
+    final results = <VideoItem>[];
+    final entries = RegExp(r'<entry>([\s\S]*?)</entry>').allMatches(xml);
+    for (final match in entries) {
+      final block = match.group(1) ?? '';
+      final videoId = RegExp(r'<yt:videoId>([^<]+)</yt:videoId>')
+          .firstMatch(block)?.group(1)?.trim();
+      if (videoId == null || videoId.isEmpty) continue;
+
+      final rawTitle = RegExp(r'<title>([^<]+)</title>')
+          .firstMatch(block)?.group(1);
+      final title = rawTitle != null && rawTitle.trim().isNotEmpty
+          ? _unescapeXml(rawTitle)
+          : 'YouTube Video';
+
+      final rawAuthor =
+          RegExp(r'<author>[\s\S]*?<name>([^<]+)</name>')
+              .firstMatch(block)?.group(1);
+      final author = rawAuthor != null && rawAuthor.trim().isNotEmpty
+          ? _unescapeXml(rawAuthor)
+          : channelId;
+
+      final rawPublished = RegExp(r'<published>([^<]+)</published>')
+              .firstMatch(block)?.group(1) ??
+          RegExp(r'<updated>([^<]+)</updated>')
+              .firstMatch(block)?.group(1)?.trim();
+      final publishedAt =
+          rawPublished != null ? DateTime.tryParse(rawPublished)?.toUtc() : null;
+
+      final rawDescription =
+          RegExp(r'<media:description>([\s\S]*?)</media:description>')
+              .firstMatch(block)?.group(1);
+      final description =
+          (rawDescription != null && rawDescription.trim().isNotEmpty)
+              ? _unescapeXml(rawDescription)
+              : null;
+
+      final rawDuration = RegExp(r'duration="(\d+)')
+          .firstMatch(block)?.group(1);
+      final duration = _parseFlexibleDuration(rawDuration);
+
+      final rawThumb =
+          RegExp(r'<media:thumbnail[^>]*url="([^"]+)"')
+              .firstMatch(block)?.group(1)?.trim();
+      final thumbUrl = (rawThumb != null && rawThumb.startsWith('http'))
+          ? _unescapeXml(rawThumb)
+          : 'https://i.ytimg.com/vi/$videoId/hqdefault.jpg';
+
+      final possibleAi = AiContentDetector.isPossibleAiMetadata(
+        title: title,
+        description: description,
+      );
+
+      final rawLinkHref = RegExp(
+        r'<link[^>]*href="([^"]+)"',
+        caseSensitive: false,
+      ).firstMatch(block)?.group(1)?.trim();
+      final isRssShort =
+          rawLinkHref != null && rawLinkHref.toLowerCase().contains('/shorts/');
+      final originalUrl = isRssShort
+          ? 'https://www.youtube.com/shorts/$videoId'
+          : 'https://www.youtube.com/watch?v=$videoId';
+
+      results.add(
+        VideoItem(
+          id: 'yt_$videoId',
+          title: title,
+          channelName: author,
+          channelId: channelId,
+          thumbnailUrl: thumbUrl,
+          originalUrl: originalUrl,
+          duration: duration,
+          publishedAt: publishedAt,
+          description: description,
+          source: VideoPlatform.youtube,
+          isPossibleAi: possibleAi,
+          viewCount: _viewCount(
+            RegExp(r'<media:statistics views="(\d+)')
+                .firstMatch(block)?.group(1),
+          ),
+        ),
+      );
+    }
+    return results;
+  }
+
   Future<List<VideoItem>> _fetchYouTubeChannelRss(
     FavoriteChannel channel,
   ) async {
@@ -2987,107 +3188,7 @@ class LocalRecommendationService {
       ).timeout(const Duration(seconds: 7));
 
       if (res.statusCode == 200 && res.body.contains('<entry>')) {
-        final entries = RegExp(r'<entry>([\s\S]*?)</entry>')
-            .allMatches(res.body);
-        final results = <VideoItem>[];
-
-        for (final match in entries) {
-          final block = match.group(1) ?? '';
-          final videoId = RegExp(r'<yt:videoId>([^<]+)</yt:videoId>')
-              .firstMatch(block)
-              ?.group(1)
-              ?.trim();
-          if (videoId == null || videoId.isEmpty) continue;
-
-          final rawTitle = RegExp(r'<title>([^<]+)</title>')
-              .firstMatch(block)
-              ?.group(1);
-          final title = rawTitle != null && rawTitle.trim().isNotEmpty
-              ? _unescapeXml(rawTitle)
-              : 'YouTube Video';
-
-          final rawAuthor =
-              RegExp(r'<author>[\s\S]*?<name>([^<]+)</name>')
-                  .firstMatch(block)
-                  ?.group(1);
-          final author = rawAuthor != null && rawAuthor.trim().isNotEmpty
-              ? _unescapeXml(rawAuthor)
-              : channel.name;
-
-          final rawPublished = RegExp(r'<published>([^<]+)</published>')
-                  .firstMatch(block)
-                  ?.group(1)
-                  ?.trim() ??
-              RegExp(r'<updated>([^<]+)</updated>')
-                  .firstMatch(block)
-                  ?.group(1)
-                  ?.trim();
-          final publishedAt =
-              rawPublished != null ? DateTime.tryParse(rawPublished)?.toUtc() : null;
-
-          final rawDescription =
-              RegExp(r'<media:description>([\s\S]*?)</media:description>')
-                  .firstMatch(block)
-                  ?.group(1);
-          final description =
-              (rawDescription != null && rawDescription.trim().isNotEmpty)
-                  ? _unescapeXml(rawDescription)
-                  : null;
-
-          final rawDuration = RegExp(r'duration="(\d+)"')
-              .firstMatch(block)
-              ?.group(1);
-          final duration = _parseFlexibleDuration(rawDuration);
-
-          final rawThumb =
-              RegExp(r'<media:thumbnail[^>]*url="([^"]+)"')
-                  .firstMatch(block)
-                  ?.group(1)
-                  ?.trim();
-          final thumbUrl = (rawThumb != null && rawThumb.startsWith('http'))
-              ? _unescapeXml(rawThumb)
-              : 'https://i.ytimg.com/vi/$videoId/hqdefault.jpg';
-
-          final possibleAi = AiContentDetector.isPossibleAiMetadata(
-            title: title,
-            description: description,
-          );
-
-          final rawLinkHref = RegExp(
-            r'<link[^>]*href="([^"]+)"',
-            caseSensitive: false,
-          ).firstMatch(block)?.group(1)?.trim();
-          final isRssShort =
-              rawLinkHref != null && rawLinkHref.toLowerCase().contains('/shorts/');
-          if (!library.includeShorts && isRssShort) {
-            continue;
-          }
-          final originalUrl = isRssShort
-              ? 'https://www.youtube.com/shorts/$videoId'
-              : 'https://www.youtube.com/watch?v=$videoId';
-
-          results.add(
-            VideoItem(
-              id: 'yt_$videoId',
-              title: title,
-              channelName: author,
-              channelId: channelId,
-              thumbnailUrl: thumbUrl,
-              originalUrl: originalUrl,
-              duration: duration,
-              publishedAt: publishedAt,
-              description: description,
-              source: VideoPlatform.youtube,
-              isPossibleAi: possibleAi,
-              viewCount: _viewCount(
-                RegExp(r'<media:statistics views="(\d+)"')
-                    .firstMatch(block)
-                    ?.group(1),
-              ),
-            ),
-          );
-        }
-
+        final results = _parseYouTubeRssItems(res.body, channelId);
         if (results.isNotEmpty) {
           sortNewestFirst(results);
           final candidateCount = library.includeShorts ? 4 : 6;
