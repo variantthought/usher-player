@@ -3704,7 +3704,7 @@ class LocalRecommendationService {
         ? channel.channelId.trim()
         : channel.name.trim();
     if (target.isEmpty) return const [];
-    final fetchCount = library.includeShorts ? 4 : 8;
+    final fetchCount = 15;
     final items = await _odyseeProvider.fetchLatestForChannel(
       target,
       limit: fetchCount,
@@ -3713,7 +3713,7 @@ class LocalRecommendationService {
         ? List<VideoItem>.from(items)
         : items.where((item) => !isShortVideo(item)).toList();
     sortNewestFirst(eligible);
-    return eligible.take(6).toList();
+    return eligible.toList();
   }
 
   Future<List<VideoItem>> _fetchArchiveOrgCreatorUploads(
@@ -3726,7 +3726,7 @@ class LocalRecommendationService {
     if (sanitized.isEmpty) return const [];
 
     try {
-      final fetchCount = library.includeShorts ? 4 : 8;
+      final fetchCount = 15;
       final uri = Uri.https(
         'archive.org',
         '/advancedsearch.php',
@@ -3801,7 +3801,7 @@ class LocalRecommendationService {
         results.add(candidate);
       }
       sortNewestFirst(results);
-      return results.take(6).toList();
+      return results.toList();
     } catch (_) {
       return const [];
     }
