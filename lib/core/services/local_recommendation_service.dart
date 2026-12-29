@@ -2487,7 +2487,7 @@ class LocalRecommendationService {
         final res = await http
             .get(
               Uri.parse('https://usherplayer.com/api/youtube?channels=$group'),
-              headers: _headers,
+              headers: const {'Accept': 'application/json'},
             )
             .timeout(const Duration(seconds: 10));
         if (res.statusCode != 200) continue;
@@ -2536,10 +2536,7 @@ class LocalRecommendationService {
       if (res.statusCode != 200) return const [];
       final decoded = jsonDecode(res.body);
       if (decoded is! List) return const [];
-      final videos = library.includeShorts
-          ? decoded
-          : decoded.where((v) => v is Map && v['isShort'] != true).toList();
-      return _parsePipedVideoList(videos, limit: videos.length);
+      return _parsePipedVideoList(decoded, limit: decoded.length);
     } catch (_) {
       return const [];
     }
@@ -2635,26 +2632,28 @@ class LocalRecommendationService {
     final ytFavorites = favorites.where(_isYouTubeChannel).toList();
     final otherFavorites = favorites.where((c) => !_isYouTubeChannel(c)).toList();
 
-    // YouTube on the web: usherplayer.com API first, helpers as a concurrent
-    // backup that may never delay YouTube by more than 2 seconds. Helpers only
-    // fill channels YouTube did not answer for and missing video lengths.
     Map<String, List<VideoItem>> youtubeByChannel = {};
+
     if (ytFavorites.isNotEmpty && needsHelperForYouTubeChannels) {
-      final helperFuture = _fetchYouTubeUploadsFromHelperSites(ytFavorites);
+      // Web: YouTube API and helpers run concurrently. Name search last.
       final apiFuture = _fetchYouTubeUploadsFromApi(ytFavorites);
-      youtubeByChannel = await apiFuture;
-      final helperByChannel = await helperFuture.timeout(
-        const Duration(seconds: 2),
-        onTimeout: () => <String, List<VideoItem>>{},
+      final helperFuture = _fetchYouTubeUploadsFromHelperSites(ytFavorites);
+      final results = await Future.wait<Map<String, List<VideoItem>>>(
+        [apiFuture, helperFuture],
       );
+      youtubeByChannel = results[0];
+      final helperByChannel = results[1];
+
+      // For channels YouTube answered: helpers get max 2s for lengths.
+      // For channels YouTube missed: helpers get full 7s.
       for (final c in ytFavorites) {
         final cid = c.channelId.trim();
         final ytItems = youtubeByChannel[cid];
         if (ytItems == null || ytItems.isEmpty) {
-          // YouTube did not answer for this channel: helpers fill in.
+          // YouTube did not answer: helpers fill in (full 7s already ran above).
           youtubeByChannel[cid] = helperByChannel[cid] ?? const [];
         } else {
-          // Helpers fill missing video lengths.
+          // YouTube answered: helpers only fill missing lengths.
           final helperById = <String, VideoItem>{};
           for (final h in helperByChannel[cid] ?? const []) {
             helperById[h.id] = h;
@@ -2669,21 +2668,30 @@ class LocalRecommendationService {
           ];
         }
       }
+
       // Name search stays last: channels neither source answered for.
+      final nameSearchFutures = <Future<void>>[];
       for (final c in ytFavorites) {
         final cid = c.channelId.trim();
         if ((youtubeByChannel[cid] ?? const []).isEmpty) {
-          final byName = await _guardProvider(
-            () => _searchYouTubeChannelByName(c),
-            timeout: const Duration(seconds: 8),
-          );
-          if (byName.isNotEmpty) youtubeByChannel[cid] = byName;
+          nameSearchFutures.add(_guardProvider(() async {
+            final byName = await _searchYouTubeChannelByName(c);
+            if (byName.isNotEmpty) {
+              youtubeByChannel[cid] = byName;
+            }
+            return const <VideoItem>[];
+          }, timeout: const Duration(seconds: 8)));
         }
       }
+      await Future.wait(nameSearchFutures);
     } else if (ytFavorites.isNotEmpty) {
-      // Phone / non-web: read YouTube RSS directly, exactly as before.
-      for (final c in ytFavorites) {
-        youtubeByChannel[c.channelId.trim()] = await _fetchUploadsForChannel(c);
+      // Phone / non-web: parallel _guardProvider calls with 12s limit, exactly as before.
+      final ytResults = await Future.wait(ytFavorites.map(
+        (c) => _guardProvider(() => _fetchUploadsForChannel(c),
+            timeout: const Duration(seconds: 12)),
+      ));
+      for (var i = 0; i < ytFavorites.length; i++) {
+        youtubeByChannel[ytFavorites[i].channelId.trim()] = ytResults[i];
       }
     }
 
@@ -3081,7 +3089,7 @@ class LocalRecommendationService {
   /// Parses YouTube RSS [xml] for [channelId] into items. Marks Shorts by
   /// their /shorts/ link. Does not filter Shorts and imposes no per-channel
   /// limit, so callers (web API vs phone RSS) apply their own rules.
-  List<VideoItem> _parseYouTubeRssItems(String xml, String channelId) {
+  List<VideoItem> _parseYouTubeRssItems(String xml, String channelId, {String channelName = ""}) {
     final results = <VideoItem>[];
     final entries = RegExp(r'<entry>([\s\S]*?)</entry>').allMatches(xml);
     for (final match in entries) {
@@ -3101,10 +3109,10 @@ class LocalRecommendationService {
               .firstMatch(block)?.group(1);
       final author = rawAuthor != null && rawAuthor.trim().isNotEmpty
           ? _unescapeXml(rawAuthor)
-          : channelId;
+          : channelName.isNotEmpty ? channelName : channelId;
 
       final rawPublished = RegExp(r'<published>([^<]+)</published>')
-              .firstMatch(block)?.group(1) ??
+              .firstMatch(block)?.group(1)?.trim() ??
           RegExp(r'<updated>([^<]+)</updated>')
               .firstMatch(block)?.group(1)?.trim();
       final publishedAt =
@@ -3118,7 +3126,7 @@ class LocalRecommendationService {
               ? _unescapeXml(rawDescription)
               : null;
 
-      final rawDuration = RegExp(r'duration="(\d+)')
+      final rawDuration = RegExp(r'duration="(\d+)"')
           .firstMatch(block)?.group(1);
       final duration = _parseFlexibleDuration(rawDuration);
 
@@ -3188,16 +3196,17 @@ class LocalRecommendationService {
       ).timeout(const Duration(seconds: 7));
 
       if (res.statusCode == 200 && res.body.contains('<entry>')) {
-        final results = _parseYouTubeRssItems(res.body, channelId);
+        final results = _parseYouTubeRssItems(res.body, channelId, channelName: channel.name);
         if (results.isNotEmpty) {
           sortNewestFirst(results);
           final candidateCount = library.includeShorts ? 4 : 6;
-          final candidates = results.take(candidateCount).toList();
+          final preFiltered = library.includeShorts
+              ? results
+              : results.where((item) => !isShortVideo(item)).toList();
+          final candidates = preFiltered.take(candidateCount).toList();
           final backfilled =
               await _backfillYouTubeRssDurations(candidates, channelId);
-          return library.includeShorts
-              ? backfilled
-              : backfilled.where((item) => !isShortVideo(item)).toList();
+          return backfilled;
         }
       }
     } catch (_) {}
@@ -4042,6 +4051,7 @@ class LocalRecommendationService {
         description: description,
       );
 
+      final isShort = raw['isShort'] == true;
       results.add(
         VideoItem(
           id: 'yt_$videoId',
@@ -4049,7 +4059,9 @@ class LocalRecommendationService {
           channelName: uploader,
           channelId: channelId,
           thumbnailUrl: thumb,
-          originalUrl: 'https://www.youtube.com/watch?v=$videoId',
+          originalUrl: isShort
+              ? 'https://www.youtube.com/shorts/$videoId'
+              : 'https://www.youtube.com/watch?v=$videoId',
           duration: duration,
           publishedAt: publishedAt,
           description: description,

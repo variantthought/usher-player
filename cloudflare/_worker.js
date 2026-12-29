@@ -18,7 +18,6 @@ export default {
         headers: {
           'Content-Type': 'text/plain; charset=utf-8',
           'Cache-Control': 'no-store',
-          'Vary': 'Origin',
         },
       });
     }
@@ -30,7 +29,6 @@ export default {
         headers: {
           'Content-Type': 'text/plain; charset=utf-8',
           'Cache-Control': 'no-store',
-          'Vary': 'Origin',
           'Allow': 'GET',
         },
       });
@@ -43,14 +41,16 @@ export default {
         headers: {
           'Content-Type': 'text/plain; charset=utf-8',
           'Cache-Control': 'no-store',
-          'Vary': 'Origin',
         },
       });
     }
 
     // Remove duplicates, keep first occurrence order.
     const seen = new Set();
-    const ids = channelsParam.split(',').map((s) => s.trim()).filter((s) => s && !seen.has(s) && (seen.add(s), true));
+    const ids = channelsParam
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s && !seen.has(s) && (seen.add(s), true));
 
     // 1 to 10 IDs, each matching ^UC[A-Za-z0-9_-]{22}$.
     if (ids.length < 1 || ids.length > 10) {
@@ -59,7 +59,6 @@ export default {
         headers: {
           'Content-Type': 'text/plain; charset=utf-8',
           'Cache-Control': 'no-store',
-          'Vary': 'Origin',
         },
       });
     }
@@ -72,37 +71,93 @@ export default {
           headers: {
             'Content-Type': 'text/plain; charset=utf-8',
             'Cache-Control': 'no-store',
-            'Vary': 'Origin',
           },
         });
       }
     }
 
+    // Cache key: this URL with sorted IDs, no Origin (cache is shared).
+    const cacheKey = new URL(request.url);
+    cacheKey.searchParams.set('channels', [...ids].sort().join(','));
+    cacheKey.searchParams.delete('origin');
+
+    // Try cache first.
+    let cached = null;
+    try {
+      cached = await caches.default.match(cacheKey);
+    } catch (_) {
+      // Cache error never breaks the answer.
+    }
+    if (cached) {
+      const body = await cached.text();
+      const corsHeaders = {};
+      const origin = request.headers.get('Origin');
+      if (origin === 'https://variantthought.github.io') {
+        corsHeaders['Access-Control-Allow-Origin'] = origin;
+      }
+      return new Response(body, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Vary': 'Origin',
+          ...corsHeaders,
+        },
+      });
+    }
+
     // CORS: only the GitHub Pages mirror is allowed to call directly.
     const origin = request.headers.get('Origin');
-    const allowOrigin = origin === 'https://variantthought.github.io' ? origin : '';
+    const allowOrigin = origin === 'https://variantthought.github.io' ? origin : null;
 
-    // Fetch both public YouTube lists per channel, in parallel, 6 s each.
+    // Fetch both public YouTube lists per channel, in parallel.
+    // 6-second limit covers reading the body.
     // One failing list (or channel) never fails the others; overall stays 200.
     const results = await Promise.all(ids.map((id) => fetchChannel(id)));
+
+    const allSucceeded = results.every(
+      (r) => r.all !== null || r.videos !== null,
+    );
 
     const channels = {};
     for (let i = 0; i < ids.length; i++) {
       channels[ids[i]] = results[i];
     }
 
-    // Cloudflare may cache successful answers for 5 minutes (s-maxage); the
-    // browser must not store them (max-age=0). Vary on Origin for the CORS header.
-    const corsHeaders = {
-      'Access-Control-Allow-Origin': allowOrigin,
-      'Vary': 'Origin',
-      'Cache-Control': 'public, s-maxage=300, max-age=0',
-    };
+    // Store successful answers in cache for 5 minutes, only when every list
+    // succeeded, via ctx.waitUntil so it doesn't block the response.
+    if (allSucceeded) {
+      try {
+        const responseToCache = new Response(JSON.stringify({ channels }), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+          },
+        });
+        ctx.waitUntil(
+          caches.default.put(cacheKey, responseToCache.clone()).then(() => {
+            // Expire after 5 minutes.
+            setTimeout(() => {
+              caches.default.delete(cacheKey);
+            }, 300000);
+          }),
+        );
+      } catch (_) {
+        // Cache error never breaks the answer.
+      }
+    }
+
+    const corsHeaders = {};
+    if (allowOrigin !== null) {
+      corsHeaders['Access-Control-Allow-Origin'] = allowOrigin;
+    }
 
     return new Response(JSON.stringify({ channels }), {
       status: 200,
       headers: {
         'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Vary': 'Origin',
         ...corsHeaders,
       },
     });
@@ -122,14 +177,16 @@ async function fetchChannel(id) {
   return { all: allXml, videos: videosXml };
 }
 
+// Fetches one YouTube RSS URL with a 6-second limit covering the body read.
 async function fetchYtXml(url) {
   try {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 6000);
     const res = await fetch(url, { signal: controller.signal });
+    const text = await res.text();
     clearTimeout(timeout);
     if (!res.ok) return null;
-    return await res.text();
+    return text;
   } catch (_) {
     return null;
   }
