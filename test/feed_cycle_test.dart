@@ -784,12 +784,15 @@ void main() {
         ..hideWatchedInFeed = true
         ..extraWatched.addAll(watchedKeys);
 
-      // New feed: A's clip 0 is gone.
+      // New feed: A's clip 0 is watched/Not Today; clip 1 and clip 2 take its place.
       await _withSession(library2, web, (session, _) async {
         final feed = [...await session.nextPage()];
         expect(
-          feed.where((v) => _kind(v) == 'favorite').map((v) => v.channelId),
-          isNot(contains(idA)),
+          feed
+              .where((v) => _kind(v) == 'favorite')
+              .map((v) => v.title)
+              .toSet(),
+          {'favorite clip 1', 'favorite clip 2'},
         );
       });
     });
@@ -837,12 +840,15 @@ void main() {
         ]
         ..extraNotToday.addAll(notTodayKeys);
 
-      // New feed: A's clip 0 is gone.
+      // New feed: A's clip 0 is watched/Not Today; clip 1 and clip 2 take its place.
       await _withSession(library2, web, (session, _) async {
         final feed = [...await session.nextPage()];
         expect(
-          feed.where((v) => _kind(v) == 'favorite').map((v) => v.channelId),
-          isNot(contains(idA)),
+          feed
+              .where((v) => _kind(v) == 'favorite')
+              .map((v) => v.title)
+              .toSet(),
+          {'favorite clip 1', 'favorite clip 2'},
         );
       });
     });
