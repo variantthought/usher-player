@@ -36,6 +36,9 @@ jobs:
           # Same build, opened at the main address instead of /usher-player/app/.
           # Cloudflare Pages publishes the web-domain branch.
           rm -rf domain && cp -r site/app domain
+          # Cloudflare Pages advanced-mode worker + routing, published to usherplayer.com.
+          cp cloudflare/_worker.js domain/_worker.js
+          cp cloudflare/_routes.json domain/_routes.json
           find domain -name index.html -exec sed -i 's#<base href="/usher-player/app/">#<base href="/">#' {} +
           test "$(grep -rl '<base href="/">' domain --include=index.html | wc -l)" = 4
           cd domain
