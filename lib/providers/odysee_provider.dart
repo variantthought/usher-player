@@ -34,6 +34,8 @@ class OdyseeProvider {
     return '<${latest.millisecondsSinceEpoch ~/ 60000 * 60}';
   }
 
+  /// A browser first asks a site for permission to send JSON, and Odysee does
+  /// not answer that. Plain text needs no permission.
   Map<String, String> get _headers {
     if (onWeb) {
       return const {

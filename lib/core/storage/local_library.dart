@@ -442,6 +442,27 @@ class LocalLibrary {
     return isOldDefault ? null : hide;
   }
 
+  /// The saved switches of the video sources. Before version 5, Odysee was off
+  /// by default on the hosted web player, so an "off" saved there does not
+  /// count as the user's choice.
+  @visibleForTesting
+  static Map<String, bool> savedProviders(
+    Map<dynamic, dynamic> providers,
+    Map<String, dynamic> saved, {
+    bool? onWeb,
+  }) {
+    final version = saved['schemaVersion'];
+    final hasOldDefault =
+        (onWeb ?? isHostedWeb) && (version is! num || version < 5);
+    return {
+      for (final entry in providers.entries)
+        if (entry.key.toString().trim().toLowerCase() case final key
+            when defaultEnabledProviders.containsKey(key) &&
+                entry.value is bool)
+          key: entry.value as bool || (key == 'odysee' && hasOldDefault),
+    };
+  }
+
   void _hydrateFromJson(String rawJson) {
     final decoded = jsonDecode(rawJson) as Map<String, dynamic>;
     final rawBookmarks = decoded['bookmarks'] as List<dynamic>? ?? const [];
@@ -481,20 +502,8 @@ class LocalLibrary {
     _enabledProviders = _initialProviders();
     final rawProviders = decoded['enabledProviders'];
     if (rawProviders is Map) {
-      for (final entry in rawProviders.entries) {
-        final key = entry.key.toString().trim().toLowerCase();
-        if (defaultEnabledProviders.containsKey(key) && entry.value is bool) {
-          _enabledProviders[key] = entry.value as bool;
-        }
-      }
+      _enabledProviders.addAll(savedProviders(rawProviders, decoded));
     }
-    // Old web data saved Odysee off; turn it on once for the hosted web player.
-    if (isHostedWeb &&
-        (decoded['schemaVersion'] is! num ||
-            decoded['schemaVersion'] < _schemaVersion)) {
-      _enabledProviders['odysee'] = true;
-    }
-
     _sourceHealthLog = [
       for (final line in decoded['sourceHealth'] as List<dynamic>? ?? const [])
         line.toString(),
@@ -1272,12 +1281,7 @@ class LocalLibrary {
       if (!merge) {
         _enabledProviders = _initialProviders();
       }
-      for (final entry in rawIncomingProviders.entries) {
-        final key = entry.key.toString().trim().toLowerCase();
-        if (defaultEnabledProviders.containsKey(key) && entry.value is bool) {
-          _enabledProviders[key] = entry.value as bool;
-        }
-      }
+      _enabledProviders.addAll(savedProviders(rawIncomingProviders, decoded));
     }
 
     if (!merge) _dislikeStrengths.clear();
