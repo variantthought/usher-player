@@ -230,6 +230,43 @@ class LocalRecommendationService {
         .toList();
   }
 
+  /// Filters [items] with the user's current Feed settings: watched videos
+  /// (when Hide Watched is on), Not Today, blocked channels, Less Like This,
+  /// sites turned off and the Shorts toggle. Keeps the original order.
+  static List<VideoItem> filterFeedItems(
+    List<VideoItem> items,
+    LocalLibrary library,
+  ) {
+    if (items.isEmpty) return items;
+    final disliked = DislikedFamilies(
+      library.dislikedTopics,
+      strengthOf: library.dislikeStrength,
+    );
+    final watched = library.hideWatchedInFeed ? library.watchedKeys : const <String>{};
+    final notToday = library.notTodayKeys();
+    return items.where((item) {
+      final site = _providerBucketKey(item);
+      if (!library.isProviderEnabled(site) || library.isBlockedVideo(item)) {
+        return false;
+      }
+      if (disliked.leavesOut(item) &&
+          _findMatchingFavoriteChannel(item, library.favoriteChannels) == null) {
+        return false;
+      }
+      if (!library.includeShorts && isShortVideo(item)) return false;
+      if (watched.isNotEmpty &&
+          LocalLibrary.watchKeysFor(item).any(watched.contains)) {
+        return false;
+      }
+      if (notToday.isNotEmpty &&
+          LocalRecommendationService.videoIdentityKeys(item)
+              .any(notToday.contains)) {
+        return false;
+      }
+      return true;
+    }).toList();
+  }
+
   /// Strips generic broadcast and filler stop-words from extracted tokens.
   static List<String> stripBroadcastStopWords(Iterable<String> tokens) {
     return tokens

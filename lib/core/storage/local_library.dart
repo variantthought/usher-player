@@ -9,6 +9,7 @@ import 'library_storage_stub.dart'
     if (dart.library.io) 'library_storage_io.dart'
     if (dart.library.js_interop) 'library_storage_web.dart'
     as platform_storage;
+import 'library_last_feed.dart';
 
 class FavoriteChannel {
   final String id;
@@ -214,6 +215,15 @@ class LocalLibrary {
   /// Feed cards already shown for the topic of a watched video, by address.
   final Map<String, int> _historyCards = {};
   Future<void>? _initFuture;
+
+  /// The saved first page of the last web \"All\" Feed, shown at opening before
+  /// the new Feed is ready. Web only; does nothing outside the web.
+  final LastFeedStore _lastFeedStore;
+
+  /// Creates the library. When [lastFeedStore] is omitted a web-only store is
+  /// used; tests can inject a fake store.
+  LocalLibrary({LastFeedStore? lastFeedStore})
+      : _lastFeedStore = lastFeedStore ?? LastFeedStore();
 
   List<VideoItem> get bookmarks => List.unmodifiable(_bookmarks);
   List<VideoItem> get history => List.unmodifiable(_history);
@@ -1057,6 +1067,7 @@ class LocalLibrary {
     _playedAt.clear();
     _historyCards.clear();
     _feedMemory.clear();
+    await clearLastFeed();
     await _persist();
   }
 
@@ -1141,6 +1152,17 @@ class LocalLibrary {
     }
     await _persist();
   }
+
+  /// The saved first page of the last web \"All\" Feed, shown at opening before
+  /// the new Feed is ready. Null when nothing was saved or the data is damaged.
+  Future<LastFeedData?> readLastFeed() => _lastFeedStore.readLastFeed();
+
+  /// Saves the first page of the \"All\" Feed each time a new one is ready.
+  Future<void> writeLastFeed(LastFeedData data) =>
+      _lastFeedStore.writeLastFeed(data);
+
+  /// Erases the saved feed, used by clearHistory and a backup import.
+  Future<void> clearLastFeed() => _lastFeedStore.clearLastFeed();
 
   /// The user's backup. Leaves out the Feed's memory of shown videos.
   String exportToJsonString() => _serialize(includeFeedMemory: false);
@@ -1362,6 +1384,7 @@ class LocalLibrary {
       ),
     );
 
+    await clearLastFeed();
     await _persist();
   }
 }

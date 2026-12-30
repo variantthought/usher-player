@@ -3,9 +3,11 @@ import 'package:flutter/material.dart';
 import '../../core/models/video_item.dart';
 import '../../core/services/ai_content_detector.dart';
 import '../../core/services/feed_return.dart';
+import '../../core/services/feed_balance.dart';
 import '../../core/services/local_recommendation_service.dart';
 import '../../core/services/source_health.dart';
 import '../../core/storage/local_library.dart';
+import '../../core/storage/library_last_feed.dart';
 import '../../core/storage/secure_vault.dart';
 import '../../providers/peertube_provider.dart';
 import '../../router/player_router.dart';
@@ -75,6 +77,20 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   int _loadGeneration = 0;
   String? _errorMessage;
 
+  /// The reason of each saved card, by original URL.
+  Map<String, FeedReason> _savedReasons = {};
+  String? _savedLastFavoriteUrl;
+  /// True while the saved cards are on screen (opening only).
+  bool _showingSavedFeed = false;
+  /// True while a new Feed is being prepared behind the saved cards.
+  bool _preparingNewFeed = false;
+  /// The new Feed's first page, waiting to swap in after the user scrolls.
+  List<VideoItem>? _preparedItems;
+  FeedCycleSession? _preparedCycle;
+  /// True once the user has scrolled the saved Feed away from the top.
+  bool _userScrolled = false;
+  final ScrollController _scrollController = ScrollController();
+
   /// One line about sources that gave nothing, or null when all is well.
   String? _sourceNotice;
   String _selectedPlatform = 'all';
@@ -108,7 +124,12 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     _lastFeedConfigSignature = _computeFeedConfigSignature();
     _searchController.clear();
     _activeSearchQuery = '';
-    _loadFeed();
+    _openFeed();
+    _scrollController.addListener(() {
+      if (mounted && _scrollController.position.pixels > 1) {
+        _userScrolled = true;
+      }
+    });
     _pageListener = AppLifecycleListener(
       onHide: () => _onFeedVisibility(page: false),
       onShow: () => _onFeedVisibility(page: true),
@@ -124,6 +145,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     );
     if (isBack &&
         !_isLoading &&
+        !_preparingNewFeed &&
         _searchController.text.isEmpty &&
         _activeSearchQuery.isEmpty) {
       _loadFeed();
@@ -162,7 +184,11 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       return;
     }
     // The 12-card cycle keeps its card order; only the watched card leaves.
-    _items = _selectedPlatform == 'all' && _feedCycle == null
+    // Saved cards (_feedCycle == null while _showingSavedFeed) keep their
+    // saved order and are never reordered.
+    _items = _selectedPlatform == 'all' &&
+            _feedCycle == null &&
+            !_showingSavedFeed
         ? LocalRecommendationService.enforceMaxConsecutivePerProvider(
             unwatched,
             maxConsecutivePerProvider: 2,
@@ -282,12 +308,229 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     }
   }
 
+  /// Cancels a Feed prepared behind the saved cards so it never swaps in.
+  void _dropPreparedFeed() {
+    _preparingNewFeed = false;
+    _preparedItems = null;
+    _preparedCycle = null;
+  }
+
+  /// Opens the Feed: shows the saved \"All\" Feed at once (without the wheel)
+  /// and prepares the new Feed behind it, or loads normally when there is
+  /// nothing saved. Opening only.
+  Future<void> _openFeed() async {
+    if (!mounted) return;
+    if (!_isPlatformChipVisible(_selectedPlatform)) {
+      _selectedPlatform = 'all';
+    }
+    await widget.library.init();
+    if (!mounted) return;
+    if (_selectedPlatform != 'all') {
+      _loadFeed();
+      return;
+    }
+    final saved = await widget.library.readLastFeed();
+    final cards = <VideoItem>[];
+    final reasons = <String, FeedReason>{};
+    String? lastFavoriteUrl;
+    if (saved != null) {
+      final surviving = LocalRecommendationService.filterFeedItems(
+        saved.cards.map((c) => c.video).toList(),
+        widget.library,
+      );
+      final survivingUrls = surviving.map((v) => v.originalUrl).toSet();
+      for (final card in saved.cards) {
+        if (survivingUrls.contains(card.video.originalUrl)) {
+          cards.add(card.video);
+          reasons[card.video.originalUrl] = card.reason;
+        }
+      }
+      lastFavoriteUrl = saved.lastFavoriteUrl;
+      if (lastFavoriteUrl != null &&
+          !cards.any((v) => v.originalUrl == lastFavoriteUrl)) {
+        lastFavoriteUrl = null;
+      }
+    }
+    if (cards.isNotEmpty) {
+      setState(() {
+        _items = cards;
+        
+        _savedReasons = reasons;
+        _savedLastFavoriteUrl = lastFavoriteUrl;
+        _showingSavedFeed = true;
+        _isLoading = false;
+        _userScrolled = false;
+        _sourceNotice = null;
+        _errorMessage = null;
+      });
+      _prepareNewFeed();
+      return;
+    }
+    _loadFeed();
+  }
+
+  /// Prepares the new \"All\" Feed behind the saved cards, without the wheel.
+  Future<void> _prepareNewFeed() async {
+    if (_preparingNewFeed) return;
+    _preparingNewFeed = true;
+    final generation = _loadGeneration;
+    var replaced = false;
+    try {
+      await widget.library.init();
+      if (!mounted || generation != _loadGeneration || !_showingSavedFeed) {
+        return;
+      }
+      final queryText = _searchController.text.trim();
+      if (_selectedPlatform != 'all' || queryText.isNotEmpty) return;
+
+      final connectedHosts = await _getConnectedPeerTubeHosts();
+
+      Future<List<VideoItem>> Function()? fetchExtraTier2;
+      if (_selectedPlatform == 'peertube' || _selectedPlatform == 'all') {
+        if (widget.library.isProviderEnabled('peertube') &&
+            connectedHosts.isNotEmpty) {
+          final ptProvider = PeerTubeProvider(vault: widget.vault);
+          fetchExtraTier2 = () async {
+            final subGroups = await Future.wait(
+              connectedHosts.take(2).map((host) async {
+                try {
+                  final subItems = await ptProvider
+                      .fetchSubscriptionsFeed(instanceHost: host)
+                      .timeout(
+                        const Duration(seconds: 7),
+                        onTimeout: () => const <VideoItem>[],
+                      );
+                  return subItems.take(5).toList();
+                } catch (_) {
+                  return const <VideoItem>[];
+                }
+              }),
+            );
+            return [for (final group in subGroups) ...group];
+          };
+        }
+      }
+
+      final seenVideoIds = <String>{};
+      final cycle = _recommendationService.startFeedCycle(
+        seenVideoIds: seenVideoIds,
+        connectedPeerTubeHosts: connectedHosts,
+        fetchExtraTier2: fetchExtraTier2,
+        isAllowed: (item) => !_dismissedUrls.contains(item.originalUrl),
+        lastShownAt: (item) => widget.library.lastShownInFeed(
+          LocalRecommendationService.videoIdentityKeys(item),
+        ),
+      );
+      final firstPage = await cycle.nextPage();
+      if (!mounted || generation != _loadGeneration || !_showingSavedFeed) {
+        return;
+      }
+
+      final combined = <VideoItem>[];
+      for (final item in firstPage) {
+        if (!_isItemAllowedByProviderSettings(item)) continue;
+        if (widget.library.isBlockedVideo(item)) continue;
+        if (!widget.library.includeShorts &&
+            LocalRecommendationService.isShortVideo(item)) continue;
+        if (_dismissedUrls.contains(item.originalUrl)) continue;
+        final ids = LocalRecommendationService.videoIdentityKeys(item);
+        if (ids.any(seenVideoIds.contains)) continue;
+        seenVideoIds.addAll(ids);
+        combined.add(item);
+      }
+      // Filter the new Feed again just before showing it.
+      final filtered =
+          LocalRecommendationService.filterFeedItems(combined, widget.library);
+      if (!mounted || generation != _loadGeneration || !_showingSavedFeed) {
+        return;
+      }
+
+      if (filtered.isEmpty) {
+        // New Feed empty: keep the saved cards, show the usual source notice,
+        // never the error page.
+        _reportSources(const <VideoItem>[], isSearch: false);
+        if (!mounted || generation != _loadGeneration) return;
+        setState(() => _preparingNewFeed = false);
+        return;
+      }
+
+      // Save the ready first page so it can be shown at the next opening.
+      await _saveLastFeedPage(filtered, cycle);
+
+      setState(() {
+        _preparedItems = filtered;
+        _preparedCycle = cycle;
+        _preparingNewFeed = false;
+        replaced = true;
+        if (!_userScrolled) {
+          // List still at the top: replace the cards.
+          _items = filtered;
+          _feedCycle = cycle;
+          _hasMoreResults = cycle.hasMore;
+          _showingSavedFeed = false;
+          _userScrolled = false;
+          _sourceNotice = null;
+        }
+        // User scrolled: keep the saved cards, the \"New posts\" button waits.
+      });
+      _reportSources(filtered, isSearch: false);
+    } catch (_) {
+      // New Feed failed: keep the saved cards, show the usual source notice,
+      // never the error page.
+      if (!mounted || generation != _loadGeneration || !_showingSavedFeed) {
+        return;
+      }
+      _reportSources(const <VideoItem>[], isSearch: false);
+      setState(() => _preparingNewFeed = false);
+    } finally {
+      if (mounted && generation == _loadGeneration && !replaced) {
+        _preparingNewFeed = false;
+      }
+    }
+  }
+
+  /// Swaps the saved cards for the prepared new Feed and goes to the top.
+  void _showNewPosts() {
+    if (_preparedItems == null || _preparedCycle == null) return;
+    setState(() {
+      _items = _preparedItems!;
+      _feedCycle = _preparedCycle;
+      _hasMoreResults = _preparedCycle!.hasMore;
+      _showingSavedFeed = false;
+      _userScrolled = false;
+      _preparedItems = null;
+      _preparedCycle = null;
+      _sourceNotice = null;
+    });
+    _scrollController.jumpTo(0);
+    _reportSources(_items, isSearch: false);
+  }
+
+  /// Saves the first page of the just-ready \"All\" Feed so it can be shown at
+  /// the next opening, before the new Feed is ready. Cards are stored in
+  /// order with their FeedReason (kind and detail) and lastFavoriteUrl;
+  /// descriptions are cut to 300 characters. Full storage is ignored.
+  Future<void> _saveLastFeedPage(List<VideoItem> items, FeedCycleSession cycle) async {
+    await widget.library.writeLastFeed(LastFeedData(
+      cards: [
+        for (final item in items)
+          LastFeedCard(
+            video: item,
+            reason: cycle.reasonFor(item) ?? FeedReason(FeedReasonKind.fresh),
+          ),
+      ],
+      lastFavoriteUrl: cycle.lastFavoriteUrl,
+    ));
+  }
+
   Future<void> _loadFeed({String? explicitQuery}) async {
     if (!mounted) return;
     if (!_isPlatformChipVisible(_selectedPlatform)) {
       _selectedPlatform = 'all';
     }
     final generation = ++_loadGeneration;
+    // A refresh, chip, search or return cancels any waiting prepared Feed.
+    _dropPreparedFeed();
     setState(() {
       _isLoading = true;
       _isLoadingMore = false;
@@ -295,6 +538,11 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       _currentPage = 1;
       _errorMessage = null;
       _sourceNotice = null;
+      _showingSavedFeed = false;
+        
+      _savedReasons.clear();
+      _savedLastFavoriteUrl = null;
+      _userScrolled = false;
     });
     _recommendationService.health.beginLoad();
 
@@ -365,6 +613,8 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
           _isLoading = false;
           _reportSources(firstPage, isSearch: false);
         });
+        // Save the ready first page so it can be shown at the next opening.
+        unawaited(_saveLastFeedPage(firstPage, cycle));
         return;
       }
 
@@ -659,6 +909,41 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     );
   }
 
+  Widget _buildNewPostsButton() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 4, 14, 8),
+      child: SizedBox(
+        width: double.infinity,
+        child: OutlinedButton(
+          onPressed: _showNewPosts,
+          style: OutlinedButton.styleFrom(
+            foregroundColor: Colors.amber,
+            side: BorderSide(color: Colors.amber.withValues(alpha: 0.65)),
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(999),
+            ),
+          ),
+          child: const Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.refresh, size: 16, color: Colors.amber),
+              SizedBox(width: 8),
+              Text(
+                'New posts',
+                style: TextStyle(
+                  color: Colors.amber,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   void _selectPlatform(String platform) {
     if (_selectedPlatform == platform) return;
     setState(() => _selectedPlatform = platform);
@@ -936,6 +1221,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       _saveFeedMemory();
     }
     _pageListener.dispose();
+    _scrollController.dispose();
     _searchController.dispose();
     super.dispose();
   }
@@ -1183,7 +1469,8 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                         Expanded(
                           child: Text(
                             _activeSearchQuery.isEmpty
-                                ? (_feedCycle != null
+                                ? (_feedCycle != null ||
+                                        _showingSavedFeed
                                     ? 'Your favorites first, then your topics'
                                     : 'Suggested from local history: "$_activeTopicLabel"')
                                 : 'Results for: $_activeTopicLabel',
@@ -1225,6 +1512,9 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                 ),
               ),
             ),
+
+          if (_preparedItems != null && _userScrolled && _showingSavedFeed)
+            _buildNewPostsButton(),
 
           // Thumbnail Card Feed
           Expanded(
@@ -1271,7 +1561,10 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                               builder: (context, constraints) {
                                 final maxWidth = constraints.maxWidth;
                                 final lastFavorite =
-                                    _feedCycle?.lastFavoriteUrl;
+                                    _feedCycle?.lastFavoriteUrl ??
+                                    (_showingSavedFeed
+                                        ? _savedLastFavoriteUrl
+                                        : null);
                                 final favoritesEnd = lastFavorite == null
                                     ? -1
                                     : _items.indexWhere(
@@ -1279,6 +1572,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                                       );
                                 if (maxWidth < 600) {
                                   return ListView.builder(
+                                    controller: _scrollController,
                                     padding: const EdgeInsets.fromLTRB(
                                       12,
                                       6,
@@ -1330,6 +1624,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                                       maxWidth: maxGridWidth,
                                     ),
                                     child: CustomScrollView(
+                                      controller: _scrollController,
                                       slivers: [
                                         for (final (:from, :to) in [
                                           if (favoritesEnd >= 0)
@@ -1444,7 +1739,9 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     final thumbUrl = item.thumbnailUrl?.trim() ?? '';
     final channelText = item.channelName.trim();
     final reason = _activeSearchQuery.isEmpty
-        ? _feedCycle?.reasonFor(item)?.text
+        ? (_showingSavedFeed
+            ? _savedReasons[item.originalUrl]
+            : _feedCycle?.reasonFor(item))?.text
         : null;
 
     return Card(
