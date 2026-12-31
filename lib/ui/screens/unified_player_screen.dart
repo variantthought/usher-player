@@ -12,6 +12,7 @@ import '../../core/services/caption_language.dart';
 import '../../core/services/embed_captions.dart';
 import '../../core/services/local_recommendation_service.dart';
 import '../../core/services/pip_controller.dart';
+import '../../core/services/playback_remote.dart';
 import '../../core/services/real_view_tracker.dart';
 import '../../core/services/screen_awake.dart';
 import '../../core/services/share_link.dart';
@@ -168,6 +169,15 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   /// Tracks whether the video was playing on the last progress event,
   /// to detect pause transitions.
   bool _wasPlaying = false;
+
+  /// The yellow button: Pause while the video runs, in a player that obeys it.
+  final PlaybackRemote _remote = PlaybackRemote();
+  final RunningState _running = RunningState();
+  bool get _showsPause =>
+      _isPlaying &&
+      _hasStartedPlaying &&
+      _running.isRunning &&
+      _remote.isAttached;
 
   /// Tracks the last time we saved the play position, to throttle to 10s.
   DateTime? _lastPositionSaveAt;
@@ -425,6 +435,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   }
 
   void _handlePlaybackProgress(int nonce, PlaybackProgress progress) {
+    final showedPause = _showsPause;
     if (mounted && nonce == _loadNonce) {
       _lastProgress = progress;
       final position = progress.position;
@@ -452,6 +463,13 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
             (progress.position ?? Duration.zero) > Duration.zero)) {
       _hasStartedPlaying = true;
       _endSlowStart();
+    }
+    if (mounted && nonce == _loadNonce) {
+      _running.reported(
+        isPlaying: progress.isPlaying,
+        isWaiting: progress.isWaiting,
+      );
+      if (_showsPause != showedPause) setState(() {});
     }
 
     // Save the play position while playing, throttled to 10 seconds.
@@ -2176,6 +2194,14 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       return;
     }
 
+    if (_hasStartedPlaying && _remote.isAttached) {
+      final play = !_running.isRunning;
+      if (play ? _remote.play() : _remote.pause()) {
+        setState(() => _running.tapped(play: play));
+        return;
+      }
+    }
+
     final route = _activeRoute;
     if (route != null &&
         route.platform == VideoPlatform.youtube &&
@@ -2283,6 +2309,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     _slowStartTimer?.cancel();
     _hasStartedPlaying = false;
     _wasPlaying = false;
+    _running.reset();
     _lastPositionSaveAt = null;
     _lastSavedPosition = null;
     _lastProgress = null;
@@ -3138,6 +3165,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         captionLanguage: widget.library?.captionLanguageOverride,
         startAtSeconds: _startAtSeconds,
         onPlaybackProgress: onProgress,
+        remote: _remote,
       );
     }
 
@@ -3271,6 +3299,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         onCaptionsMissing: () => _handleCaptionsMissing(nonce),
         captionLanguage: widget.library?.captionLanguageOverride,
         onPlaybackProgress: onProgress,
+        remote: _remote,
       );
     }
 
@@ -3286,6 +3315,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         captionsOn: _areCaptionsOn,
         captionLanguage: widget.library?.captionLanguageOverride,
         onPlaybackProgress: onProgress,
+        remote: _remote,
       );
     }
 
@@ -3606,6 +3636,12 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     final showPlayLabel = isLoaded &&
         !(_activeRoute?.platform == VideoPlatform.odysee &&
             (kIsWeb || _isPlaying));
+    final showsPause = isLoaded && _showsPause;
+    final primaryLabel =
+        showsPause ? 'Pause' : (showPlayLabel ? 'Play' : 'Load');
+    final primaryIcon = showsPause
+        ? Icons.pause_rounded
+        : (showPlayLabel ? Icons.play_arrow_rounded : Icons.download_rounded);
     final parsedCurrent =
         currentText.isNotEmpty ? PlayerRouter.parseUrl(currentText) : null;
     final checkUrl = parsedCurrent?.originalUrl ?? '';
@@ -3731,14 +3767,12 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                         ElevatedButton.icon(
                           onPressed: _handlePrimaryAction,
                           icon: Icon(
-                            showPlayLabel
-                                ? Icons.play_arrow_rounded
-                                : Icons.download_rounded,
+                            primaryIcon,
                             color: Colors.black,
                             size: 19,
                           ),
                           label: Text(
-                            showPlayLabel ? 'Play' : 'Load',
+                            primaryLabel,
                             style: const TextStyle(
                               fontWeight: FontWeight.w700,
                               fontSize: 13,
@@ -3939,16 +3973,14 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                                     child: ElevatedButton.icon(
                                       onPressed: _handlePrimaryAction,
                                       icon: Icon(
-                                        showPlayLabel
-                                            ? Icons.play_arrow_rounded
-                                            : Icons.download_rounded,
+                                        primaryIcon,
                                         color: Colors.black,
                                         size: isLoaded ? 22 : 20,
                                       ),
                                       label: FittedBox(
                                         fit: BoxFit.scaleDown,
                                         child: Text(
-                                          showPlayLabel ? 'Play' : 'Load',
+                                          primaryLabel,
                                           style: const TextStyle(
                                             fontWeight: FontWeight.w700,
                                           ),
@@ -4248,6 +4280,9 @@ class _IsolatedPeerTubeEmbedPlayer extends StatefulWidget {
   final String? captionLanguage;
   final PlaybackProgressCallback? onPlaybackProgress;
 
+  /// Web build: lets the yellow button pause the video and go on.
+  final PlaybackRemote? remote;
+
   const _IsolatedPeerTubeEmbedPlayer({
     super.key,
     required this.embedUrl,
@@ -4257,6 +4292,7 @@ class _IsolatedPeerTubeEmbedPlayer extends StatefulWidget {
     this.captionsOn = true,
     this.captionLanguage,
     this.onPlaybackProgress,
+    this.remote,
   });
 
   @override
@@ -4286,6 +4322,7 @@ class _IsolatedPeerTubeEmbedPlayerState
   void initState() {
     super.initState();
     if (kIsWeb) {
+      widget.remote?.attach(this, _obeyButton);
       final uri = Uri.tryParse(widget.embedUrl);
       _isLoading = false;
       if (uri == null || !uri.hasScheme) {
@@ -4427,6 +4464,12 @@ class _IsolatedPeerTubeEmbedPlayerState
         ),
       );
     } catch (_) {}
+  }
+
+  bool _obeyButton(bool play) {
+    if (!mounted || _isRestricted || !_isPlayerReady) return false;
+    _sendWebMessage(peerTubePlayRequest(play: play));
+    return true;
   }
 
   void _sendWebMessage(String message) {
@@ -4641,6 +4684,7 @@ class _IsolatedPeerTubeEmbedPlayerState
 
   @override
   void dispose() {
+    widget.remote?.detach(this);
     _loadWatchdog?.cancel();
     _clearSession();
     super.dispose();

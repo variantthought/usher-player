@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import '../../core/services/caption_language.dart';
+import '../../core/services/playback_remote.dart';
 import '../../core/services/real_view_tracker.dart';
 import 'android_webview_config.dart';
 import 'playback_restriction_overlay.dart';
@@ -19,6 +20,9 @@ class PrivacyYtPlayer extends StatefulWidget {
   final String? captionLanguage;
   final PlaybackProgressCallback? onPlaybackProgress;
 
+  /// Web build: lets the yellow button pause the video and go on.
+  final PlaybackRemote? remote;
+
   const PrivacyYtPlayer({
     super.key,
     required this.videoId,
@@ -27,6 +31,7 @@ class PrivacyYtPlayer extends StatefulWidget {
     this.captionLanguage,
     this.startAtSeconds = 0,
     this.onPlaybackProgress,
+    this.remote,
   });
 
   final int startAtSeconds;
@@ -65,6 +70,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   bool _isBuffering = false;
   bool _hasStartedPlaying = false;
   bool _isPlayingNow = false;
+  bool _isWaitingNow = false;
   bool _isLive = false;
 
   /// Where the video was, so changing the captions does not restart it.
@@ -84,6 +90,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     _startAtSeconds = widget.startAtSeconds;
     _lastPosition = Duration(seconds: widget.startAtSeconds);
     if (kIsWeb) {
+      widget.remote?.attach(this, _obeyButton);
       _isChecking = false;
       _requestWebPlayerUpdates();
       if (widget.videoId.trim().isEmpty) {
@@ -135,6 +142,12 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     configureAndroidWebView(_controller!);
 
     _verifyAndLoad(widget.videoId);
+  }
+
+  bool _obeyButton(bool play) {
+    if (!mounted || _isRestricted || !_hasWebAnswer) return false;
+    _sendWebCommand(play ? 'playVideo' : 'pauseVideo', const []);
+    return true;
   }
 
   /// Resumes or replays the loaded YouTube stream in one tap (or reloads if restricted).
@@ -287,7 +300,10 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   void _reportPlayerInfo(dynamic info) {
     if (info is! Map) return;
     final state = int.tryParse(info['playerState']?.toString() ?? '');
-    if (state != null) _isPlayingNow = state == 1;
+    if (state != null) {
+      _isPlayingNow = state == 1;
+      _isWaitingNow = state == 3;
+    }
     final videoData = info['videoData'];
     if (videoData is Map && videoData['isLive'] is bool) {
       _isLive = videoData['isLive'] as bool;
@@ -301,6 +317,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
         position: position,
         duration: PlaybackProgress.parseSeconds(info['duration']),
         isLive: _isLive,
+        isWaiting: _isWaitingNow,
       ),
     );
   }
@@ -675,6 +692,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
 
   @override
   void dispose() {
+    widget.remote?.detach(this);
     _cancelWatchdog();
     if (!kIsWeb) {
       (_cookieManager ?? WebViewCookieManager()).clearCookies();
