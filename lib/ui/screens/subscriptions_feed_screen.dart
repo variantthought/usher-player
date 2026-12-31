@@ -1487,10 +1487,6 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
             child: Row(
               children: [
                 _buildFilterChip('All', 'all'),
-                if (showTwitchChip) ...[
-                  const SizedBox(width: 8),
-                  _buildFilterChip('Twitch', 'twitch'),
-                ],
                 if (showYouTubeChip) ...[
                   const SizedBox(width: 8),
                   _buildFilterChip('YouTube', 'youtube'),
@@ -1506,6 +1502,10 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                 if (showArchiveChip) ...[
                   const SizedBox(width: 8),
                   _buildFilterChip('Archive', 'archive'),
+                ],
+                if (showTwitchChip) ...[
+                  const SizedBox(width: 8),
+                  _buildFilterChip('Twitch', 'twitch'),
                 ],
               ],
             ),
