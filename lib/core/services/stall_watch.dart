@@ -42,6 +42,7 @@ class StallWatch {
   void reset() {
     _timer?.cancel();
     _timer = null;
+    _lastPosition = null;
     _set(false);
   }
 

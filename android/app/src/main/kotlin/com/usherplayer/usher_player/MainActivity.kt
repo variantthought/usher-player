@@ -56,14 +56,14 @@ class MainActivity : FlutterActivity() {
     }
 
     /**
-     * Android 12 and up makes the small window by itself, but not on every phone
-     * for every way out (a notification, the recent apps). Called when Usher
-     * leaves the front, so Usher asks for it too. Not when the phone sleeps or
-     * is locked, nor in split screen, where the video stays visible.
+     * The user leaves Usher: Home, a notification, the recent apps. Android 12
+     * and up makes the small window by itself, but not on every phone for every
+     * way out, so Usher asks for it too. Not when the phone sleeps or is
+     * locked, nor in split screen, where the video stays visible.
      */
     private fun enterPipOnLeaving() {
         if (!autoPipEnabled || openedByUsher || isFinishing || !isPipSupported()) return
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         if (isInPictureInPictureMode || isInMultiWindowMode) return
         val power = getSystemService(Context.POWER_SERVICE) as? PowerManager
         val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
@@ -101,6 +101,7 @@ class MainActivity : FlutterActivity() {
                         startActivity(intent)
                         result.success(true)
                     } catch (_: Exception) {
+                        openedByUsher = false
                         result.success(false)
                     }
                 } else if (call.method == "shareText") {
@@ -119,6 +120,7 @@ class MainActivity : FlutterActivity() {
                         startActivity(Intent.createChooser(send, null))
                         result.success(true)
                     } catch (_: Exception) {
+                        openedByUsher = false
                         result.success(false)
                     }
                 } else if (call.method == "setKeepScreenOn") {
@@ -134,6 +136,7 @@ class MainActivity : FlutterActivity() {
                         startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                         result.success(true)
                     } catch (_: Exception) {
+                        openedByUsher = false
                         result.success(false)
                     }
                 } else {
@@ -161,27 +164,16 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    override fun onPause() {
-        enterPipOnLeaving()
-        super.onPause()
-    }
-
     override fun onResume() {
         super.onResume()
         openedByUsher = false
     }
 
+    // Android calls this only when the user himself leaves: not for a call that
+    // comes in, a system message or the screen lock.
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (autoPipEnabled &&
-            !openedByUsher &&
-            isPipSupported() &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
-            !isInPictureInPictureMode
-        ) {
-            enterPipMode(16, 9)
-        }
+        enterPipOnLeaving()
     }
 
     override fun onPictureInPictureModeChanged(

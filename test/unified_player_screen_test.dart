@@ -504,6 +504,19 @@ void main() {
       await close(tester);
     });
 
+    testWidgets('it hangs right where he had paused', (tester) async {
+      final said = <bool>[];
+      final watch = StallWatch(said.add);
+      PlaybackProgress at({required bool isPlaying}) => PlaybackProgress(
+          isPlaying: isPlaying, position: const Duration(seconds: 42));
+      watch.report(at(isPlaying: true));
+      watch.report(at(isPlaying: false));
+      watch.report(at(isPlaying: true));
+      await tester.pump(const Duration(seconds: 5));
+      expect(said, [true]);
+      watch.dispose();
+    });
+
     testWidgets("YouTube says when it waits; its ads are no stop",
         (tester) async {
       final said = <bool>[];
