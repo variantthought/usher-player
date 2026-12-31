@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:usher_player/core/models/video_item.dart';
 import 'package:usher_player/core/services/ai_content_detector.dart';
@@ -8,6 +11,30 @@ import 'package:usher_player/ui/widgets/native_stream_player.dart';
 import 'package:usher_player/ui/widgets/privacy_yt_player.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  // path_provider has no plugin in plain tests; fake its channel so the
+  // library JSON persist does not blow up. Every test gets its own empty
+  // folder so one test's saved library cannot leak into another test or run.
+  String? tempFolder;
+  const channel = MethodChannel('plugins.flutter.io/path_provider');
+  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(
+    channel,
+    (call) async => tempFolder ?? Directory.systemTemp.path,
+  );
+
+  setUp(() async {
+    tempFolder = Directory.systemTemp.createTempSync('usher_test_').path;
+  });
+
+  tearDown(() {
+    try {
+      Directory(tempFolder!).deleteSync(recursive: true);
+    } catch (_) {}
+    tempFolder = null;
+  });
+
   group('Feed freshness & quoted search', () {
     test('favoriteChannelUploadLimit is capped at 2', () {
       expect(LocalRecommendationService.favoriteChannelUploadLimit, 2);
@@ -878,7 +905,6 @@ void main() {
         'the',
         'you',
         'don',
-        'quantum',
         'blockedcreator',
         'fusion',
       ]);
