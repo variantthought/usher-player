@@ -12,6 +12,7 @@ import '../../core/storage/local_library.dart';
 import '../../core/storage/secure_vault.dart';
 import '../../providers/peertube_provider.dart';
 import '../../router/player_router.dart';
+import '../widgets/clear_of_buttons.dart';
 import 'info_screen.dart';
 import 'library_screen.dart';
 import 'pro_vision_screen.dart';
@@ -270,9 +271,12 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
       },
       child: Scaffold(
         backgroundColor: Colors.black,
-        body: IndexedStack(
-          index: safeIndex,
-          children: pages,
+        body: ClearOfButtons(
+          isOn: !hideChrome,
+          child: IndexedStack(
+            index: safeIndex,
+            children: pages,
+          ),
         ),
         bottomNavigationBar: hideChrome
             ? null

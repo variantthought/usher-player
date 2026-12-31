@@ -14,6 +14,7 @@ import 'package:usher_player/core/storage/library_last_feed.dart';
 import 'package:usher_player/core/storage/secure_vault.dart';
 import 'package:usher_player/router/player_router.dart';
 import 'package:usher_player/ui/screens/subscriptions_feed_screen.dart';
+import 'package:usher_player/ui/widgets/clear_of_buttons.dart';
 
 const _invidiousHosts = [
   'yewtu.be',
@@ -853,5 +854,58 @@ void main() {
         expect(find.text('New clip one'), findsOneWidget);
       });
     });
+  });
+
+  testWidgets('phone horizontal: nothing of the Feed is under its buttons',
+      (tester) async {
+    // JP's phone: 834 wide, its three buttons take 47 on the right.
+    tester.view.physicalSize = const Size(834, 400);
+    tester.view.padding = const FakeViewPadding(right: 47);
+    tester.view.viewPadding = const FakeViewPadding(right: 47);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final tracking = _TrackingStore();
+    await _saveIntoStore(tracking, LastFeedData(cards: [
+      for (var i = 0; i < 4; i++)
+        LastFeedCard(
+            video: _savedVideo('s$i', 'Saved clip $i', 'Saved Chan $i'),
+            reason: const FeedReason(FeedReasonKind.favorite)),
+    ]));
+    final library = _TestLibrary(store: tracking.store);
+
+    Future<(double, double)> rightSides({required bool isOn}) async {
+      final completer = Completer<http.Response>();
+      await _pumpWithCompleter(
+        tester,
+        MaterialApp(
+          home: Scaffold(
+            body: ClearOfButtons(
+              isOn: isOn,
+              child: SubscriptionsFeedScreen(
+                library: library,
+                vault: _FakeVault(),
+                onPlayVideo: (_) {},
+                onLibraryChanged: () {},
+              ),
+            ),
+          ),
+        ),
+        completer,
+      );
+      final search = tester
+          .getBottomRight(find.widgetWithText(ElevatedButton, 'Search'))
+          .dx;
+      final card = tester.getBottomRight(find.text('Saved clip 1')).dx;
+      await _answerAndDrain(tester, completer);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 60));
+      return (search, card);
+    }
+
+    final before = await rightSides(isOn: false);
+    expect(before.$1, greaterThan(834 - 47), reason: 'the fault itself');
+    final after = await rightSides(isOn: true);
+    expect(after.$1, lessThanOrEqualTo(834 - 47));
+    expect(after.$2, lessThanOrEqualTo(834 - 47));
   });
 }

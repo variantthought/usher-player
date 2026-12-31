@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../core/services/info_texts.dart';
 import '../widgets/info_button.dart' show ClickShield;
+import '../widgets/clear_of_buttons.dart';
 import '../widgets/playback_restriction_overlay.dart';
 
 /// Shows one [InfoPage].
@@ -40,7 +41,8 @@ class InfoScreen extends StatelessWidget {
             elevation: 0,
             leading: BackButton(onPressed: () => Navigator.pop(context)),
           ),
-          body: SingleChildScrollView(
+          body: ClearOfButtons(
+            child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(18, 18, 18, 40),
             child: Center(
               child: ConstrainedBox(
@@ -80,6 +82,7 @@ class InfoScreen extends StatelessWidget {
                 ),
               ),
             ),
+          ),
           ),
         ),
       ],
