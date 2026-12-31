@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -154,35 +155,6 @@ void main() {
     );
   });
 
-  group('UnifiedPlayerScreen resume (v0.33 part 2)', () {
-    testWidgets(
-      '1. saved place: the two buttons show and no player starts',
-      (tester) async {
-        final positions = <String, int>{
-          'https://youtube.com/watch?v=abc123': 250,
-        };
-        final library =
-            _ResumeLibrary(store: _makeStore(positions));
-        await tester.pumpWidget(MaterialApp(
-          home: UnifiedPlayerScreen(
-            initialUrl: 'https://youtube.com/watch?v=abc123',
-            library: library,
-            isActiveTab: true,
-            onExpandedChanged: (_) {},
-          ),
-        ));
-        for (var i = 0; i < 15; i++) {
-          await tester.pump(const Duration(milliseconds: 100));
-        }
-
-        expect(find.text('Continue at 4:10'), findsOneWidget);
-        expect(find.text('Start over'), findsOneWidget);
-        expect(find.byType(PrivacyYtPlayer), findsNothing);
-        expect(find.byType(NativeStreamPlayer), findsNothing);
-      },
-    );
-  });
-
   group('Audit fixes (v0.33 part 3)', () {
     const film = 'https://example.com/film.mp4';
 
@@ -236,26 +208,98 @@ void main() {
       await close(tester);
     });
 
-    testWidgets('Continue starts the player at the saved second',
+    void report(WidgetTester tester, int second, {bool isPlaying = true}) =>
+        player(tester).onPlaybackProgress!(PlaybackProgress(
+          isPlaying: isPlaying,
+          position: Duration(seconds: second),
+          duration: const Duration(seconds: 1000),
+        ));
+
+    testWidgets('a video opened again goes on where it was left, no buttons',
         (tester) async {
       await open(tester, _makeStore({film: 250}));
-      expect(find.byType(NativeStreamPlayer), findsNothing);
-      await tester.tap(find.text('Continue at 4:10'));
-      await settle(tester);
       expect(player(tester).startAtSeconds, 250);
+      expect(find.textContaining('Continue at'), findsNothing);
       expect(find.text('Start over'), findsNothing);
       await close(tester);
     });
 
-    testWidgets('Start over starts at 0 and forgets the place',
+    testWidgets('paused in the middle: Play goes on from there',
+        (tester) async {
+      await open(tester, _makeStore({}));
+      report(tester, 42);
+      report(tester, 43, isPlaying: false);
+      await tester.tap(find.byType(ElevatedButton).first);
+      await settle(tester);
+      expect(player(tester).startAtSeconds, 43);
+      await close(tester);
+    });
+
+    testWidgets('Play starts again from 0 when the video has ended',
+        (tester) async {
+      await open(tester, _makeStore({}));
+      report(tester, 990);
+      report(tester, 1000, isPlaying: false);
+      await tester.tap(find.byType(ElevatedButton).first);
+      await settle(tester);
+      expect(player(tester).startAtSeconds, 0);
+      await close(tester);
+    });
+
+    testWidgets('closing keeps the exact second; opening again goes on there',
+        (tester) async {
+      final positions = <String, int>{};
+      await open(tester, _makeStore(positions));
+      report(tester, 30);
+      report(tester, 37); // Too soon after the last save.
+      await close(tester);
+      expect(positions, {film: 37});
+      await open(tester, _makeStore(positions));
+      expect(player(tester).startAtSeconds, 37);
+      await close(tester);
+    });
+
+    testWidgets('going back to the start forgets the place; 0 at first does not',
         (tester) async {
       final positions = <String, int>{film: 250};
       await open(tester, _makeStore(positions));
-      await tester.tap(find.text('Start over'));
+      report(tester, 0);
       await settle(tester);
-      expect(player(tester).startAtSeconds, 0);
+      expect(positions, {film: 250});
+      report(tester, 251);
+      await settle(tester);
+      expect(positions, {film: 251});
+      report(tester, 2);
+      await settle(tester);
       expect(positions, isEmpty);
       await close(tester);
+      expect(positions, isEmpty);
+    });
+
+    test("PeerTube's own player says where the video is", () {
+      PlaybackProgress? read(String state, Object? duration) =>
+          PlaybackProgress.tryParsePeerTubeMessage(jsonEncode({
+            'method': 'peertube::playbackStatusUpdate',
+            'params': {
+              'position': 83.4,
+              'volume': 1,
+              'duration': duration,
+              'playbackState': state,
+            },
+          }));
+      final playing = read('playing', 655)!;
+      expect(playing.isPlaying, isTrue);
+      expect(playing.isLive, isFalse);
+      expect(playing.position, const Duration(milliseconds: 83400));
+      expect(playing.duration, const Duration(seconds: 655));
+      expect(read('paused', 655)!.isPlaying, isFalse);
+      expect(read('playing', null)!.isLive, isTrue);
+      expect(
+        PlaybackProgress.tryParsePeerTubeMessage(
+            '{"method":"peertube::ready","params":true}'),
+        isNull,
+      );
+      expect(PlaybackProgress.tryParsePeerTubeMessage('hello'), isNull);
     });
 
     testWidgets(
@@ -296,7 +340,7 @@ void main() {
       await close(tester);
 
       await openFromFeed();
-      expect(find.text('Continue at 4:10'), findsOneWidget);
+      expect(player(tester).startAtSeconds, 250);
       await close(tester);
     });
 
@@ -318,34 +362,34 @@ void main() {
         (tester) async {
       final positions = <String, int>{};
       await open(tester, _makeStore(positions));
-      final report = player(tester).onPlaybackProgress!;
+      final say = player(tester).onPlaybackProgress!;
 
       // As YouTube does: the length comes once, then only the place.
-      report(const PlaybackProgress(
+      say(const PlaybackProgress(
         isPlaying: true,
         position: Duration(seconds: 1),
         duration: Duration(seconds: 1000),
       ));
-      report(const PlaybackProgress(
+      say(const PlaybackProgress(
         isPlaying: true,
         position: Duration(seconds: 120),
       ));
       await settle(tester);
       expect(positions[film], 120);
 
-      report(const PlaybackProgress(
+      say(const PlaybackProgress(
         isPlaying: true,
         position: Duration(seconds: 128),
       ));
-      report(const PlaybackProgress(isPlaying: false));
+      say(const PlaybackProgress(isPlaying: false));
       await settle(tester);
       expect(positions[film], 128);
 
-      report(const PlaybackProgress(
+      say(const PlaybackProgress(
         isPlaying: true,
         position: Duration(seconds: 980),
       ));
-      report(const PlaybackProgress(isPlaying: false));
+      say(const PlaybackProgress(isPlaying: false));
       await settle(tester);
       expect(positions, isEmpty);
       await close(tester);
