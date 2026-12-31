@@ -616,7 +616,7 @@ void main() {
       await tester.pump(const Duration(minutes: 6));
     });
 
-    testWidgets('the second row is always one line, Share on the right',
+    testWidgets('the second row is always one line, Share beside the others',
         (tester) async {
       for (final width in [320, 360, 411, 480, 850, 1400]) {
         await open(tester, width);
@@ -631,11 +631,9 @@ void main() {
         expect(share.center.dy, closeTo(centers.first, 1.5),
             reason: 'width $width');
         final today = tester.getRect(buttonWith(find.text('👋 Not Today')));
-        expect(today.right, lessThan(share.left), reason: 'width $width');
-        final bookmark = tester.getRect(
-          buttonWith(find.byIcon(Icons.bookmark_border)),
-        );
-        expect(share.right, closeTo(bookmark.right, 1), reason: 'width $width');
+        expect(share.left - today.right, inInclusiveRange(4, 12),
+            reason: 'width $width');
+        expect(share.right, lessThanOrEqualTo(width), reason: 'width $width');
         expect(
           find.text('Share'),
           width >= 480 ? findsOneWidget : findsNothing,

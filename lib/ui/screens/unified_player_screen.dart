@@ -4187,9 +4187,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                             // them would fall to the next line.
                             Row(
                               children: [
-                                Expanded(
+                                Flexible(
                                   child: Align(
                                     alignment: Alignment.centerLeft,
+                                    widthFactor: 1,
                                     child: FittedBox(
                                       fit: BoxFit.scaleDown,
                                       alignment: Alignment.centerLeft,
@@ -4288,8 +4289,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                                     ),
                                   ),
                                 ),
+                                // Share stays beside the others, on the left.
                                 if (_shareUrl != null) ...[
-                                  const SizedBox(width: 6),
+                                  const SizedBox(width: 8),
                                   _buildShareButton(
                                     showLabel: showBookmarkLabel,
                                   ),
