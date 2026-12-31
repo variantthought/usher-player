@@ -5069,9 +5069,9 @@ class _TopicTurn {
 ///
 /// JP's rule, not to be changed: every site is treated the same and keeps its
 /// places. They are filled from that site only: its ★ Favorites, then
-/// bookmarks, "More My Kind" and history, then its popular videos. Each site
-/// goes through all of these at its own pace, and never takes the places of
-/// another.
+/// bookmarks, "More My Kind" and history, then what comes closest to these,
+/// then its popular videos. Each site goes through all of these at its own
+/// pace, and never takes the places of another.
 class FeedCycleSession {
   static const int stepsPerPage = 2;
   static const int _cardsPerSite = 2;
@@ -5084,6 +5084,25 @@ class FeedCycleSession {
   static const int _maxTopicAttempts = 12;
   static const int _maxFetchesPerTopic = 3;
   static const int _maxPopularRounds = 3;
+
+  /// Related subjects: 3 for each of the user's own, 2 cards in a block.
+  static const int _maxRelated = 3;
+  static const int _relatedCardsPerTopic = 2;
+  static const int _topicsLearnedPerPage = 3;
+
+  /// How long a whole page waits for related videos, and the first page for the
+  /// tags, before popular videos take over. A slow site never holds the Feed.
+  static const Duration _relatedWait = Duration(milliseconds: 2500);
+
+  /// Sites whose videos carry the uploader's tags.
+  static const List<String> _taggedSites = ['peertube', 'archive', 'odysee'];
+
+  /// Tags made only of these say what kind of video it is, not its subject.
+  static const Set<String> _formatWords = {
+    'film', 'films', 'movie', 'movies', 'cinema', 'documentary', 'feature',
+    'public', 'domain', 'classic', 'music', 'tv', 'television', 'color',
+    'black', 'white', 'silent', 'home', 'english', 'french', 'spanish',
+  };
   static const int _minPopular = 6;
   static const List<String> _sites = [
     'youtube',
@@ -5124,6 +5143,18 @@ class FeedCycleSession {
 
   /// Site and topic pairs that have nothing.
   final Set<String> _emptyPairs = {};
+
+  /// Tags of the videos about each of the user's topics, with the channels that
+  /// use them: topic → tag → channels.
+  final Map<String, Map<String, Set<String>>> _tags = {};
+  final Map<String, int> _learnTries = {};
+  final Map<String, int> _relatedGiven = {};
+  final Set<String> _relatedBusy = {};
+  final Set<String> _relatedEmpty = {};
+  final Stopwatch _relatedClock = Stopwatch();
+
+  /// Topic pages being read, so that none is asked for twice.
+  final Map<String, Future<bool>> _topicLoading = {};
 
   final Map<String, _FeedPool> _pools = {};
   final Map<String, _FeedCursor> _cursors = {};
@@ -5186,10 +5217,26 @@ class FeedCycleSession {
 
   Future<List<VideoItem>> nextPage() async {
     _readTopics();
+    _relatedClock
+      ..stop()
+      ..reset();
     if (!_started) {
       _started = true;
-      await Future.wait([_loadFavorites(), _refillPopular()]);
+      _learnFromBookmarks();
+      await Future.wait([
+        _loadFavorites(),
+        _refillPopular(),
+        _learnTags().timeout(_relatedWait, onTimeout: () {}),
+      ]);
+      // Read at the same time as the favorites, which were not known yet.
+      for (final pool in _pools.values) {
+        for (final list in [pool.fresh, pool.shown, pool.mentions]) {
+          list.removeWhere(_hasOwnCards);
+        }
+      }
     } else {
+      // Learned for a next block. This page does not wait for it.
+      unawaited(_learnTags());
       await _refillPopular();
     }
     final page = <VideoItem>[];
@@ -5205,6 +5252,7 @@ class FeedCycleSession {
     final cards = <VideoItem>[];
     _takeFavorites(_favorites, cards);
     await _takeTopics(cards);
+    await _takeRelated(cards);
     final sites = _enabledSites.toList();
     for (final site in sites) {
       _takePopular(site, _room(site, cards), cards);
@@ -5459,26 +5507,303 @@ class FeedCycleSession {
       if (pool.fresh.where((v) => _isUsable(v, isEligible)).length >= count) {
         return;
       }
-      final open = subject.queries
-          .where((q) => !_cursor('$site|$q').isDry)
-          .toList()
-        ..sort((a, b) =>
-            _cursor('$site|$a').misses.compareTo(_cursor('$site|$b').misses));
-      if (open.isEmpty) return;
-      final query = open.first;
-      final items = await _fetchPage(site, query);
+      if (!await _fetchTopicPage(site, subject)) return;
+    }
+  }
+
+  /// Gets one more page of a topic. False when the site has no more.
+  Future<bool> _fetchTopicPage(String site, FeedSubject subject) {
+    final key = _pairKey(site, subject);
+    // Not `??=`: it is removed again when it is done.
+    final running = _topicLoading[key];
+    if (running != null) return running;
+    // A block, not `=>`: `remove` returns this same Future, and whenComplete
+    // would then wait for it, so for itself, forever.
+    final page = _readTopicPage(site, subject).whenComplete(() {
+      _topicLoading.remove(key);
+    });
+    return _topicLoading[key] = page;
+  }
+
+  Future<bool> _readTopicPage(String site, FeedSubject subject) async {
+    final pool = _pool(_pairKey(site, subject));
+    final open = subject.queries
+        .where((q) => !_cursor('$site|$q').isDry)
+        .toList()
+      ..sort((a, b) =>
+          _cursor('$site|$a').misses.compareTo(_cursor('$site|$b').misses));
+    if (open.isEmpty) return false;
+    final query = open.first;
+    final items = await _fetchPage(site, query);
+    final matching = items
+        .where((v) => LocalRecommendationService.holdsAllWords(v, query))
+        .toList();
+    // A video that names the topic in its title or tags is about it; one that
+    // only mentions it in the description comes after.
+    bool isAbout(VideoItem v) => LocalRecommendationService.holdsAllWords(
+          v,
+          query,
+          withDescription: false,
+        );
+    final about = matching.where(isAbout).toList();
+    _learn(subject, about);
+    _store(pool, about);
+    pool.mentions.addAll(matching.where((v) => !isAbout(v)));
+    return true;
+  }
+
+  // ------------------------------------------------------------------ Related
+
+  /// The topics that may lead to related ones. Not history: a watched subject
+  /// gives its 2 cards and is then forgotten.
+  Iterable<FeedSubject> get _lastingTopics =>
+      _subjects.where((s) => s.tier != InterestTier.history);
+
+  static Set<String> _family(String phrase) =>
+      WordFamily.wordsOf(LocalRecommendationService._plain(phrase));
+
+  /// Keeps the tags of [videos], which are about [subject]. Only tags of 2 or 3
+  /// words: a single word says too little, and words are never cut apart.
+  void _learn(FeedSubject subject, Iterable<VideoItem> videos) {
+    if (subject.tier == InterestTier.history) return;
+    final own = subject.queries.map(_family).toList();
+    final tags = _tags.putIfAbsent(subject.key, () => {});
+    List<String> wordsOf(String text) =>
+        _service._tokenizeRaw(LocalRecommendationService._plain(text));
+    for (final video in videos) {
+      final channel = wordsOf(video.channelName).join(' ');
+      final isNamed =
+          channel.isNotEmpty && channel != 'odysee' && channel != 'internet archive';
+      for (final tag in video.tags) {
+        final words = wordsOf(tag);
+        if (words.length < 2 || words.length > 3) continue;
+        if (words.any((w) =>
+            LocalRecommendationService._stopWords.contains(w) ||
+            _service._isNoiseToken(w))) {
+          continue;
+        }
+        if (words.every(_formatWords.contains)) continue;
+        final phrase = words.join(' ');
+        if (phrase == channel) continue;
+        final family = _family(phrase);
+        // The topic itself, a part of it, or a longer name for it.
+        if (family.length < 2 ||
+            own.any((o) => o.containsAll(family) || family.containsAll(o))) {
+          continue;
+        }
+        tags
+            .putIfAbsent(phrase, () => {})
+            .add(isNamed ? channel : video.originalUrl);
+      }
+    }
+  }
+
+  void _learnFromBookmarks() {
+    for (final subject in _lastingTopics) {
+      _learn(
+        subject,
+        _library.bookmarks.where(
+          (v) => subject.queries.any(
+            (q) => LocalRecommendationService.holdsAllWords(
+              v,
+              q,
+              withDescription: false,
+            ),
+          ),
+        ),
+      );
+    }
+  }
+
+  /// Reads one page of a few topics on the sites that have tags, each topic on
+  /// another site. Its videos wait for the topic's own turn. A topic without
+  /// tags is tried again on the next site, with the next page of the Feed.
+  Future<void> _learnTags() async {
+    final sites = _taggedSites.where(_library.isProviderEnabled).toList();
+    if (sites.isEmpty) return;
+    final jobs = <({String site, FeedSubject topic})>[];
+    for (final (i, topic) in _lastingTopics.indexed) {
+      if (jobs.length >= _topicsLearnedPerPage) break;
+      final tries = _learnTries[topic.key] ?? 0;
+      if (tries >= sites.length || (_tags[topic.key]?.isNotEmpty ?? false)) {
+        continue;
+      }
+      _learnTries[topic.key] = tries + 1;
+      jobs.add((site: sites[(i + tries) % sites.length], topic: topic));
+    }
+    await Future.wait([
+      for (final (:site, :topic) in jobs)
+        () async {
+          try {
+            await _fetchTopicPage(site, topic);
+          } catch (_) {
+            // The Feed goes on without these tags.
+          }
+        }(),
+    ]);
+  }
+
+  /// The subjects closest to [subject]: tags that videos of 2 channels or more
+  /// share, or that have a word in common with it.
+  List<String> _relatedTo(FeedSubject subject) {
+    final tags = _tags[subject.key];
+    if (tags == null || tags.isEmpty) return const [];
+    final own = {for (final q in subject.queries) ..._family(q)};
+    final others = [
+      for (final s in _subjects)
+        for (final q in s.queries) _family(q),
+    ];
+    final disliked = _service._dislikedFamilies();
+    final channels = {
+      ..._service._collectTasteSuppressionSets().blockedChannelNames,
+      for (final c in _library.favoriteChannels)
+        LocalRecommendationService._normalizeChannelName(c.name),
+    };
+    final found = <({String phrase, int channels, bool shares, int order})>[];
+    for (final (i, entry) in tags.entries.indexed) {
+      final family = _family(entry.key);
+      final shares = family.any(own.contains);
+      if (entry.value.length < 2 && !shares) continue;
+      if (disliked.strengthFor(entry.key) > 0) continue;
+      if (channels.contains(
+        LocalRecommendationService._normalizeChannelName(entry.key),
+      )) {
+        continue;
+      }
+      // Already one of the user's own topics.
+      if (others.any((o) => o.length > 1 && family.containsAll(o))) continue;
+      found.add((
+        phrase: entry.key,
+        channels: entry.value.length,
+        shares: shares,
+        order: i,
+      ));
+    }
+    found.sort((a, b) {
+      final byChannels = b.channels.compareTo(a.channels);
+      if (byChannels != 0) return byChannels;
+      if (a.shares != b.shares) return a.shares ? -1 : 1;
+      return a.order.compareTo(b.order);
+    });
+    return [for (final f in found.take(_maxRelated)) f.phrase];
+  }
+
+  String _relatedKey(String site, String phrase) => '$site|~$phrase';
+
+  /// The related subjects, each once, those shown least first and then in the
+  /// order of the user's topics.
+  List<({String topic, String phrase})> _relatedOrder() {
+    final phrases = <String>{};
+    final related = [
+      for (final subject in _lastingTopics)
+        for (final phrase in _relatedTo(subject))
+          if (phrases.add(phrase)) (topic: subject.key, phrase: phrase),
+    ];
+    int given(String phrase) => _relatedGiven[phrase] ?? 0;
+    final order = [for (final (i, r) in related.indexed) (i: i, r: r)]
+      ..sort((a, b) {
+        final byGiven = given(a.r.phrase).compareTo(given(b.r.phrase));
+        return byGiven != 0 ? byGiven : a.i.compareTo(b.i);
+      });
+    return [for (final o in order) o.r];
+  }
+
+  /// Whether [site] can be asked for [phrase] now: one request at a time for a
+  /// site, and never again for a subject it had nothing on.
+  bool _canAsk(String site, String phrase) =>
+      !_relatedBusy.contains(site) &&
+      !_relatedEmpty.contains(_relatedKey(site, phrase)) &&
+      !_cursor('$site|$phrase').isDry;
+
+  /// Fills the places that a site's own topics left empty with that site's
+  /// videos on related subjects. What is still empty after that is for its
+  /// popular videos.
+  Future<void> _takeRelated(List<VideoItem> cards) async {
+    final sites = _enabledSites.where((s) => _room(s, cards) > 0).toList();
+    if (sites.isEmpty) return;
+    final order = _relatedOrder();
+    if (order.isEmpty) return;
+
+    // What each site should show now, so that a topic keeps to its 2 cards and
+    // two sites do not both wait for the same one.
+    final isEligible = _eligibilityCheck();
+    final planned = <String, int>{};
+    final requests = <Future<void>>[];
+    for (final site in sites) {
+      var need = _room(site, cards);
+      for (final (:topic, :phrase) in order) {
+        if (need <= 0) break;
+        var count = min(need, _relatedCardsPerTopic - (planned[topic] ?? 0));
+        if (count <= 0) continue;
+        final pool = _pool(_relatedKey(site, phrase));
+        int usable(List<VideoItem> list) =>
+            list.where((v) => _isUsable(v, isEligible)).length;
+        final waiting = usable(pool.fresh);
+        if (waiting < count) {
+          if (_canAsk(site, phrase)) {
+            requests.add(_fetchRelated(site, phrase));
+          } else {
+            // Only what is there. The rest is for the next subject.
+            count = min(count, waiting + usable(pool.shown));
+            if (count <= 0) continue;
+          }
+        }
+        planned.update(topic, (n) => n + count, ifAbsent: () => count);
+        need -= count;
+      }
+    }
+    await _waitForRelated(requests);
+
+    final used = <String, int>{};
+    for (final site in sites) {
+      for (final (:topic, :phrase) in order) {
+        final count = min(
+          _room(site, cards),
+          _relatedCardsPerTopic - (used[topic] ?? 0),
+        );
+        if (count <= 0) continue;
+        final pool = _pool(_relatedKey(site, phrase));
+        FeedReason reason(VideoItem _) =>
+            FeedReason(FeedReasonKind.related, detail: topic);
+        var taken = _take(pool.fresh, count, cards, reason: reason);
+        taken += _take(pool.shown, count - taken, cards, reason: reason);
+        if (taken == 0) continue;
+        used.update(topic, (n) => n + taken, ifAbsent: () => taken);
+        _relatedGiven.update(phrase, (n) => n + taken, ifAbsent: () => taken);
+      }
+    }
+  }
+
+  /// Waits for [requests], but no longer than what is left of [_relatedWait]
+  /// for this page. A late answer waits in its pool for a next block.
+  Future<void> _waitForRelated(List<Future<void>> requests) async {
+    if (requests.isEmpty) return;
+    final left = _relatedWait - _relatedClock.elapsed;
+    if (left <= Duration.zero) return;
+    _relatedClock.start();
+    await Future.wait(requests)
+        .timeout(left, onTimeout: () => const <void>[]);
+    _relatedClock.stop();
+  }
+
+  Future<void> _fetchRelated(String site, String phrase) async {
+    final key = _relatedKey(site, phrase);
+    _relatedBusy.add(site);
+    try {
+      final items = await _fetchPage(site, phrase);
       final matching = items
-          .where((v) => LocalRecommendationService.holdsAllWords(v, query))
+          .where((v) => LocalRecommendationService.holdsAllWords(
+                v,
+                phrase,
+                withDescription: false,
+              ))
           .toList();
-      // A video that names the topic in its title or tags is about it; one that
-      // only mentions it in the description comes after.
-      bool isAbout(VideoItem v) => LocalRecommendationService.holdsAllWords(
-            v,
-            query,
-            withDescription: false,
-          );
-      _store(pool, matching.where(isAbout).toList());
-      pool.mentions.addAll(matching.where((v) => !isAbout(v)));
+      if (matching.isEmpty) _relatedEmpty.add(key);
+      _store(_pool(key), matching);
+    } catch (_) {
+      _relatedEmpty.add(key);
+    } finally {
+      _relatedBusy.remove(site);
     }
   }
 
@@ -5658,19 +5983,21 @@ class FeedCycleSession {
         );
   }
 
+  /// Whether [item] is an upload of a ★ Favorite that already gives its cards.
+  bool _hasOwnCards(VideoItem item) {
+    final favorite = LocalRecommendationService._findMatchingFavoriteChannel(
+      item,
+      _library.favoriteChannels,
+    );
+    return favorite != null && _fetchedFavoriteIds.contains(favorite.id);
+  }
+
   /// Drops filtered videos, and more uploads of a ★ Favorite, which has its own
   /// cards.
   List<VideoItem> _newItems(List<VideoItem> items) {
     final isEligible = _eligibilityCheck();
-    return items.where((item) {
-      final favorite = LocalRecommendationService._findMatchingFavoriteChannel(
-        item,
-        _library.favoriteChannels,
-      );
-      if (favorite != null && _fetchedFavoriteIds.contains(favorite.id)) {
-        return false;
-      }
-      return _isUsable(item, isEligible);
-    }).toList();
+    return items
+        .where((item) => !_hasOwnCards(item) && _isUsable(item, isEligible))
+        .toList();
   }
 }

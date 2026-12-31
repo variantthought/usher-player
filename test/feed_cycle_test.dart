@@ -76,6 +76,12 @@ class _FakeWeb {
   /// Providers whose topic searches find nothing.
   Set<String> noTopics = {};
 
+  /// Tags of the PeerTube videos found for a search.
+  Map<String, List<String>> tagsFor = {};
+
+  /// Odysee answers searches only after this time.
+  Duration odyseeSearchDelay = Duration.zero;
+
   /// When true, YouTube's channel lists cannot be read, as in a web page.
   bool blocksChannelLists = false;
 
@@ -155,6 +161,7 @@ class _FakeWeb {
                 'name': 'pt $query ${q['start']} $i',
                 'displayName': 'PT $query ${q['start']} $i',
               },
+              'tags': tagsFor[query] ?? const <String>[],
               'duration': 600,
             },
         ],
@@ -179,6 +186,9 @@ class _FakeWeb {
       final slug = '$query'.replaceAll(' ', '-');
       final kind = query == '' ? 'browse' : 'topic';
       calls.add('odysee|$kind|$query|${p['page']}');
+      if (kind == 'topic' && odyseeSearchDelay > Duration.zero) {
+        await Future<void>.delayed(odyseeSearchDelay);
+      }
       return _json({
         'result': {
           'items': [
@@ -1217,6 +1227,175 @@ void main() {
         for (final step in [cards.take(12), cards.skip(12)]) {
           expect(step.where((v) => _kind(v) == 'topic').length, 2);
         }
+      });
+    });
+
+    group('Closest to you', () {
+      Future<List<List<VideoItem>>> blocksOf(
+        _FakeLibrary library,
+        _FakeWeb web,
+        List<FeedReason Function(VideoItem)> reasons,
+      ) async {
+        final blocks = <List<VideoItem>>[];
+        await _withSession(library, web, (session, _) async {
+          reasons.add((v) => session.reasonFor(v)!);
+          for (var page = 0; page < 2; page++) {
+            final cards = await session.nextPage();
+            _expectBlocks(cards, _fullCycle, blocks: 2);
+            blocks
+              ..add(cards.sublist(0, 12))
+              ..add(cards.sublist(12));
+          }
+        });
+        _expectNoRepeats([for (final b in blocks) ...b]);
+        return blocks;
+      }
+
+      test('a related subject comes after the topic, before popular videos',
+          () async {
+        final web = _FakeWeb()
+          ..tagsFor = {
+            'quantum physics': [
+              'Quantum Physics',
+              'Physics',
+              'full movie',
+              'Particle Physics',
+            ],
+          };
+        final reasons = <FeedReason Function(VideoItem)>[];
+        final blocks = await blocksOf(
+          _FakeLibrary()..boostedTopics = ['quantum physics'],
+          web,
+          reasons,
+        );
+        final reason = reasons.single;
+        for (final block in blocks) {
+          List<VideoItem> of(FeedReasonKind kind) =>
+              block.take(8).where((v) => reason(v).kind == kind).toList();
+          expect(of(FeedReasonKind.moreMyKind).length, 2);
+          final related = of(FeedReasonKind.related);
+          expect(related.length, 2);
+          for (final v in related) {
+            expect(v.title, contains('particle physics'));
+            expect(reason(v).text, 'Close to: quantum physics');
+          }
+          expect(of(FeedReasonKind.popular).length +
+              of(FeedReasonKind.fresh).length, 4);
+          // The 4 random cards stay random.
+          expect(block.skip(8).map(_kind), everyElement('browse'));
+        }
+        // The words of a tag are never looked for alone.
+        for (final word in ['physics', 'particle', 'quantum', 'full movie']) {
+          expect(web.calls.where((c) => c.contains('|$word|')), isEmpty);
+        }
+      });
+
+      /// Two topics whose bookmarks already have a useful tag.
+      _FakeLibrary twoTopics() => _FakeLibrary()
+        ..boostedTopics = []
+        ..bookmarks = [
+          video('Quantum physics', tags: ['particle physics']),
+          video('Roman history', tags: ['roman empire']),
+        ];
+
+      test('two sites never wait for the same related subject', () async {
+        final reasons = <FeedReason Function(VideoItem)>[];
+        final web = _FakeWeb();
+        final blocks = await blocksOf(twoTopics(), web, reasons);
+        for (final block in blocks) {
+          final related = [
+            for (final v in block.take(8))
+              if (reasons.single(v).kind == FeedReasonKind.related)
+                reasons.single(v).detail,
+          ];
+          expect(related.length, 4);
+          expect(related.toSet().length, 2);
+        }
+        expect(web.calls.toSet().length, web.calls.length);
+      });
+
+      test('a site with nothing on a related subject is asked once', () async {
+        final web = _FakeWeb()..noTopics = {'archive'};
+        await blocksOf(twoTopics(), web, []);
+        for (final words in ['particle', 'empire']) {
+          expect(
+            web.calls
+                .where((c) => c.startsWith('archive|') && c.contains(words))
+                .length,
+            lessThanOrEqualTo(1),
+          );
+        }
+      });
+
+      test('a slow site does not hold the Feed', () async {
+        // Odysee's own topics are not asked for: YouTube and PeerTube, first
+        // in line, take the 2 cards of each.
+        final web = _FakeWeb()..odyseeSearchDelay = const Duration(seconds: 7);
+        await _withSession(twoTopics(), web, (session, _) async {
+          final clock = Stopwatch()..start();
+          final cards = await session.nextPage();
+          expect(clock.elapsed, lessThan(const Duration(seconds: 5)));
+          _expectBlocks(cards, _fullCycle, blocks: 2);
+        });
+        expect(
+          web.calls.where((c) => c.startsWith('odysee|topic|')).length,
+          1,
+          reason: 'one request at a time',
+        );
+      });
+
+      test('nothing related: popular videos, as before', () async {
+        final reasons = <FeedReason Function(VideoItem)>[];
+        final blocks = await blocksOf(
+          _FakeLibrary()
+            ..boostedTopics = []
+            // One channel only, and no word in common.
+            ..bookmarks = [video('Baroque violin', tags: ['wooden boats'])],
+          _FakeWeb(),
+          reasons,
+        );
+        expect(
+          blocks.expand((b) => b).map((v) => reasons.single(v).kind),
+          isNot(contains(FeedReasonKind.related)),
+        );
+      });
+
+      test('a watched video never brings related subjects', () async {
+        final reasons = <FeedReason Function(VideoItem)>[];
+        final blocks = await blocksOf(
+          _FakeLibrary()
+            ..boostedTopics = []
+            ..history = [
+              video('Iran war explained', tags: ['persian gulf', 'iran oil']),
+            ],
+          _FakeWeb()
+            ..tagsFor = {
+              'iran war': ['persian gulf', 'iran oil'],
+            },
+          reasons,
+        );
+        expect(
+          blocks.expand((b) => b).map((v) => reasons.single(v).kind),
+          isNot(contains(FeedReasonKind.related)),
+        );
+      });
+
+      test('Less Like This also counts for related subjects', () async {
+        final reasons = <FeedReason Function(VideoItem)>[];
+        final blocks = await blocksOf(
+          _FakeLibrary()
+            ..boostedTopics = ['quantum physics']
+            ..dislikedTopics = ['particle physics'],
+          _FakeWeb()
+            ..tagsFor = {
+              'quantum physics': ['particle physics'],
+            },
+          reasons,
+        );
+        expect(
+          blocks.expand((b) => b).map((v) => reasons.single(v).kind),
+          isNot(contains(FeedReasonKind.related)),
+        );
       });
     });
 

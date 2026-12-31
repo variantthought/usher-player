@@ -44,7 +44,17 @@ class FeedInterests {
   }
 }
 
-enum FeedReasonKind { favorite, bookmark, moreMyKind, history, popular, fresh }
+enum FeedReasonKind {
+  favorite,
+  bookmark,
+  moreMyKind,
+  history,
+
+  /// A subject close to one of the user's own.
+  related,
+  popular,
+  fresh,
+}
 
 /// Why a card is in the Feed.
 class FeedReason {
@@ -64,6 +74,7 @@ class FeedReason {
         FeedReasonKind.bookmark => 'From your bookmarks: $detail',
         FeedReasonKind.moreMyKind => 'More My Kind: $detail',
         FeedReasonKind.history => 'From your history: $detail',
+        FeedReasonKind.related => 'Close to: $detail',
         FeedReasonKind.popular => 'Popular on $detail',
         FeedReasonKind.fresh => 'New on $detail',
       };
