@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import '../../core/models/video_item.dart';
@@ -92,6 +93,21 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   List<VideoItem>? _preparedItems;
   FeedCycleSession? _preparedCycle;
   Timer? _refreshBehindTimer;
+
+  /// Tabs Remember: what each tab showed when the user left it.
+  final Map<String, _TabFeed> _tabFeeds = {};
+  static const Duration _tabFeedAge = Duration(minutes: 30);
+  DateTime? _loadedAt;
+
+  /// The new list of a site's own tab, ready behind the one on screen.
+  VoidCallback? _pendingNewFeed;
+
+  /// The load that works behind the cards on screen, without the wheel.
+  int? _behindGeneration;
+  bool get _isWorkingBehind =>
+      _preparingNewFeed || _behindGeneration == _loadGeneration;
+
+  DateTime _now() => widget.clock?.call() ?? DateTime.now();
   /// The cycle's own seen-video set for the prepared new Feed.
   Set<String>? _preparedSeenVideoIds;
   final ScrollController _scrollController = ScrollController();
@@ -153,7 +169,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         !_preparingNewFeed &&
         _searchController.text.isEmpty &&
         _activeSearchQuery.isEmpty) {
-      _loadFeed();
+      _renew();
     }
   }
 
@@ -164,24 +180,24 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       final nextSignature = _computeFeedConfigSignature();
       if (nextSignature != _lastFeedConfigSignature) {
         String sites(String signature) => signature.split('|').first;
-        String favorites(String signature) => signature.split('|favs:').last;
         String settings(String signature) =>
             signature.substring(sites(signature).length);
         final last = _lastFeedConfigSignature;
         _lastFeedConfigSignature = nextSignature;
+        final isSitesOnly = settings(last) == settings(nextSignature);
+        _tabFeeds.removeWhere((tab, _) => !_isPlatformChipVisible(tab));
+        _tabFeeds.forEach((tab, feed) {
+          if (tab == 'all' || !isSitesOnly) feed.isStale = true;
+        });
         if (!_isPlatformChipVisible(_selectedPlatform)) {
-          _selectedPlatform = 'all';
-          _loadFeed();
-        } else if (_selectedPlatform != 'all' &&
-            settings(last) == settings(nextSignature)) {
+          _showTab('all', remember: false);
+        } else if (_selectedPlatform != 'all' && isSitesOnly) {
           // Another site was turned on or off: nothing changes in this tab.
-        } else if (favorites(last) != favorites(nextSignature) ||
-            !_refreshBehind()) {
-          _loadFeed();
+        } else if (!_refreshBehind()) {
+          _loadFeed(behind: true);
         }
       } else if (!_isPlatformChipVisible(_selectedPlatform)) {
-        _selectedPlatform = 'all';
-        _loadFeed();
+        _showTab('all', remember: false);
       } else {
         _removeNewlyWatched();
       }
@@ -322,7 +338,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   /// on screen, without the wheel, and the new Feed is prepared behind them,
   /// once the user has finished with the toggles. Returns false when there is
   /// nothing to keep, and the Feed has to be loaded as usual.
-  bool _refreshBehind() {
+  bool _refreshBehind({bool isNow = false}) {
     final cycle = _feedCycle;
     if (_isLoading ||
         _selectedPlatform != 'all' ||
@@ -355,6 +371,10 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     _sourceNotice = null;
     _errorMessage = null;
     _refreshBehindTimer?.cancel();
+    if (isNow) {
+      _behindWork = _prepareNewFeed();
+      return true;
+    }
     _refreshBehindTimer = Timer(const Duration(seconds: 1), () {
       if (!mounted || generation != _loadGeneration) return;
       _prepareNewFeed();
@@ -362,8 +382,180 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     return true;
   }
 
+  Future<void>? _behindWork;
+
+  /// Makes the Feed new, with the cards on screen until it is ready. The wheel
+  /// shows only when there is nothing to keep, and for a search.
+  Future<void> _renew() async {
+    if (_isLoading ||
+        _items.isEmpty ||
+        _errorMessage != null ||
+        _activeSearchQuery.isNotEmpty ||
+        _searchController.text.trim().isNotEmpty) {
+      return _loadFeed();
+    }
+    if (_refreshBehind(isNow: true)) {
+      setState(() {});
+      await _behindWork;
+      return;
+    }
+    await _loadFeed(behind: true);
+  }
+
+  /// The user asked for it: go to the top, so that the new Feed comes in by
+  /// itself.
+  Future<void> _refresh() {
+    if (_scrollController.hasClients) _scrollController.jumpTo(0);
+    return _renew();
+  }
+
+  /// Keeps what this tab shows, for when the user comes back to it.
+  void _rememberTab() {
+    if (_isLoading ||
+        _items.isEmpty ||
+        _errorMessage != null ||
+        _activeSearchQuery.isNotEmpty) {
+      return;
+    }
+    _tabFeeds[_selectedPlatform] = _TabFeed(
+      items: _items,
+      seenVideoIds: _seenVideoIds,
+      cycle: _feedCycle,
+      startedAt: _feedStartedAt,
+      topicLabel: _activeTopicLabel,
+      isFreshBrowse: _isFreshBrowseFeed,
+      page: _currentPage,
+      hasMore: _hasMoreResults,
+      isLoadingMore: _isLoadingMore && _feedCycle != null,
+      isSaved: _showingSavedFeed,
+      savedReasons: Map.of(_savedReasons),
+      savedLastFavoriteUrl: _savedLastFavoriteUrl,
+      preparedItems: _preparedItems,
+      preparedCycle: _preparedCycle,
+      preparedSeenVideoIds: _preparedSeenVideoIds,
+      sourceNotice: _sourceNotice,
+      offset: _scrollController.hasClients
+          ? _scrollController.position.pixels
+          : 0,
+      loadedAt: _loadedAt,
+      isStale: _isWorkingBehind ||
+          _pendingNewFeed != null ||
+          (_refreshBehindTimer?.isActive ?? false) ||
+          (_showingSavedFeed && _preparedItems == null),
+    );
+  }
+
+  /// Shows [platform]'s tab: as the user left it, else with its cards of the
+  /// "All" Feed or the last saved Feed while its own are on their way.
+  void _showTab(String platform, {bool remember = true}) {
+    if (remember) _rememberTab();
+    ++_loadGeneration;
+    _refreshBehindTimer?.cancel();
+    _dropPreparedFeed();
+    _seenCards.clear();
+    _selectedPlatform = platform;
+    if (_searchController.text.trim().isNotEmpty) {
+      _items = const [];
+      _loadFeed();
+      return;
+    }
+    _activeSearchQuery = '';
+
+    List<VideoItem> keep(List<VideoItem> items) =>
+        LocalRecommendationService.filterFeedItems(
+          items
+              .where((v) => !_dismissedUrls.contains(v.originalUrl))
+              .toList(),
+          widget.library,
+        );
+
+    final feed = _tabFeeds.remove(platform);
+    final kept = feed == null ? const <VideoItem>[] : keep(feed.items);
+    if (feed != null && kept.isNotEmpty) {
+      setState(() {
+        _items = kept;
+        _seenVideoIds = feed.seenVideoIds;
+        _feedCycle = feed.cycle;
+        _feedStartedAt = feed.startedAt;
+        _activeTopicLabel = feed.topicLabel;
+        _isFreshBrowseFeed = feed.isFreshBrowse;
+        _currentPage = feed.page;
+        _hasMoreResults = feed.hasMore;
+        _isLoadingMore = feed.isLoadingMore;
+        _showingSavedFeed = feed.isSaved;
+        _savedReasons = feed.savedReasons;
+        _savedLastFavoriteUrl = feed.savedLastFavoriteUrl;
+        _preparedItems = feed.preparedItems;
+        _preparedCycle = feed.preparedCycle;
+        _preparedSeenVideoIds = feed.preparedSeenVideoIds;
+        _sourceNotice = feed.sourceNotice;
+        _loadedAt = feed.loadedAt;
+        _errorMessage = null;
+        _isLoading = false;
+      });
+      _goTo(feed.offset);
+      final loadedAt = feed.loadedAt;
+      if (feed.isStale ||
+          loadedAt == null ||
+          _now().difference(loadedAt) >= _tabFeedAge) {
+        _renew();
+      }
+      return;
+    }
+
+    final fromAll = platform == 'all'
+        ? const <VideoItem>[]
+        : keep(_tabFeeds['all']?.items ?? const [])
+            .where(
+              (v) => LocalRecommendationService.sourceKeyOf(v) == platform,
+            )
+            .toList();
+    setState(() {
+      _items = fromAll;
+      _seenVideoIds = <String>{};
+      _feedCycle = null;
+      _isFreshBrowseFeed = false;
+      _showingSavedFeed = false;
+      _savedReasons = {};
+      _savedLastFavoriteUrl = null;
+      _activeTopicLabel = _recommendationService.deriveQueryFromHistory();
+      _currentPage = 1;
+      _hasMoreResults = false;
+      _isLoadingMore = false;
+      _sourceNotice = null;
+      _errorMessage = null;
+      _isLoading = fromAll.isEmpty;
+    });
+    _goTo(0);
+    if (platform == 'all') {
+      _openFeed();
+    } else {
+      _loadFeed(behind: fromAll.isNotEmpty);
+    }
+  }
+
+  /// Puts the list where it was, once its cards are there.
+  void _goTo(double offset) {
+    final generation = _loadGeneration;
+    if (_scrollController.hasClients) _scrollController.jumpTo(offset);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      // Asked to renew at once: the cards are the same, so is the place.
+      if (generation != _loadGeneration && generation + 1 != _loadGeneration) {
+        return;
+      }
+      if (_scrollController.position.pixels != offset) {
+        _scrollController.jumpTo(
+          min(offset, _scrollController.position.maxScrollExtent),
+        );
+      }
+    });
+  }
+
   /// Cancels a Feed prepared behind the saved cards so it never swaps in.
   void _dropPreparedFeed() {
+    _pendingNewFeed = null;
+    _behindGeneration = null;
     _preparingNewFeed = false;
     _preparedItems = null;
     _preparedCycle = null;
@@ -436,6 +628,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         _activeTopicLabel = _recommendationService.deriveQueryFromHistory();
         _showingSavedFeed = true;
         _feedStartedAt = DateTime.now();
+        _loadedAt = _now();
         _isLoading = false;
         _sourceNotice = null;
         _errorMessage = null;
@@ -580,6 +773,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       _feedCycle = cycle;
       _seenVideoIds = _preparedSeenVideoIds ?? <String>{};
       _feedStartedAt = DateTime.now();
+      _loadedAt = _now();
       _activeTopicLabel = _recommendationService.deriveQueryFromHistory();
       _currentPage = 1;
       _hasMoreResults = cycle.hasMore;
@@ -603,6 +797,12 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
 
   /// Swaps the saved cards for the prepared new Feed and goes to the top.
   void _showNewPosts() {
+    final pending = _pendingNewFeed;
+    if (pending != null) {
+      _pendingNewFeed = null;
+      pending();
+      return;
+    }
     _showPreparedFeed();
   }
 
@@ -623,16 +823,43 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     ));
   }
 
-  Future<void> _loadFeed({String? explicitQuery}) async {
+  /// With [behind], the cards on screen stay until the new ones are ready. Not
+  /// for the "All" Feed of 12 cards, which has [_refreshBehind].
+  Future<void> _loadFeed({String? explicitQuery, bool behind = false}) async {
     if (!mounted) return;
     if (!_isPlatformChipVisible(_selectedPlatform)) {
       _selectedPlatform = 'all';
     }
+    final isSearch =
+        (explicitQuery ?? _searchController.text).trim().isNotEmpty;
+    if (isSearch && _activeSearchQuery.isEmpty) {
+      _rememberTab();
+    } else if (!isSearch && _activeSearchQuery.isNotEmpty) {
+      // The search is over: back to the tab as it was.
+      _showTab(_selectedPlatform, remember: false);
+      return;
+    }
+    final isBehind = behind &&
+        !isSearch &&
+        _items.isNotEmpty &&
+        (_selectedPlatform != 'all' ||
+            !_recommendationService.hasLocalTasteSignals);
     final generation = ++_loadGeneration;
     _seenCards.clear();
     // A refresh, chip, search or return cancels any waiting prepared Feed.
     _dropPreparedFeed();
-    setState(() {
+    _refreshBehindTimer?.cancel();
+    if (isBehind) {
+      setState(() {
+        _behindGeneration = generation;
+        _isLoading = false;
+        _isLoadingMore = false;
+        _hasMoreResults = false;
+        _errorMessage = null;
+        _sourceNotice = null;
+      });
+    } else {
+      setState(() {
       _isLoading = true;
       _isLoadingMore = false;
       _hasMoreResults = false;
@@ -642,7 +869,8 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       _showingSavedFeed = false;
       _savedReasons.clear();
       _savedLastFavoriteUrl = null;
-    });
+      });
+    }
     _recommendationService.health.beginLoad();
 
     try {
@@ -705,6 +933,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
           _seenVideoIds = seenVideoIds;
           _feedCycle = cycle;
           _feedStartedAt = DateTime.now();
+          _loadedAt = _now();
           _activeTopicLabel = topic;
           _activeSearchQuery = queryText;
           _isFreshBrowseFeed = false;
@@ -789,21 +1018,54 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
 
       if (!mounted || generation != _loadGeneration) return;
       _lastFeedConfigSignature = _computeFeedConfigSignature();
-      setState(() {
-        _items = balancedCombined;
-        _seenVideoIds = seenVideoIds;
-        _feedCycle = null;
-        _activeTopicLabel = topic;
-        _activeSearchQuery = queryText;
-        _isFreshBrowseFeed = isFreshBrowse;
-        _currentPage = 1;
-        _hasMoreResults =
-            _selectedPlatform != 'twitch' && balancedCombined.isNotEmpty;
-        _isLoading = false;
-        _reportSources(balancedCombined, isSearch: queryText.isNotEmpty);
-      });
+      if (isBehind && balancedCombined.isEmpty) {
+        setState(() {
+          _behindGeneration = null;
+          _reportSources(balancedCombined, isSearch: false);
+        });
+        return;
+      }
+      void show() {
+        // A page still on its way belongs to the list that leaves.
+        if (isBehind) ++_loadGeneration;
+        setState(() {
+          _items = balancedCombined;
+          _seenVideoIds = seenVideoIds;
+          _feedCycle = null;
+          _activeTopicLabel = topic;
+          _activeSearchQuery = queryText;
+          _isFreshBrowseFeed = isFreshBrowse;
+          _currentPage = 1;
+          _hasMoreResults =
+              _selectedPlatform != 'twitch' && balancedCombined.isNotEmpty;
+          _isLoading = false;
+          _isLoadingMore = false;
+          _behindGeneration = null;
+          _loadedAt = _now();
+          _reportSources(balancedCombined, isSearch: queryText.isNotEmpty);
+        });
+        if (isBehind && _scrollController.hasClients) {
+          _scrollController.jumpTo(0);
+        }
+      }
+
+      if (isBehind && !_isFeedAtTop) {
+        setState(() {
+          _behindGeneration = null;
+          _pendingNewFeed = show;
+        });
+      } else {
+        show();
+      }
     } catch (e) {
       if (!mounted || generation != _loadGeneration) return;
+      if (isBehind) {
+        setState(() {
+          _behindGeneration = null;
+          _reportSources(const <VideoItem>[], isSearch: false);
+        });
+        return;
+      }
       setState(() {
         _errorMessage = 'Could not load recommendations: $e';
         _isLoading = false;
@@ -830,8 +1092,25 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
 
     try {
       if (cycle != null) {
-        final page = await cycle.nextPage();
-        if (!mounted || generation != _loadGeneration) return;
+        var page = const <VideoItem>[];
+        try {
+          page = await cycle.nextPage();
+        } catch (_) {
+          // Said below, like a page without cards.
+        }
+        if (!mounted) return;
+        if (!identical(_feedCycle, cycle)) {
+          // The user went to another tab meanwhile: it waits for him there.
+          final feed = _tabFeeds['all'];
+          if (feed != null && identical(feed.cycle, cycle)) {
+            feed
+              ..items = [...feed.items, ...page]
+              ..page = nextPage
+              ..hasMore = cycle.hasMore
+              ..isLoadingMore = false;
+          }
+          return;
+        }
         setState(() {
           _items = [..._items, ...page];
           _currentPage = nextPage;
@@ -1049,8 +1328,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
 
   void _selectPlatform(String platform) {
     if (_selectedPlatform == platform) return;
-    setState(() => _selectedPlatform = platform);
-    _loadFeed();
+    _showTab(platform);
   }
 
   Future<void> _toggleBookmark(VideoItem item) async {
@@ -1459,7 +1737,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
           IconButton(
             tooltip: 'Refresh suggestions',
             icon: const Icon(Icons.refresh, color: Colors.amber),
-            onPressed: () => _loadFeed(),
+            onPressed: _refresh,
           ),
           const InfoButton(),
           const WebFullTabCloseButton(),
@@ -1658,7 +1936,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
 
           if (_sourceNotice != null && !_isLoading)
             InkWell(
-              onTap: () => _loadFeed(),
+              onTap: _refresh,
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(14, 2, 14, 4),
                 child: Row(
@@ -1683,8 +1961,21 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
               ),
             ),
 
-          if (_preparedItems != null && _showingSavedFeed)
+          if (_pendingNewFeed != null ||
+              (_preparedItems != null && _showingSavedFeed))
             _buildNewPostsButton(),
+
+          // A thin line while a new Feed is prepared behind the cards.
+          SizedBox(
+            height: 2,
+            child: _isWorkingBehind && !_isLoading
+                ? const LinearProgressIndicator(
+                    minHeight: 2,
+                    color: Colors.amber,
+                    backgroundColor: Colors.transparent,
+                  )
+                : null,
+          ),
 
           // Thumbnail Card Feed
           Expanded(
@@ -1729,7 +2020,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                           )
                         : RefreshIndicator(
                             color: Colors.amber,
-                            onRefresh: () => _loadFeed(),
+                            onRefresh: _refresh,
                             child: NotificationListener<UserScrollNotification>(
                               onNotification: _handleUserScroll,
                               child: LayoutBuilder(
@@ -2244,4 +2535,51 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       ),
     );
   }
+}
+
+/// What a tab of the Feed showed when the user left it.
+class _TabFeed {
+  List<VideoItem> items;
+  final Set<String> seenVideoIds;
+  final FeedCycleSession? cycle;
+  final DateTime? startedAt;
+  final String topicLabel;
+  final bool isFreshBrowse;
+  int page;
+  bool hasMore;
+  bool isLoadingMore;
+  final bool isSaved;
+  final Map<String, FeedReason> savedReasons;
+  final String? savedLastFavoriteUrl;
+  final List<VideoItem>? preparedItems;
+  final FeedCycleSession? preparedCycle;
+  final Set<String>? preparedSeenVideoIds;
+  final String? sourceNotice;
+  final double offset;
+  final DateTime? loadedAt;
+
+  /// Shown at once like the others, and made new behind.
+  bool isStale;
+
+  _TabFeed({
+    required this.items,
+    required this.seenVideoIds,
+    required this.cycle,
+    required this.startedAt,
+    required this.topicLabel,
+    required this.isFreshBrowse,
+    required this.page,
+    required this.hasMore,
+    required this.isLoadingMore,
+    required this.isSaved,
+    required this.savedReasons,
+    required this.savedLastFavoriteUrl,
+    required this.preparedItems,
+    required this.preparedCycle,
+    required this.preparedSeenVideoIds,
+    required this.sourceNotice,
+    required this.offset,
+    required this.loadedAt,
+    required this.isStale,
+  });
 }

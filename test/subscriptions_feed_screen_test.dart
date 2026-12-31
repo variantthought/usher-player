@@ -116,7 +116,7 @@ class _LateLibrary extends _TestLibrary {
 
 /// The Twitch toggle on.
 class _TwitchLibrary extends _TestLibrary {
-  _TwitchLibrary() {
+  _TwitchLibrary({super.store}) {
     disabled.remove('twitch');
   }
   @override
@@ -907,5 +907,210 @@ void main() {
     final after = await rightSides(isOn: true);
     expect(after.$1, lessThanOrEqualTo(834 - 47));
     expect(after.$2, lessThanOrEqualTo(834 - 47));
+  });
+
+  group('Tabs Remember (v0.48)', () {
+    VideoItem odysee(int i) => VideoItem(
+          id: 'o$i',
+          title: 'Odysee clip $i',
+          channelName: 'Ody Chan $i',
+          source: VideoPlatform.odysee,
+          originalUrl: 'https://odysee.com/@c:$i/v:$i',
+          thumbnailUrl: '',
+        );
+    Finder tab(String name) => find.widgetWithText(ChoiceChip, name);
+    final wheel = find.byType(CircularProgressIndicator);
+
+    /// The saved Feed holds 8 YouTube cards and 2 of Odysee; Twitch answers.
+    Future<void> run(
+      WidgetTester tester,
+      Future<void> Function(
+        List<String> asked,
+        Future<void> Function([int seconds]) wait,
+        void Function(Duration) later,
+        _TwitchLibrary library,
+      ) body, {
+      double height = 700,
+    }) async {
+      tester.view.physicalSize = Size(500, height);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final tracking = _TrackingStore();
+      await _saveIntoStore(tracking, LastFeedData(cards: [
+        for (final v in [
+          for (var i = 0; i < 8; i++)
+            _savedVideo('s$i', 'Saved clip $i', 'Saved Chan $i'),
+          odysee(1),
+          odysee(2),
+        ])
+          LastFeedCard(
+              video: v, reason: const FeedReason(FeedReasonKind.favorite)),
+      ]));
+      final library = _TwitchLibrary(store: tracking.store);
+      library.disabled.remove('odysee');
+      final asked = <String>[];
+      var time = DateTime(2026, 12, 31, 12);
+      await http.runWithClient(() async {
+        await tester.pumpWidget(MaterialApp(
+          home: SubscriptionsFeedScreen(
+            library: library,
+            vault: _FakeVault(),
+            onPlayVideo: (_) {},
+            onLibraryChanged: () {},
+            clock: () => time,
+          ),
+        ));
+        Future<void> wait([int seconds = 20]) async {
+          for (var i = 0; i < seconds * 2; i++) {
+            await tester.pump(const Duration(milliseconds: 500));
+          }
+        }
+
+        for (var i = 0; i < 5; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        await body(asked, wait, (d) => time = time.add(d), library);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(seconds: 60));
+      }, () => MockClient((r) async {
+            asked.add(r.url.host);
+            if (r.url.host == 'gql.twitch.tv') {
+              await Future<void>.delayed(const Duration(seconds: 1));
+              return http.Response(
+                jsonEncode({
+                  'data': {
+                    'streams': {
+                      'edges': [
+                        for (var i = 0; i < 20; i++)
+                          {
+                            'node': {
+                              'title': 'stream $i',
+                              'viewersCount': 100 - i,
+                              'broadcaster': {
+                                'login': 'tw$i',
+                                'displayName': 'TW$i',
+                              },
+                            },
+                          },
+                      ],
+                    },
+                  },
+                }),
+                200,
+              );
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 300));
+            return http.Response('[]', 200);
+          }));
+    }
+
+    testWidgets('back to a tab: at once, the same place, nothing asked',
+        (tester) async {
+      await run(tester, (asked, wait, later, library) async {
+        await wait();
+        await tester.tap(tab('Twitch'));
+        await wait(5);
+        await tester.drag(find.byType(ListView).last, const Offset(0, -900));
+        await tester.pump(const Duration(milliseconds: 100));
+        final titles = find.textContaining('LIVE: stream');
+        String first() => tester.widget<Text>(titles.first).data!;
+        final place = first();
+        expect(place, isNot('LIVE: stream 0'));
+        final y = tester.getTopLeft(titles.first).dy;
+
+        await tester.tap(tab('All'));
+        await tester.pump();
+        expect(wheel, findsNothing);
+        await wait();
+        asked.clear();
+
+        await tester.tap(tab('Twitch'));
+        await tester.pump();
+        await tester.pump();
+        expect(wheel, findsNothing);
+        expect(first(), place);
+        expect(tester.getTopLeft(titles.first).dy, closeTo(y, 1));
+        await wait(5);
+        expect(asked, isEmpty);
+        expect(first(), place);
+      });
+    });
+
+    testWidgets("a site's tab opens with its cards of All, without the wheel",
+        (tester) async {
+      await run(tester, (asked, wait, later, library) async {
+        await tester.tap(tab('Odysee'));
+        await tester.pump();
+        expect(find.text('Odysee clip 1'), findsOneWidget);
+        expect(find.text('Saved clip 0'), findsNothing);
+        expect(wheel, findsNothing);
+        expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      });
+    });
+
+    testWidgets('leaving All while it is prepared: its cards are there again',
+        (tester) async {
+      await run(tester, (asked, wait, later, library) async {
+        await tester.tap(tab('Twitch'));
+        await wait(3);
+        await tester.tap(tab('All'));
+        await tester.pump();
+        expect(find.text('Saved clip 0'), findsOneWidget);
+        expect(wheel, findsNothing);
+      });
+    });
+
+    testWidgets('older than 30 minutes: shown at once, made new behind',
+        (tester) async {
+      await run(tester, (asked, wait, later, library) async {
+        await tester.tap(tab('Twitch'));
+        await wait(3);
+        await tester.tap(tab('All'));
+        await wait();
+        later(const Duration(minutes: 31));
+        asked.clear();
+        await tester.tap(tab('Twitch'));
+        await tester.pump();
+        expect(find.text('LIVE: stream 0'), findsOneWidget);
+        expect(wheel, findsNothing);
+        await wait(3);
+        expect(asked, contains('gql.twitch.tv'));
+        expect(find.text('LIVE: stream 0'), findsOneWidget);
+      });
+    });
+
+    testWidgets('refresh keeps the cards until the new ones are ready',
+        (tester) async {
+      await run(tester, (asked, wait, later, library) async {
+        await tester.tap(tab('Twitch'));
+        await wait(3);
+        asked.clear();
+        await tester.tap(find.byTooltip('Refresh suggestions'));
+        await tester.pump();
+        expect(find.text('LIVE: stream 0'), findsOneWidget);
+        expect(wheel, findsNothing);
+        await wait(3);
+        expect(asked, contains('gql.twitch.tv'));
+        expect(find.byType(LinearProgressIndicator), findsNothing);
+      });
+    });
+
+    testWidgets('after a search, the tab is back as it was', (tester) async {
+      await run(tester, (asked, wait, later, library) async {
+        await tester.tap(tab('Twitch'));
+        await wait(3);
+        await tester.enterText(find.byType(TextField), 'tw7');
+        await tester.tap(find.widgetWithText(ElevatedButton, 'Search'));
+        await wait(3);
+        expect(find.text('LIVE: stream 7'), findsOneWidget);
+        expect(find.text('LIVE: stream 0'), findsNothing);
+        asked.clear();
+        await tester.tap(find.byIcon(Icons.close).first);
+        await tester.pump();
+        expect(find.text('LIVE: stream 0'), findsOneWidget);
+        await wait(3);
+        expect(asked, isEmpty);
+      });
+    });
   });
 }
