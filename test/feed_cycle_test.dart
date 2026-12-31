@@ -82,6 +82,13 @@ class _FakeWeb {
   /// Odysee answers searches only after this time.
   Duration odyseeSearchDelay = Duration.zero;
 
+  /// Channels whose list comes only after [slowTime].
+  Set<String> slowChannels = {};
+
+  /// `site|browse` or `site|topic` requests that come only after [slowTime].
+  Set<String> slowSites = {};
+  Duration slowTime = const Duration(seconds: 5);
+
   /// When true, YouTube's channel lists cannot be read, as in a web page.
   bool blocksChannelLists = false;
 
@@ -218,6 +225,9 @@ class _FakeWeb {
       }
       final kind = query.startsWith('mediatype:') ? 'browse' : 'topic';
       calls.add('archive|$kind|$query|${q['page']}');
+      if (slowSites.contains('archive|$kind')) {
+        await Future<void>.delayed(slowTime);
+      }
       if (kind == 'topic' && noTopics.contains('archive')) {
         return _json({
           'response': {'docs': []},
@@ -296,6 +306,7 @@ class _FakeWeb {
     if (host == 'www.youtube.com' && r.url.path.contains('feeds')) {
       if (blocksChannelLists) throw http.ClientException('blocked');
       final id = q['channel_id'];
+      if (slowChannels.contains(id)) await Future<void>.delayed(slowTime);
       if (newestShorts > 0) {
         return http.Response(_rssXml('$id', shorts: newestShorts), 200);
       }
@@ -2322,5 +2333,76 @@ void main() {
       video('https://www.youtube.com/watch?v=dQw4w9WgXcQ'),
     );
     expect(a.intersection(b), isNotEmpty);
+  });
+
+  group('No Long Wait (v0.49)', () {
+    String idOf(int i) => 'UC${'$i'.padLeft(22, 'a')}';
+    bool isFavorite(VideoItem v, int i) => v.channelName == 'Fav ${idOf(i)}';
+
+    test('one slow favorite does not hold the Feed, and comes later',
+        () async {
+      final library = _FakeLibrary()..favoriteChannels = _channels(6);
+      final web = _FakeWeb()..slowChannels = {idOf(0)};
+      await _withSession(library, web, (session, _) async {
+        final clock = Stopwatch()..start();
+        final first = await session.nextPage();
+        expect(clock.elapsed, lessThan(const Duration(milliseconds: 4500)));
+        _expectBlocks(first, _fullCycle, blocks: 2);
+        for (final card in first.take(2)) {
+          expect(session.reasonFor(card)?.kind, FeedReasonKind.favorite);
+        }
+        expect(first.any((v) => isFavorite(v, 0)), isFalse);
+        expect(session.lastFavoriteUrl, isNull);
+
+        await Future<void>.delayed(const Duration(seconds: 3));
+        final next = await session.nextPage();
+        _expectBlocks(next, _fullCycle, blocks: 2);
+        expect(next.any((v) => isFavorite(v, 0)), isTrue);
+        _expectNoRepeats([...first, ...next]);
+      });
+    });
+
+    test('when all favorites of a site are late, a little more patience',
+        () async {
+      final library = _FakeLibrary()..favoriteChannels = _channels(2);
+      final web = _FakeWeb()
+        ..slowChannels = {idOf(0), idOf(1)}
+        ..slowTime = const Duration(seconds: 4);
+      await _withSession(library, web, (session, _) async {
+        final first = await session.nextPage();
+        _expectBlocks(first, _fullCycle, blocks: 2);
+        expect(session.reasonFor(first.first)?.kind, FeedReasonKind.favorite);
+      });
+    });
+
+    test('a slow search on a topic leaves its places for this block',
+        () async {
+      final library = _FakeLibrary()..boostedTopics = ['quantum physics'];
+      final web = _FakeWeb()
+        ..slowSites = {'archive|topic'}
+        ..slowTime = const Duration(seconds: 8);
+      await _withSession(library, web, (session, _) async {
+        final clock = Stopwatch()..start();
+        final first = await session.nextPage();
+        expect(clock.elapsed, lessThan(const Duration(seconds: 7)));
+        _expectBlocks(first, _fullCycle, blocks: 2);
+      });
+    });
+
+    test('a site that is much too slow does not hold the others', () async {
+      final library = _FakeLibrary()..favoriteChannels = _channels(3);
+      final web = _FakeWeb()
+        ..slowSites = {'archive|browse'}
+        ..slowTime = const Duration(milliseconds: 7500);
+      await _withSession(library, web, (session, _) async {
+        final clock = Stopwatch()..start();
+        final first = await session.nextPage();
+        expect(clock.elapsed, lessThan(const Duration(milliseconds: 7200)));
+        expect(first.where((v) => _provider(v) == 'youtube'), hasLength(6));
+        await Future<void>.delayed(const Duration(seconds: 4));
+        final next = await session.nextPage();
+        _expectBlocks(next, _fullCycle, blocks: 2);
+      });
+    });
   });
 }
