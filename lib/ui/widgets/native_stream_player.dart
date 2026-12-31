@@ -33,9 +33,12 @@ class NativeStreamPlayer extends StatefulWidget {
     this.fit = FitMode.fit,
     this.autoCaptions = true,
     this.captionLanguage,
+    this.startAtSeconds = 0,
     this.onPlaybackProgress,
     this.onCaptionsMissing,
   });
+
+  final int startAtSeconds;
 
   @override
   State<NativeStreamPlayer> createState() => _NativeStreamPlayerState();
@@ -110,6 +113,7 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
   @override
   void initState() {
     super.initState();
+    _resumeAt = Duration(seconds: widget.startAtSeconds);
     _initPlayer();
   }
 
@@ -326,6 +330,7 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
           httpHeaders: sentHeaders,
         );
         await videoCtrl.initialize().timeout(const Duration(seconds: 30));
+        if (_resumeAt > Duration.zero) await videoCtrl.seekTo(_resumeAt);
       }
 
       if (!mounted || run != _run || _isRestricted) {

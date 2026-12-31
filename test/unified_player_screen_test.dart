@@ -5,7 +5,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:usher_player/core/models/video_item.dart';
 import 'package:usher_player/core/storage/local_library.dart';
+import 'package:usher_player/core/storage/library_last_position.dart';
 import 'package:usher_player/ui/screens/unified_player_screen.dart';
+import 'package:usher_player/ui/widgets/native_stream_player.dart';
+import 'package:usher_player/ui/widgets/privacy_yt_player.dart';
 
 class _TestLibrary extends LocalLibrary {
   _TestLibrary() : super();
@@ -57,6 +60,28 @@ RenderBox _playButtonSize(WidgetTester tester) {
 }
 
 double _expectedWidth(int width) => (width / 3).clamp(0.0, 160.0);
+
+/// An in-memory last-position store for test isolation.
+LastPositionStore _makeStore(Map<String, int> positions) =>
+    LastPositionStore(
+      read: () async => Map<String, int>.from(positions),
+      write: (Map<String, int> all) async {
+        positions.clear();
+        positions.addAll(all);
+      },
+      clear: () async {
+        positions.clear();
+      },
+    );
+
+/// Library with an empty init() and an injected last-position store.
+class _ResumeLibrary extends LocalLibrary {
+  _ResumeLibrary({required LastPositionStore store})
+      : super(lastPositionStore: store);
+
+  @override
+  Future<void> init() async {}
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -123,6 +148,35 @@ void main() {
         print('enlarged button=${size.width}x${size.height}');
         // Still the small button (height 38), not the new 42-high large one.
         expect(size.height, 38.0);
+      },
+    );
+  });
+
+  group('UnifiedPlayerScreen resume (v0.33 part 2)', () {
+    testWidgets(
+      '1. saved place: the two buttons show and no player starts',
+      (tester) async {
+        final positions = <String, int>{
+          'https://youtube.com/watch?v=abc123': 250,
+        };
+        final library =
+            _ResumeLibrary(store: _makeStore(positions));
+        await tester.pumpWidget(MaterialApp(
+          home: UnifiedPlayerScreen(
+            initialUrl: 'https://youtube.com/watch?v=abc123',
+            library: library,
+            isActiveTab: true,
+            onExpandedChanged: (_) {},
+          ),
+        ));
+        for (var i = 0; i < 15; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+
+        expect(find.text('Continue at 4:10'), findsOneWidget);
+        expect(find.text('Start over'), findsOneWidget);
+        expect(find.byType(PrivacyYtPlayer), findsNothing);
+        expect(find.byType(NativeStreamPlayer), findsNothing);
       },
     );
   });

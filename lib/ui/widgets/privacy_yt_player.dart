@@ -25,8 +25,11 @@ class PrivacyYtPlayer extends StatefulWidget {
     this.fit = FitMode.fit,
     this.autoCaptions = true,
     this.captionLanguage,
+    this.startAtSeconds = 0,
     this.onPlaybackProgress,
   });
+
+  final int startAtSeconds;
 
   /// Builds YouTube embed query parameters for phone-language Auto-CC
   /// (Milestone CC 0.0.3). Returns empty string when [autoCaptions] is false.
@@ -78,6 +81,8 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   @override
   void initState() {
     super.initState();
+    _startAtSeconds = widget.startAtSeconds;
+    _lastPosition = Duration(seconds: widget.startAtSeconds);
     if (kIsWeb) {
       _isChecking = false;
       _requestWebPlayerUpdates();
