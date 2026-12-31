@@ -740,4 +740,118 @@ void main() {
       });
     });
   });
+
+  group('Quick Toggle (v0.47)', () {
+    VideoItem odysee(int i) => VideoItem(
+          id: 'o$i',
+          title: 'Odysee clip $i',
+          channelName: 'Ody Chan $i',
+          source: VideoPlatform.odysee,
+          originalUrl: 'https://odysee.com/@c:$i/v:$i',
+          thumbnailUrl: '',
+        );
+
+    /// Opens the saved Feed. Every request is counted and waits for [gate].
+    Future<void> run(
+      WidgetTester tester,
+      Future<void> Function(
+        _TestLibrary library,
+        List<String> asked,
+        Completer<http.Response> gate,
+        Future<void> Function() changed,
+      ) body,
+    ) async {
+      final tracking = _TrackingStore();
+      await _saveIntoStore(tracking, LastFeedData(cards: [
+        LastFeedCard(
+            video: _savedVideo('s0', 'Saved clip 0', 'Saved Chan 0'),
+            reason: const FeedReason(FeedReasonKind.favorite)),
+        LastFeedCard(
+            video: odysee(1),
+            reason: const FeedReason(FeedReasonKind.favorite)),
+      ]));
+      final library = _TestLibrary(store: tracking.store);
+      library.disabled.remove('odysee');
+      final asked = <String>[];
+      final gate = Completer<http.Response>();
+      var revision = 0;
+      await http.runWithClient(() async {
+        await tester.pumpWidget(_screen(library));
+        for (var i = 0; i < 5; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        await body(library, asked, gate, () async {
+          await tester.pumpWidget(_screen(library, libraryRevision: ++revision));
+          await tester.pump();
+        });
+        if (!gate.isCompleted) gate.complete(http.Response('[]', 200));
+        for (var i = 0; i < 40; i++) {
+          await tester.pump(const Duration(seconds: 1));
+        }
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(seconds: 60));
+      }, () => MockClient((r) {
+            asked.add(r.url.host);
+            return gate.future;
+          }));
+    }
+
+    testWidgets('off: its cards leave at once, the others stay, no wheel',
+        (tester) async {
+      await run(tester, (library, asked, gate, changed) async {
+        expect(find.text('Odysee clip 1'), findsOneWidget);
+        library.disabled.add('odysee');
+        await changed();
+        expect(find.text('Odysee clip 1'), findsNothing);
+        expect(find.text('Saved clip 0'), findsOneWidget);
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+      });
+    });
+
+    testWidgets('on: the Feed stays while the new one is prepared',
+        (tester) async {
+      await run(tester, (library, asked, gate, changed) async {
+        library.disabled.remove('archive');
+        await changed();
+        await tester.pump(const Duration(seconds: 2));
+        expect(find.text('Saved clip 0'), findsOneWidget);
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+        expect(asked.any((h) => h.contains('archive.org')), isTrue);
+      });
+    });
+
+    testWidgets('several toggles in a row prepare the Feed once',
+        (tester) async {
+      await run(tester, (library, asked, gate, changed) async {
+        await tester.pump(const Duration(milliseconds: 200));
+        asked.clear();
+        for (final site in ['archive', 'peertube', 'twitch']) {
+          library.disabled.remove(site);
+          await changed();
+          await tester.pump(const Duration(milliseconds: 400));
+          expect(asked, isEmpty, reason: 'after $site');
+        }
+        await tester.pump(const Duration(seconds: 1));
+        expect(asked, isNotEmpty);
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+      });
+    });
+
+    testWidgets('the new Feed comes in by itself', (tester) async {
+      await run(tester, (library, asked, gate, changed) async {
+        library.disabled.add('odysee');
+        await changed();
+        gate.complete(http.Response(
+          jsonEncode(_invidiousVideos),
+          200,
+          headers: {'content-type': 'application/json'},
+        ));
+        for (var i = 0; i < 40; i++) {
+          await tester.pump(const Duration(milliseconds: 500));
+          expect(find.byType(CircularProgressIndicator), findsNothing);
+        }
+        expect(find.text('New clip one'), findsOneWidget);
+      });
+    });
+  });
 }
