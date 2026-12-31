@@ -1217,12 +1217,13 @@ class LocalLibrary {
   void markPassed(Set<String> keys) {
     if (keys.isEmpty) return;
     final today = _dayOf(clock());
-    if (_feedDays.isEmpty || _feedDays.last != today) {
+    if (_feedDays.isEmpty || _feedDays.last < today) {
       _feedDays.add(today);
       if (_feedDays.length > _maxFeedDays) _feedDays.removeAt(0);
     }
     final entry = _passedEntry(keys);
-    if (entry != null && entry[0] > 0 && entry[1] == today) return;
+    // Later than today: the clock went back, as when he travels west.
+    if (entry != null && entry[0] > 0 && entry[1] >= today) return;
     _setPassed(keys, [(entry?[0] ?? 0) + 1, today]);
   }
 
@@ -1232,7 +1233,7 @@ class LocalLibrary {
     if (days == null || _passed.isEmpty) return false;
     final entry = _passedEntry(keys);
     if (entry == null) return false;
-    final isToday = entry[1] == _dayOf(clock());
+    final isToday = entry[1] >= _dayOf(clock());
     return entry[0] - (isToday && entry[0] > 0 ? 1 : 0) >= days;
   }
 

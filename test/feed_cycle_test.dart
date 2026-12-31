@@ -2046,6 +2046,18 @@ void main() {
         expect(all, isNotEmpty);
       });
 
+      test('the clock goes back a day: no day more, no early leave', () {
+        final library = LocalLibrary()..clock = () => now;
+        final keys = keysOf(video('A card'));
+        library.markPassed(keys);
+        now = now.subtract(const Duration(days: 1));
+        expect(library.hasMadeRoom(keys, 1), isFalse);
+        library.markPassed(keys);
+        now = now.add(const Duration(days: 2));
+        expect(library.hasMadeRoom(keys, 1), isTrue);
+        expect(library.hasMadeRoom(keys, 2), isFalse);
+      });
+
       test('choosing a video starts its days again', () {
         final library = LocalLibrary()..clock = () => now;
         final keys = keysOf(video('A card'));

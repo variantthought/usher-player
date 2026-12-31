@@ -5458,7 +5458,16 @@ class FeedCycleSession {
   /// Nothing is lost: these come back when [site] has no other random video.
   void _sendToEnd(String site, Iterable<VideoItem> items) {
     final pool = _pool('$site|');
-    pool.shown.addAll(items);
+    final known = {
+      for (final v in pool.shown)
+        ...LocalRecommendationService.videoIdentityKeys(v),
+    };
+    for (final item in items) {
+      final keys = LocalRecommendationService.videoIdentityKeys(item);
+      if (keys.any(known.contains)) continue;
+      known.addAll(keys);
+      pool.shown.add(item);
+    }
     _sortByLongestAgo(pool.shown);
   }
 

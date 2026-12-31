@@ -3753,35 +3753,43 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                     ),
                     child: Row(
                       children: [
-                        ElevatedButton.icon(
-                          onPressed: _handlePrimaryAction,
-                          icon: Icon(
-                            primaryIcon,
-                            color: Colors.black,
-                            size: 19,
-                          ),
-                          label: Text(
-                            primaryLabel,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 13,
-                            ),
-                          ),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.amber,
-                            foregroundColor: Colors.black,
-                            minimumSize: const Size(0, 38),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 8,
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                            ),
+                        // The button shrinks when the icons need the room.
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: ElevatedButton.icon(
+                                onPressed: _handlePrimaryAction,
+                                icon: Icon(
+                                  primaryIcon,
+                                  color: Colors.black,
+                                  size: 19,
+                                ),
+                                label: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    primaryLabel,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                ),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.amber,
+                                  foregroundColor: Colors.black,
+                                  minimumSize: const Size(0, 38),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 8,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                ),
+                              ),
                           ),
                         ),
                         const SizedBox(width: 8),
-                        const Spacer(),
                         if (widget.library != null &&
                             constraints.maxWidth >= 400) ...[
                           _buildCaptionsButton(compact: true),

@@ -442,6 +442,31 @@ void main() {
       await tester.pump(const Duration(minutes: 6));
     });
 
+    testWidgets('the enlarged bar fits 320 wide with very large text',
+        (tester) async {
+      _setSize(tester, 320);
+      await tester.pumpWidget(MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: const TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: UnifiedPlayerScreen(
+          initialUrl: 'https://example.com/film.mp4',
+          library: _ResumeLibrary(store: _makeStore({})),
+          isActiveTab: true,
+          onExpandedChanged: (_) {},
+        ),
+      ));
+      await tester.pump(const Duration(milliseconds: 500));
+      tester.takeException(); // Only the enlarged bar is looked at here.
+      await tester.tap(find.byTooltip('Expand player'));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(minutes: 6));
+    });
+
     testWidgets('the second row is always one line, Share on the right',
         (tester) async {
       for (final width in [320, 360, 411, 480, 850, 1400]) {

@@ -77,6 +77,21 @@ class AiContentDetector {
     ),
   ];
 
+  /// A sentence that only says how it was made: "Visuals made using
+  /// Midjourney." Not "Images made with AI are everywhere", about a subject.
+  static final List<RegExp> _creditPatterns = [
+    RegExp(
+      r'(?:^|(?<=[.!;,:]\s))[^\w\n]*'
+      r'(?:(?:all\s+)?(?:the\s+)?(?:visuals?|images?|pictures?|art(?:work)?|'
+      r'animations?|video|footage|scenes?|clips?|songs?|music)\s+'
+      r'(?:(?:on|in|of|for)\s+(?:this|the)\s+\w+\s+)?(?:(?:was|were|is|are)\s+)?)?'
+      '$_makingWith'
+      r'(?:\s+(?:v?\d[\d.]*|gen[\s\-]?\d))?(?=\s*(?:[.,;!&\n]|and\b|$))',
+      caseSensitive: false,
+      multiLine: true,
+    ),
+  ];
+
   static const Set<String> _tags = {
     'ai generated',
     'aigenerated',
@@ -102,7 +117,7 @@ class AiContentDetector {
     r'\b(?:interviews?|news|debate|podcast|explained|explains?|discuss(?:es|ion)?|'
     r'talks?|lecture|conference|lawsuit|court|ban(?:s|ned)?|law|rules?|'
     r'spot|detect(?:ing|ion)?|recogni[sz]e|expos(?:e|ed|ing)|fake|scams?|danger(?:s|ous)?|'
-    r'problem|future\s+of|how\s+to|tutorial|guide|review|what\s+is|why|vs\.?)\b',
+    r'problem|(?<!ai[\s\-]generated\s)documentary|future\s+of|how\s+to|tutorial|guide|review|what\s+is|why|vs\.?)\b',
     caseSensitive: false,
   );
 
@@ -145,7 +160,10 @@ class AiContentDetector {
         if (_tags.contains(tag)) return 'Found in its tags: “${raw.trim()}”.';
       }
     }
-    final inDescription = _find(description ?? '', _descriptionPatterns);
+    final inDescription = _find(description ?? '', [
+      ..._descriptionPatterns,
+      if (!isAboutSubject) ..._creditPatterns,
+    ]);
     if (inDescription != null) {
       return 'Found in its description: “$inDescription”.';
     }
