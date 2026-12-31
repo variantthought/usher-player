@@ -8,6 +8,7 @@ void main() {
     for (final fit in const [FitMode.fit, FitMode.zoom, FitMode.fill]) {
       testWidgets('renders $fit as a distinct player layout', (tester) async {
         final chewie = const Text('CHEWIE');
+        final zoom = const Text('ZOOM');
         final cover = const Text('COVER');
 
         await tester.pumpWidget(
@@ -15,6 +16,7 @@ void main() {
             home: NativeStreamPlayer.fitModePlayer(
               fit: fit,
               chewie: chewie,
+              zoomPlayer: zoom,
               coverModePlayer: cover,
             ),
           ),
@@ -28,10 +30,11 @@ void main() {
             expect(find.byType(Transform), findsNothing);
             break;
           case FitMode.zoom:
-            // Zoom: the Chewie player enlarged 1.11 inside a ClipRect.
-            expect(find.text('CHEWIE'), findsOneWidget);
+            // Zoom: its own player. Nothing here enlarges the controls.
+            expect(find.text('ZOOM'), findsOneWidget);
+            expect(find.text('CHEWIE'), findsNothing);
             expect(find.text('COVER'), findsNothing);
-            expect(find.byType(Transform), findsOneWidget);
+            expect(find.byType(Transform), findsNothing);
             break;
           case FitMode.fill:
             // Fill: the cover-mode player alone, enlarging to fill.

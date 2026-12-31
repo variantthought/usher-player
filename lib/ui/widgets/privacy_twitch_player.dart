@@ -317,9 +317,14 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
         .replaceAll('"', '&quot;')
         .replaceAll('<', '&lt;')
         .replaceAll('>', '&gt;');
-    final initialFitCss = widget.fit == BoxFit.cover
-        ? 'object-fit: cover; transform-origin: center center; transform: scale(1.34);'
-        : 'object-fit: contain; transform-origin: center center; transform: none;';
+    final initialFitCss = switch (widget.fit) {
+      FitMode.fit =>
+        'object-fit: contain; transform-origin: center center; transform: none;',
+      FitMode.zoom =>
+        'object-fit: cover; transform-origin: center center; transform: scale(1.11);',
+      FitMode.fill =>
+        'object-fit: cover; transform-origin: center center; transform: scale(1.34);',
+    };
     return '''
 <!DOCTYPE html>
 <html>

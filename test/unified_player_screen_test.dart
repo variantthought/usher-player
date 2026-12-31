@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:usher_player/core/models/video_item.dart';
+import 'package:usher_player/core/services/real_view_tracker.dart';
 import 'package:usher_player/core/storage/local_library.dart';
 import 'package:usher_player/core/storage/library_last_position.dart';
 import 'package:usher_player/ui/screens/unified_player_screen.dart';
@@ -179,5 +180,132 @@ void main() {
         expect(find.byType(NativeStreamPlayer), findsNothing);
       },
     );
+  });
+
+  group('Audit fixes (v0.33 part 3)', () {
+    const film = 'https://example.com/film.mp4';
+
+    setUp(_mockPathProvider);
+
+    Future<void> settle(WidgetTester tester) async {
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    Future<void> open(WidgetTester tester, LastPositionStore store) async {
+      _setSize(tester, 850);
+      await tester.pumpWidget(MaterialApp(
+        home: UnifiedPlayerScreen(
+          initialUrl: film,
+          library: _ResumeLibrary(store: store),
+          isActiveTab: true,
+          onExpandedChanged: (_) {},
+        ),
+      ));
+      await settle(tester);
+    }
+
+    /// Takes the screen away and lets every timer end.
+    Future<void> close(WidgetTester tester) async {
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(minutes: 6));
+    }
+
+    NativeStreamPlayer player(WidgetTester tester) =>
+        tester.widget<NativeStreamPlayer>(find.byType(NativeStreamPlayer));
+
+    testWidgets('all the buttons fit at every width', (tester) async {
+      for (final width in [320, 360, 390, 412, 480, 500, 1400]) {
+        _setSize(tester, width);
+        await tester.pumpWidget(MaterialApp(
+          home: UnifiedPlayerScreen(
+            library: _ResumeLibrary(store: _makeStore({})),
+            onExpandedChanged: (_) {},
+          ),
+        ));
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(tester.takeException(), isNull, reason: 'width $width');
+        expect(
+          _playButtonSize(tester).size.width,
+          lessThanOrEqualTo(_expectedWidth(width) + 0.5),
+          reason: 'width $width',
+        );
+      }
+      await close(tester);
+    });
+
+    testWidgets('Continue starts the player at the saved second',
+        (tester) async {
+      await open(tester, _makeStore({film: 250}));
+      expect(find.byType(NativeStreamPlayer), findsNothing);
+      await tester.tap(find.text('Continue at 4:10'));
+      await settle(tester);
+      expect(player(tester).startAtSeconds, 250);
+      expect(find.text('Start over'), findsNothing);
+      await close(tester);
+    });
+
+    testWidgets('Start over starts at 0 and forgets the place',
+        (tester) async {
+      final positions = <String, int>{film: 250};
+      await open(tester, _makeStore(positions));
+      await tester.tap(find.text('Start over'));
+      await settle(tester);
+      expect(player(tester).startAtSeconds, 0);
+      expect(positions, isEmpty);
+      await close(tester);
+    });
+
+    testWidgets('a blocked storage does not stop the video', (tester) async {
+      await open(
+        tester,
+        LastPositionStore(
+          read: () async => throw StateError('blocked'),
+          write: (_) async {},
+          clear: () async {},
+        ),
+      );
+      expect(find.byType(NativeStreamPlayer), findsOneWidget);
+      await close(tester);
+    });
+
+    testWidgets(
+        'pause without a place saves the last one; the end erases it',
+        (tester) async {
+      final positions = <String, int>{};
+      await open(tester, _makeStore(positions));
+      final report = player(tester).onPlaybackProgress!;
+
+      // As YouTube does: the length comes once, then only the place.
+      report(const PlaybackProgress(
+        isPlaying: true,
+        position: Duration(seconds: 1),
+        duration: Duration(seconds: 1000),
+      ));
+      report(const PlaybackProgress(
+        isPlaying: true,
+        position: Duration(seconds: 120),
+      ));
+      await settle(tester);
+      expect(positions[film], 120);
+
+      report(const PlaybackProgress(
+        isPlaying: true,
+        position: Duration(seconds: 128),
+      ));
+      report(const PlaybackProgress(isPlaying: false));
+      await settle(tester);
+      expect(positions[film], 128);
+
+      report(const PlaybackProgress(
+        isPlaying: true,
+        position: Duration(seconds: 980),
+      ));
+      report(const PlaybackProgress(isPlaying: false));
+      await settle(tester);
+      expect(positions, isEmpty);
+      await close(tester);
+    });
   });
 }

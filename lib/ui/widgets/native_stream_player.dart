@@ -53,28 +53,21 @@ class NativeStreamPlayer extends StatefulWidget {
       _NativeStreamPlayerState.selectPreferredSubtitleUrl(candidates,
           languageCode: languageCode);
 
-  /// Builds the player widget for [fit]: the plain Chewie player for fit,
-  /// that same player enlarged 1.11 inside a ClipRect for zoom, and the
-  /// cover-mode player alone for fill.
+  /// Picks the player widget for [fit]. Zoom and fill enlarge the picture only,
+  /// never the controls and captions, so nothing of these is cut off.
   @visibleForTesting
   static Widget fitModePlayer({
     required FitMode fit,
     required Widget chewie,
+    required Widget zoomPlayer,
     required Widget coverModePlayer,
   }) {
-    final chewiePlayer = ColoredBox(
-      color: const Color(0xFF000000),
-      child: chewie,
-    );
     return switch (fit) {
-      FitMode.fit => chewiePlayer,
-      FitMode.zoom => ClipRect(
-        child: Transform.scale(
-          scale: 1.11,
-          alignment: Alignment.center,
-          child: chewiePlayer,
+      FitMode.fit => ColoredBox(
+          color: const Color(0xFF000000),
+          child: chewie,
         ),
-      ),
+      FitMode.zoom => zoomPlayer,
       FitMode.fill => coverModePlayer,
     };
   }
@@ -693,7 +686,11 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
     super.dispose();
   }
 
-  Widget _buildCoverModePlayer(VideoPlayerController controller) {
+  Widget _buildCoverModePlayer(
+    VideoPlayerController controller, {
+    BoxFit videoFit = BoxFit.cover,
+    double videoScale = 1.0,
+  }) {
     final size = controller.value.size;
     final videoW = size.width > 0 ? size.width : 16.0;
     final videoH = size.height > 0 ? size.height : 9.0;
@@ -708,13 +705,16 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
           children: [
             const ColoredBox(color: Color(0xFF000000)),
             ClipRect(
-              child: FittedBox(
-                fit: BoxFit.cover,
-                alignment: Alignment.center,
-                child: SizedBox(
-                  width: videoW,
-                  height: videoH,
-                  child: VideoPlayer(controller),
+              child: Transform.scale(
+                scale: videoScale,
+                child: FittedBox(
+                  fit: videoFit,
+                  alignment: Alignment.center,
+                  child: SizedBox(
+                    width: videoW,
+                    height: videoH,
+                    child: VideoPlayer(controller),
+                  ),
                 ),
               ),
             ),
@@ -844,6 +844,11 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
                 chewie: Chewie(
                   key: ObjectKey(_chewieController),
                   controller: _chewieController!,
+                ),
+                zoomPlayer: _buildCoverModePlayer(
+                  _videoController!,
+                  videoFit: BoxFit.contain,
+                  videoScale: 1.11,
                 ),
                 coverModePlayer: _buildCoverModePlayer(_videoController!),
               ),

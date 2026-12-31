@@ -91,6 +91,28 @@ class _TestLibrary extends LocalLibrary {
   Future<void> addSourceHealth(List<String> lines) async {}
 }
 
+/// A library as at a real start: empty until its data is loaded, and with a
+/// favorite channel after that.
+class _LateLibrary extends _TestLibrary {
+  _LateLibrary({super.store});
+
+  final Completer<void> gate = Completer<void>();
+  static const _favorite = FavoriteChannel(
+    id: 'youtube_UCaaaaaaaaaaaaaaaaaaaaaa',
+    name: 'My Favorite',
+    channelId: 'UCaaaaaaaaaaaaaaaaaaaaaa',
+    platform: VideoPlatform.youtube,
+  );
+
+  @override
+  Future<void> init() => gate.future;
+  @override
+  List<VideoItem> get history => gate.isCompleted ? super.history : const [];
+  @override
+  List<FavoriteChannel> get favoriteChannels =>
+      gate.isCompleted ? const [_favorite] : const [];
+}
+
 /// Fakes SecureVault so no real plugin channel is needed.
 class _FakeVault extends SecureVault {
   _FakeVault() : super(storage: const FlutterSecureStorage());
@@ -383,6 +405,85 @@ void main() {
         expect(find.text('Error'), findsNothing);
 
         await _answerAndDrain(tester, completer);
+      },
+    );
+
+    testWidgets(
+      '5. with a favorite, the first libraryRevision keeps the saved cards',
+      (tester) async {
+        final tracking = _TrackingStore();
+        await _saveIntoStore(tracking, LastFeedData(
+          cards: [
+            LastFeedCard(
+                video: _savedVideo('s0', 'Saved clip 0', 'Saved Chan 0'),
+                reason: const FeedReason(FeedReasonKind.favorite)),
+          ],
+        ));
+        final library = _LateLibrary(store: tracking.store);
+        final completer = Completer<http.Response>();
+
+        await http.runWithClient(
+          () async {
+            // As UsherHomeShell does: the screen first, the library's data
+            // next, then a new libraryRevision.
+            await tester.pumpWidget(_screen(library));
+            library.gate.complete();
+            await tester.idle();
+            await tester.pumpWidget(_screen(library, libraryRevision: 1));
+            for (var i = 0; i < 10; i++) {
+              await tester.pump(const Duration(milliseconds: 100));
+            }
+          },
+          () => MockClient((http.Request request) async => completer.future),
+        );
+
+        expect(find.text('Saved clip 0'), findsOneWidget);
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+        expect(
+          find.text('Your favorites first, then your topics'),
+          findsOneWidget,
+        );
+
+        await _answerAndDrain(tester, completer);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(seconds: 60));
+      },
+    );
+
+    testWidgets(
+      '6. a refresh that brings nothing does not erase the saved Feed',
+      (tester) async {
+        final tracking = _TrackingStore();
+        await _saveIntoStore(tracking, LastFeedData(
+          cards: [
+            LastFeedCard(
+                video: _savedVideo('s0', 'Saved clip 0', 'Saved Chan 0'),
+                reason: const FeedReason(FeedReasonKind.favorite)),
+          ],
+        ));
+        final library = _TestLibrary(store: tracking.store);
+
+        await http.runWithClient(
+          () async {
+            await tester.pumpWidget(_screen(library));
+            for (var i = 0; i < 10; i++) {
+              await tester.pump(const Duration(milliseconds: 100));
+            }
+            // A changed setting loads the Feed again, as Refresh does.
+            library.hideWatchedInFeed = true;
+            await tester.pumpWidget(_screen(library, libraryRevision: 1));
+            for (var i = 0; i < 60; i++) {
+              await tester.pump(const Duration(seconds: 1));
+            }
+          },
+          () => MockClient(
+            (http.Request request) async => throw http.ClientException('off'),
+          ),
+        );
+
+        expect(tracking._json, contains('Saved clip 0'));
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(seconds: 60));
       },
     );
 

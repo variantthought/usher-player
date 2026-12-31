@@ -5,9 +5,10 @@ import 'package:web/web.dart' as web;
 const String _lastPositionStorageKey = 'usher_last_position_v1';
 
 Future<Map<String, int>> readAll() async {
-  final raw = web.window.localStorage.getItem(_lastPositionStorageKey);
-  if (raw == null || raw.isEmpty) return <String, int>{};
   try {
+    // Also inside: a browser that blocks storage throws here.
+    final raw = web.window.localStorage.getItem(_lastPositionStorageKey);
+    if (raw == null || raw.isEmpty) return <String, int>{};
     final decoded = jsonDecode(raw);
     if (decoded is! Map) return <String, int>{};
     return <String, int>{

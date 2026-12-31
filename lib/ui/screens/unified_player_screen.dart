@@ -184,6 +184,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   /// Most recent progress report for the current load (used on page hide).
   PlaybackProgress? _lastProgress;
 
+  /// The last place a player reported. YouTube says that a video paused or
+  /// ended without saying where.
+  Duration? _lastKnownPosition;
+
   /// True once the 95% erasure for the current video has already happened.
   bool _isPositionErased = false;
 
@@ -421,7 +425,13 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   }
 
   void _handlePlaybackProgress(int nonce, PlaybackProgress progress) {
-    if (mounted && nonce == _loadNonce) _lastProgress = progress;
+    if (mounted && nonce == _loadNonce) {
+      _lastProgress = progress;
+      final position = progress.position;
+      if (position != null && position > Duration.zero) {
+        _lastKnownPosition = position;
+      }
+    }
     if (mounted && nonce == _loadNonce && widget.isActiveTab) {
       if (progress.isPlaying) {
         _screenAwake.videoIsPlaying();
@@ -475,9 +485,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     final route = _activeRoute;
     if (route == null) return;
     if (progress.isLive) return;
-    final position = progress.position;
+    final position = progress.position ?? _lastKnownPosition;
     if (position == null || position < const Duration(minutes: 1)) return;
-    final duration = progress.duration;
+    final duration = progress.duration ?? _viewTracker.duration;
     if (duration != null &&
         position >=
             Duration(
@@ -501,6 +511,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     }
     _lastPositionSaveAt = now;
     _lastSavedPosition = position;
+    _isPositionErased = false;
     unawaited(lib.writePosition(route.originalUrl, position.inSeconds));
   }
 
@@ -1949,6 +1960,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       _askResumeAt = null;
       _startAtSeconds = 0;
       _lastProgress = null;
+      _lastKnownPosition = null;
       _stopAiPillPulse();
     });
   }
@@ -2137,7 +2149,12 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     final canResume = route.platform != VideoPlatform.odysee &&
         route.platform != VideoPlatform.twitch;
     if (autoPlay && startAt == null && canResume) {
-      final saved = await widget.library?.readPosition(route.originalUrl);
+      int? saved;
+      try {
+        saved = await widget.library?.readPosition(route.originalUrl);
+      } catch (_) {
+        // The browser blocks its storage: play without the saved place.
+      }
       if (!mounted || nonce != _loadNonce) return;
       if (saved != null && saved >= 60) {
         await _loadUrl(trimmed, seedItem: seedItem, autoPlay: false);
@@ -2195,6 +2212,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     _lastPositionSaveAt = null;
     _lastSavedPosition = null;
     _lastProgress = null;
+    _lastKnownPosition = null;
     _isPositionErased = false;
     if (autoPlay) {
       _watchForSlowStart(nonce);
@@ -3876,37 +3894,43 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                           const SizedBox(height: 10),
                           Row(
                             children: [
-                              SizedBox(
-                                width:
-                                    (constraints.maxWidth / 3).clamp(
-                                  0.0,
-                                  160.0,
-                                ),
-                                height: 42,
-                                child: ElevatedButton.icon(
-                                  onPressed: _handlePrimaryAction,
-                                  icon: Icon(
-                                    showPlayLabel
-                                        ? Icons.play_arrow_rounded
-                                        : Icons.download_rounded,
-                                    color: Colors.black,
-                                    size: isLoaded ? 22 : 20,
+                              // Shrinks when the icons need the room.
+                              Flexible(
+                                child: SizedBox(
+                                  width:
+                                      (constraints.maxWidth / 3).clamp(
+                                    0.0,
+                                    160.0,
                                   ),
-                                  label: Text(
-                                    showPlayLabel ? 'Play' : 'Load',
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.w700,
+                                  height: 42,
+                                  child: ElevatedButton.icon(
+                                    onPressed: _handlePrimaryAction,
+                                    icon: Icon(
+                                      showPlayLabel
+                                          ? Icons.play_arrow_rounded
+                                          : Icons.download_rounded,
+                                      color: Colors.black,
+                                      size: isLoaded ? 22 : 20,
                                     ),
-                                  ),
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: Colors.amber,
-                                    foregroundColor: Colors.black,
-                                    minimumSize: const Size(0, 42),
-                                    padding: const EdgeInsets.symmetric(
-                                      vertical: 10,
+                                    label: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Text(
+                                        showPlayLabel ? 'Play' : 'Load',
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
                                     ),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(10),
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: Colors.amber,
+                                      foregroundColor: Colors.black,
+                                      minimumSize: const Size(0, 42),
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 10,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -4050,7 +4074,6 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                                     ),
                                   ),
                               ],
-                              const Spacer(),
                             ],
                           ),
                           if (widget.library != null && _activeRoute != null) ...[

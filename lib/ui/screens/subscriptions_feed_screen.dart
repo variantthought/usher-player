@@ -326,6 +326,10 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     final generation = _loadGeneration;
     await widget.library.init();
     if (!mounted || generation != _loadGeneration) return;
+    // The first signature was made before the library was loaded. Without this,
+    // the shell's first libraryRevision would look like a change of settings
+    // and replace the saved Feed by the wheel.
+    _lastFeedConfigSignature = _computeFeedConfigSignature();
     if (_selectedPlatform != 'all') {
       _loadFeed();
       return;
@@ -364,6 +368,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         _items = cards;
         _savedReasons = reasons;
         _savedLastFavoriteUrl = lastFavoriteUrl;
+        _activeTopicLabel = _recommendationService.deriveQueryFromHistory();
         _showingSavedFeed = true;
         _isLoading = false;
         _sourceNotice = null;
@@ -498,7 +503,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       _feedCycle = cycle;
       _seenVideoIds = _preparedSeenVideoIds ?? <String>{};
       _feedStartedAt = DateTime.now();
-      _activeTopicLabel = '';
+      _activeTopicLabel = _recommendationService.deriveQueryFromHistory();
       _currentPage = 1;
       _hasMoreResults = cycle.hasMore;
       _isFreshBrowseFeed = false;
@@ -628,8 +633,11 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
           _isLoading = false;
           _reportSources(firstPage, isSearch: false);
         });
-        // Save the ready first page so it can be shown at the next opening.
-        unawaited(_saveLastFeedPage(firstPage, cycle));
+        // Save the ready first page so it can be shown at the next opening. An
+        // empty one (offline) must not erase the last good Feed.
+        if (firstPage.isNotEmpty) {
+          unawaited(_saveLastFeedPage(firstPage, cycle));
+        }
         return;
       }
 
