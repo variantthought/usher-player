@@ -7,6 +7,7 @@ import 'package:usher_player/core/models/video_item.dart';
 import 'package:usher_player/core/services/real_view_tracker.dart';
 import 'package:usher_player/core/storage/local_library.dart';
 import 'package:usher_player/core/storage/library_last_position.dart';
+import 'package:usher_player/router/player_router.dart';
 import 'package:usher_player/ui/screens/unified_player_screen.dart';
 import 'package:usher_player/ui/widgets/native_stream_player.dart';
 import 'package:usher_player/ui/widgets/privacy_yt_player.dart';
@@ -254,6 +255,48 @@ void main() {
       await settle(tester);
       expect(player(tester).startAtSeconds, 0);
       expect(positions, isEmpty);
+      await close(tester);
+    });
+
+    testWidgets(
+        "the place is kept under the video's own page, not under its stream",
+        (tester) async {
+      const page = 'https://pt.example/w/abcdefgh';
+      const item = VideoItem(
+        id: 'pt',
+        title: 'A film from the Feed',
+        channelName: 'Someone',
+        source: VideoPlatform.peertube,
+        originalUrl: page,
+        streamUrl: film,
+      );
+      final positions = <String, int>{};
+      Future<void> openFromFeed() async {
+        _setSize(tester, 850);
+        await tester.pumpWidget(MaterialApp(
+          home: UnifiedPlayerScreen(
+            initialUrl: film,
+            initialVideoItem: item,
+            library: _ResumeLibrary(store: _makeStore(positions)),
+            isActiveTab: true,
+            onExpandedChanged: (_) {},
+          ),
+        ));
+        await settle(tester);
+      }
+
+      await openFromFeed();
+      player(tester).onPlaybackProgress!(const PlaybackProgress(
+        isPlaying: true,
+        position: Duration(seconds: 250),
+        duration: Duration(seconds: 1000),
+      ));
+      await settle(tester);
+      expect(positions, {page: 250});
+      await close(tester);
+
+      await openFromFeed();
+      expect(find.text('Continue at 4:10'), findsOneWidget);
       await close(tester);
     });
 

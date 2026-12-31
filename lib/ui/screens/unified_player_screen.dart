@@ -474,6 +474,56 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     unawaited(_recordRealView());
   }
 
+  /// The name a saved place is kept under: the video's own page, so that it is
+  /// found again whether the video comes from the Feed (which may play its
+  /// stream directly), from a link, or after the page was refreshed.
+  static String _placeKey(ParsedVideoRoute route, VideoItem? seed) {
+    final page = seed?.originalUrl.trim() ?? '';
+    return page.isNotEmpty
+        ? PlayerRouter.parseUrl(page).originalUrl
+        : route.originalUrl;
+  }
+
+  /// The second [route] was left at, or null when there is nothing to offer.
+  /// Odysee and Twitch cannot start in the middle.
+  Future<int?> _readPlace(ParsedVideoRoute route, VideoItem? seed) async {
+    final library = widget.library;
+    if (library == null ||
+        route.platform == VideoPlatform.odysee ||
+        route.platform == VideoPlatform.twitch) {
+      return null;
+    }
+    try {
+      // Before v0.34 it was kept under the address that played.
+      final seconds = await library.readPosition(_placeKey(route, seed)) ??
+          await library.readPosition(route.originalUrl);
+      return seconds != null && seconds >= 60 ? seconds : null;
+    } catch (_) {
+      // The browser blocks its storage: play without the saved place.
+      return null;
+    }
+  }
+
+  /// Offers the saved place over the thumbnail of a video that is not playing:
+  /// opened again, or back after the page was refreshed.
+  Future<void> _offerPlace(
+    ParsedVideoRoute route,
+    VideoItem? seed,
+    int nonce,
+  ) async {
+    final saved = await _readPlace(route, seed);
+    if (saved == null || !mounted || nonce != _loadNonce || _isPlaying) return;
+    setState(() => _askResumeAt = saved);
+  }
+
+  Future<void> _erasePlace(ParsedVideoRoute route, VideoItem? seed) async {
+    final library = widget.library;
+    if (library == null) return;
+    for (final key in {_placeKey(route, seed), route.originalUrl}) {
+      await library.erasePosition(key);
+    }
+  }
+
   /// Save the play position of the current video.
   ///
   /// Not under 1 minute, not for live videos. Erased at 95% or at the end.
@@ -495,7 +545,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       // At 95% or the end: the place is done, forget it once.
       if (!_isPositionErased) {
         _isPositionErased = true;
-        unawaited(lib.erasePosition(route.originalUrl));
+        unawaited(_erasePlace(route, _loadedSeedItem));
       }
       return;
     }
@@ -512,7 +562,12 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     _lastPositionSaveAt = now;
     _lastSavedPosition = position;
     _isPositionErased = false;
-    unawaited(lib.writePosition(route.originalUrl, position.inSeconds));
+    unawaited(
+      lib.writePosition(
+        _placeKey(route, _loadedSeedItem),
+        position.inSeconds,
+      ),
+    );
   }
 
   Future<void> _recordRealView({bool isFinished = true}) async {
@@ -1936,10 +1991,18 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     );
   }
 
+  /// A refresh of the page must not bring a closed video back.
+  void _clearBrowserAddress() {
+    if (!isHostedWeb) return;
+    final address = Uri.base;
+    showAddressInBrowser('${address.origin}${ShareLink.appPath(address)}');
+  }
+
   /// Closes the video and empties the Player.
   void _closeVideo() {
     // Anything still loading for this video is no longer wanted.
     _loadNonce++;
+    _clearBrowserAddress();
     setState(() {
       _urlController.clear();
       _isPlaying = false;
@@ -2146,30 +2209,22 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     final nonce = ++_loadNonce;
     if (route.platform == VideoPlatform.odysee) _showOdyseeNoticeOnce();
 
-    final canResume = route.platform != VideoPlatform.odysee &&
-        route.platform != VideoPlatform.twitch;
-    if (autoPlay && startAt == null && canResume) {
-      int? saved;
-      try {
-        saved = await widget.library?.readPosition(route.originalUrl);
-      } catch (_) {
-        // The browser blocks its storage: play without the saved place.
-      }
-      if (!mounted || nonce != _loadNonce) return;
-      if (saved != null && saved >= 60) {
-        await _loadUrl(trimmed, seedItem: seedItem, autoPlay: false);
-        if (mounted && _loadedUrl == trimmed && !_isPlaying) {
-          setState(() => _askResumeAt = saved);
-        }
-        return;
-      }
-    }
-
     final matchingSeed = (seedItem != null &&
             (seedItem.originalUrl.trim() == route.originalUrl ||
                 seedItem.streamUrl?.trim() == route.originalUrl))
         ? seedItem
         : null;
+
+    if (autoPlay && startAt == null) {
+      final saved = await _readPlace(route, matchingSeed);
+      if (!mounted || nonce != _loadNonce) return;
+      if (saved != null) {
+        // Shows the thumbnail, and the choice over it.
+        await _loadUrl(trimmed, seedItem: seedItem, autoPlay: false);
+        return;
+      }
+    }
+
     final reuseLoadedMeta = autoPlay &&
         _activeRoute != null &&
         _activeRoute!.originalUrl == route.originalUrl &&
@@ -2254,7 +2309,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     });
 
     final shareUrl = _shareUrl;
-    if (isHostedWeb && shareUrl != null) showAddressInBrowser(shareUrl);
+    if (shareUrl == null) {
+      _clearBrowserAddress();
+    } else if (isHostedWeb) {
+      showAddressInBrowser(shareUrl);
+    }
 
     if (route.platform == VideoPlatform.unknown && !isArchiveOrg) {
       setState(() {
@@ -2282,6 +2341,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     // Two-step Load preview mode: resolve metadata & thumbnail only without
     // mounting any WebView/player or recording watch history yet.
     if (!autoPlay) {
+      unawaited(_offerPlace(route, _loadedSeedItem, nonce));
       if (route.platform == VideoPlatform.twitch) {
         final twitchMeta = _buildTwitchLocalMetadata(route);
         setState(() {
@@ -2889,7 +2949,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
             onPressed: () async {
               final lib = widget.library;
               if (lib == null) return;
-              await lib.erasePosition(route.originalUrl);
+              await _erasePlace(route, _loadedSeedItem);
               if (!mounted) return;
               _loadUrl(_loadedUrl, seedItem: _loadedSeedItem, startAt: 0);
             },
@@ -3063,7 +3123,13 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
             ? null
             : () => _loadUrl(_restrictionUrl!, startAt: _startAtSeconds),
         onDismiss: () {
+          _loadNonce++;
+          _clearBrowserAddress();
           setState(() {
+            _askResumeAt = null;
+            _startAtSeconds = 0;
+            _lastProgress = null;
+            _lastKnownPosition = null;
             _restrictionTitle = null;
             _restrictionUrl = null;
             _restrictionMessage = null;
