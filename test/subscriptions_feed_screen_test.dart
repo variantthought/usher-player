@@ -721,6 +721,14 @@ void main() {
       await run(_TestLibrary(), twitch, () async {
         expect(find.widgetWithText(ChoiceChip, 'Twitch'), findsNothing);
       });
+      await run(_TwitchLibrary()..disabled.clear(), twitch, () async {
+        // The Twitch tab is the last one.
+        double left(String tab) =>
+            tester.getTopLeft(find.widgetWithText(ChoiceChip, tab)).dx;
+        for (final tab in ['All', 'YouTube', 'PeerTube', 'Odysee', 'Archive']) {
+          expect(left('Twitch'), greaterThan(left(tab)), reason: tab);
+        }
+      });
       await run(_TwitchLibrary(), twitch, () async {
         await tapTab();
         expect(find.text('LIVE: stream 0'), findsOneWidget);
