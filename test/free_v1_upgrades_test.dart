@@ -12,10 +12,25 @@ import 'package:usher_player/ui/widgets/privacy_yt_player.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
   // path_provider has no plugin in plain tests; fake its channel so the
-  // library JSON persist does not blow up.
+  // library JSON persist does not blow up. Every test gets its own empty
+  // folder so one test's saved library cannot leak into another test or run.
+  String? _tempFolder;
   const channel = MethodChannel('plugins.flutter.io/path_provider');
-  channel.setMockMethodCallHandler((call) async => Directory.systemTemp.path);
+  channel.setMockMethodCallHandler((call) async =>
+      _tempFolder ?? Directory.systemTemp.path);
+
+  setUp(() async {
+    _tempFolder = Directory.systemTemp.createTempSync('usher_test_').path;
+  });
+
+  tearDown(() {
+    try {
+      Directory(_tempFolder!).deleteSync(recursive: true);
+    } catch (_) {}
+    _tempFolder = null;
+  });
 
   group('Feed freshness & quoted search', () {
     test('favoriteChannelUploadLimit is capped at 2', () {
@@ -887,7 +902,6 @@ void main() {
         'the',
         'you',
         'don',
-        'quantum',
         'blockedcreator',
         'fusion',
       ]);
