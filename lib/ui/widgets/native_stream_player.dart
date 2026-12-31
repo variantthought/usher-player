@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:video_player/video_player.dart';
 import '../../core/services/archive_patience.dart';
 import '../../core/services/caption_language.dart';
+import '../../core/services/playback_remote.dart';
 import '../../core/services/real_view_tracker.dart';
 import 'fit_mode.dart';
 import 'playback_restriction_overlay.dart';
@@ -25,6 +26,9 @@ class NativeStreamPlayer extends StatefulWidget {
   /// Called when captions are on but the video has none.
   final VoidCallback? onCaptionsMissing;
 
+  /// Lets the yellow button pause the video and go on.
+  final PlaybackRemote? remote;
+
   const NativeStreamPlayer({
     super.key,
     required this.streamUrl,
@@ -36,6 +40,7 @@ class NativeStreamPlayer extends StatefulWidget {
     this.startAtSeconds = 0,
     this.onPlaybackProgress,
     this.onCaptionsMissing,
+    this.remote,
   });
 
   final int startAtSeconds;
@@ -106,8 +111,18 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
   @override
   void initState() {
     super.initState();
+    widget.remote?.attach(this, _obeyButton);
     _resumeAt = Duration(seconds: widget.startAtSeconds);
     _initPlayer();
+  }
+
+  bool _obeyButton(bool play) {
+    final video = _videoController;
+    if (!mounted || video == null || _isRestricted || video.value.hasError) {
+      return false;
+    }
+    unawaited(play ? video.play() : video.pause());
+    return true;
   }
 
   @override
@@ -682,6 +697,7 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
 
   @override
   void dispose() {
+    widget.remote?.detach(this);
     _disposeControllers();
     super.dispose();
   }

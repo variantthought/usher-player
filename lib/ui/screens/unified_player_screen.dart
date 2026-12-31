@@ -12,6 +12,7 @@ import '../../core/services/caption_language.dart';
 import '../../core/services/embed_captions.dart';
 import '../../core/services/local_recommendation_service.dart';
 import '../../core/services/pip_controller.dart';
+import '../../core/services/playback_remote.dart';
 import '../../core/services/real_view_tracker.dart';
 import '../../core/services/screen_awake.dart';
 import '../../core/services/share_link.dart';
@@ -21,6 +22,7 @@ import '../../core/services/web_share.dart';
 import '../../core/storage/local_library.dart';
 import '../../providers/odysee_provider.dart';
 import '../../router/player_router.dart';
+import '../widgets/ai_reason.dart';
 import '../widgets/android_webview_config.dart';
 import '../widgets/dont_like_sheet.dart';
 import '../widgets/info_button.dart';
@@ -43,7 +45,7 @@ typedef _ResolvedVideoMetadata = ({
   String? instanceHost,
   String? description,
   List<String> tags,
-  bool isPeerTubeAiFlagged,
+  bool? aiDeclared,
 });
 
 class UnifiedPlayerScreen extends StatefulWidget {
@@ -123,8 +125,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   String? _resolvedInstanceHost;
   String? _resolvedDescription;
   List<String> _resolvedTags = const [];
-  bool _isPossibleAi = false;
-  bool _wasInitiallyPossibleAi = false;
+
+  /// Why the open video may contain AI; null without a sign of it.
+  String? _aiReason;
+  bool? _aiDeclared;
   bool _isAiPillPulsing = false;
   bool _isResolving = false;
   bool _isTogglingFavorite = false;
@@ -178,6 +182,15 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   /// Tracks whether the video was playing on the last progress event,
   /// to detect pause transitions.
   bool _wasPlaying = false;
+
+  /// The yellow button: Pause while the video runs, in a player that obeys it.
+  final PlaybackRemote _remote = PlaybackRemote();
+  final RunningState _running = RunningState();
+  bool get _showsPause =>
+      _isPlaying &&
+      _hasStartedPlaying &&
+      _running.isRunning &&
+      _remote.isAttached;
 
   /// Tracks the last time we saved the play position, to throttle to 10s.
   DateTime? _lastPositionSaveAt;
@@ -368,18 +381,12 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     });
   }
 
-  void _applyAiDetectionResult({
-    required bool detected,
-    required int nonce,
-  }) {
-    if (!mounted || nonce != _loadNonce || !detected) return;
-    final newlyDetectedInWatchMetadata =
-        !_wasInitiallyPossibleAi && !_isPossibleAi;
+  void _applyAiReason(String? reason, {required int nonce}) {
+    if (!mounted || nonce != _loadNonce || reason == _aiReason) return;
+    final isNew = reason != null && _aiReason == null;
     setState(() {
-      _isPossibleAi = true;
-      if (newlyDetectedInWatchMetadata) {
-        _startAiPillPulseForTenSeconds();
-      }
+      _aiReason = reason;
+      if (isNew) _startAiPillPulseForTenSeconds();
     });
   }
 
@@ -451,6 +458,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   }
 
   void _handlePlaybackProgress(int nonce, PlaybackProgress progress) {
+    final showedPause = _showsPause;
     if (mounted && nonce == _loadNonce) {
       _lastProgress = progress;
       final position = progress.position;
@@ -493,6 +501,13 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         _isPausedOrEnded = isPausedOrEnded;
         _syncSmallWindow();
       }
+    }
+    if (mounted && nonce == _loadNonce) {
+      _running.reported(
+        isPlaying: progress.isPlaying,
+        isWaiting: progress.isWaiting,
+      );
+      if (_showsPause != showedPause) setState(() {});
     }
 
     // Save the play position while playing, throttled to 10 seconds.
@@ -653,7 +668,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
             channelId: seed.channelId ?? current.channelId,
             description: current.description,
             tags: current.tags,
-            isPossibleAi: current.isPossibleAi,
+            isAiDeclared: current.isAiDeclared,
           );
     try {
       final played = watched.copyWith(duration: _viewTracker.duration);
@@ -675,7 +690,6 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     String? instanceHost,
     String? description,
     List<String>? tags,
-    bool? isPossibleAi,
   }) {
     final label = _platformLabel(route.platform);
     final resolvedTitle = title?.trim();
@@ -714,7 +728,6 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
 
     final effectiveDesc = description ?? _resolvedDescription;
     final effectiveTags = tags ?? _resolvedTags;
-    final effectiveAi = isPossibleAi ?? _isPossibleAi;
 
     return VideoItem(
       id: '${label.toLowerCase()}_${route.videoId.isNotEmpty ? route.videoId : route.originalUrl.hashCode}',
@@ -728,7 +741,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       description: effectiveDesc,
       tags: effectiveTags,
       source: route.platform,
-      isPossibleAi: effectiveAi,
+      isAiDeclared: _aiDeclared,
     );
   }
 
@@ -780,7 +793,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         instanceHost: null,
         description: null,
         tags: const <String>[],
-        isPeerTubeAiFlagged: false,
+        aiDeclared: null,
       );
 
   Future<_ResolvedVideoMetadata> _fetchVideoMetadata(
@@ -923,7 +936,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           instanceHost: 'twitch.tv',
           description: null,
           tags: const <String>[],
-          isPeerTubeAiFlagged: false,
+          aiDeclared: null,
         );
       }
 
@@ -946,7 +959,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           instanceHost: 'twitch.tv',
           description: null,
           tags: const <String>[],
-          isPeerTubeAiFlagged: false,
+          aiDeclared: null,
         );
       }
 
@@ -968,7 +981,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         instanceHost: 'twitch.tv',
         description: null,
         tags: const <String>[],
-        isPeerTubeAiFlagged: false,
+        aiDeclared: null,
       );
     } catch (_) {
       return fallback;
@@ -988,7 +1001,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           instanceHost: 'twitch.tv',
           description: null,
           tags: const <String>[],
-          isPeerTubeAiFlagged: false,
+          aiDeclared: null,
         );
       case TwitchRouteType.video:
         return (
@@ -999,7 +1012,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           instanceHost: 'twitch.tv',
           description: null,
           tags: const <String>[],
-          isPeerTubeAiFlagged: false,
+          aiDeclared: null,
         );
       case TwitchRouteType.clip:
         return (
@@ -1010,7 +1023,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           instanceHost: 'twitch.tv',
           description: null,
           tags: const <String>[],
-          isPeerTubeAiFlagged: false,
+          aiDeclared: null,
         );
     }
   }
@@ -1376,7 +1389,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       instanceHost: null,
       description: pickNonEmpty([mirror.description, watchHtml.description]),
       tags: mergedTags,
-      isPeerTubeAiFlagged: false,
+      aiDeclared: null,
     );
   }
 
@@ -1412,7 +1425,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
               ? resolved.description!.trim()
               : null,
           tags: resolved.tags,
-          isPeerTubeAiFlagged: false,
+          aiDeclared: null,
         );
       }
     } catch (_) {}
@@ -1425,7 +1438,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       instanceHost: 'odysee.com',
       description: null,
       tags: const <String>[],
-      isPeerTubeAiFlagged: false,
+      aiDeclared: null,
     );
   }
 
@@ -1478,7 +1491,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
               ?.toString()
               .trim();
           final tags = _parseMetadataStringList(decoded['tags']);
-          final peerTubeAi = AiContentDetector.hasPeerTubeAiUsage(decoded);
+          final peerTubeAi = AiContentDetector.declaration(decoded);
 
           if ((title != null && title.isNotEmpty) ||
               (channelHandle != null && channelHandle.isNotEmpty)) {
@@ -1495,7 +1508,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                   ? description
                   : null,
               tags: tags,
-              isPeerTubeAiFlagged: peerTubeAi,
+              aiDeclared: peerTubeAi,
             );
           }
         }
@@ -1539,7 +1552,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
               instanceHost: host,
               description: null,
               tags: const <String>[],
-              isPeerTubeAiFlagged: false,
+              aiDeclared: null,
             );
           }
         }
@@ -1554,7 +1567,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       instanceHost: host,
       description: null,
       tags: const <String>[],
-      isPeerTubeAiFlagged: false,
+      aiDeclared: null,
     );
   }
 
@@ -1572,7 +1585,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           instanceHost: 'archive.org',
           description: null,
           tags: const <String>[],
-          isPeerTubeAiFlagged: false,
+          aiDeclared: null,
         );
       }
       final identifier = uri.pathSegments[1].trim();
@@ -1594,7 +1607,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           instanceHost: 'archive.org',
           description: null,
           tags: const <String>[],
-          isPeerTubeAiFlagged: false,
+          aiDeclared: null,
         );
       }
 
@@ -1613,7 +1626,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         instanceHost: 'archive.org',
         description: description,
         tags: tags,
-        isPeerTubeAiFlagged: false,
+        aiDeclared: null,
       );
     } catch (_) {
       return (
@@ -1624,7 +1637,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         instanceHost: 'archive.org',
         description: null,
         tags: const <String>[],
-        isPeerTubeAiFlagged: false,
+        aiDeclared: null,
       );
     }
   }
@@ -1639,7 +1652,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     String? instanceHost,
     String? description,
     List<String>? tags,
-    bool isPeerTubeAiFlagged = false,
+    bool? aiDeclared,
     bool fetchRemoteIfIncomplete = true,
     bool recordHistory = true,
   }) async {
@@ -1650,7 +1663,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     var finalHost = instanceHost?.trim();
     var finalDesc = description?.trim();
     var finalTags = tags ?? const <String>[];
-    var finalPeerTubeAi = isPeerTubeAiFlagged;
+    var finalAiDeclared = aiDeclared;
 
     final shouldFetchFullWatchMeta = fetchRemoteIfIncomplete &&
         (route.platform == VideoPlatform.youtube ||
@@ -1696,9 +1709,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       if (finalTags.isEmpty && fetched.tags.isNotEmpty) {
         finalTags = fetched.tags;
       }
-      if (fetched.isPeerTubeAiFlagged) {
-        finalPeerTubeAi = true;
-      }
+      finalAiDeclared = fetched.aiDeclared ?? finalAiDeclared;
     }
 
     if (!mounted || nonce != _loadNonce) return;
@@ -1725,13 +1736,16 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       _resolvedTags = finalTags;
     }
 
-    final detectedAi = AiContentDetector.isPossibleAiMetadata(
-      title: _resolvedTitle,
-      description: _resolvedDescription,
-      tags: _resolvedTags,
-      peerTubeAiFlag: finalPeerTubeAi,
+    _aiDeclared = finalAiDeclared ?? _aiDeclared;
+    _applyAiReason(
+      AiContentDetector.reason(
+        title: _resolvedTitle,
+        description: _resolvedDescription,
+        tags: _resolvedTags,
+        declared: _aiDeclared,
+      ),
+      nonce: nonce,
     );
-    _applyAiDetectionResult(detected: detectedAi, nonce: nonce);
 
     if (!recordHistory) return;
     _historyRoute = route;
@@ -1780,7 +1794,6 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           instanceHost: instanceHost,
           description: description,
           tags: tags,
-          isPossibleAi: _isPossibleAi,
         ),
       );
     }
@@ -1976,7 +1989,6 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       instanceHost: instanceHost,
       description: description,
       tags: tags,
-      isPossibleAi: _isPossibleAi,
     );
   }
 
@@ -2083,7 +2095,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       _isUnsupportedLink = false;
       _isResolving = false;
       _isBoostedCurrentVideo = false;
-      _isPossibleAi = false;
+      _aiReason = null;
       _startAtSeconds = 0;
       _lastProgress = null;
       _lastKnownPosition = null;
@@ -2217,6 +2229,14 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       return;
     }
 
+    if (_hasStartedPlaying && _remote.isAttached) {
+      final play = !_running.isRunning;
+      if (play ? _remote.play() : _remote.pause()) {
+        setState(() => _running.tapped(play: play));
+        return;
+      }
+    }
+
     final route = _activeRoute;
     if (route != null &&
         route.platform == VideoPlatform.youtube &&
@@ -2306,10 +2326,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         (reuseLoadedMeta ? _resolvedDescription : null);
     final initialTags = matchingSeed?.tags ??
         (reuseLoadedMeta ? _resolvedTags : const <String>[]);
-    final seededPossibleAi =
-        (matchingSeed != null &&
-            AiContentDetector.isPossibleAiItem(matchingSeed)) ||
-        (reuseLoadedMeta && _isPossibleAi);
+    final seededAiReason = matchingSeed != null
+        ? AiContentDetector.reasonFor(matchingSeed)
+        : (reuseLoadedMeta ? _aiReason : null);
+    _aiDeclared =
+        matchingSeed?.isAiDeclared ?? (reuseLoadedMeta ? _aiDeclared : null);
 
     _stopAiPillPulse();
 
@@ -2326,6 +2347,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     _isPausedOrEnded = false;
     _stallWatch.reset();
     _wasPlaying = false;
+    _running.reset();
     _lastPositionSaveAt = null;
     _lastSavedPosition = null;
     _lastProgress = null;
@@ -2357,8 +2379,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       _resolvedInstanceHost = initialHost;
       _resolvedDescription = initialDescription;
       _resolvedTags = initialTags;
-      _wasInitiallyPossibleAi = seededPossibleAi;
-      _isPossibleAi = seededPossibleAi;
+      _aiReason = seededAiReason;
       _restrictionTitle = null;
       _restrictionMessage = null;
       _restrictionUrl = null;
@@ -2701,7 +2722,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     String? thumbUrl = _resolvedThumbnailUrl;
     String? description = _resolvedDescription;
     List<String> tags = _resolvedTags;
-    bool isPeerTubeAiFlagged = false;
+    bool? aiDeclared;
 
     try {
       final apiUri = Uri.https(instanceHost, '/api/v1/videos/$videoId');
@@ -2747,7 +2768,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                 description;
         final parsedTags = _parseMetadataStringList(data['tags']);
         if (parsedTags.isNotEmpty) tags = parsedTags;
-        isPeerTubeAiFlagged = AiContentDetector.hasPeerTubeAiUsage(data);
+        aiDeclared = AiContentDetector.declaration(data);
 
         String? streamUrl;
 
@@ -2798,7 +2819,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                 : instanceHost,
             description: description,
             tags: tags,
-            isPeerTubeAiFlagged: isPeerTubeAiFlagged,
+            aiDeclared: aiDeclared,
             fetchRemoteIfIncomplete: false,
           );
           if (mounted && nonce == _loadNonce) setState(() {});
@@ -2829,7 +2850,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           : instanceHost,
       description: description,
       tags: tags,
-      isPeerTubeAiFlagged: isPeerTubeAiFlagged,
+      aiDeclared: aiDeclared,
       fetchRemoteIfIncomplete: false,
     );
     if (mounted && nonce == _loadNonce) setState(() {});
@@ -2980,12 +3001,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           return Align(
             alignment: Alignment.centerLeft,
             child: InkWell(
-              onTap: () => PlaybackRestrictionOverlay.openExternalUrl(
-                context,
-                AiContentDetector.c2paVerifyUrl,
-                fallbackCopiedMessage:
-                    'C2PA verify link copied — paste in your browser: ${AiContentDetector.c2paVerifyUrl}',
-              ),
+              onTap: () => showAiReason(context, _aiReason!),
               borderRadius: BorderRadius.circular(999),
               child: Container(
                 padding: const EdgeInsets.symmetric(
@@ -3031,7 +3047,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                     ),
                     SizedBox(width: 8),
                     Text(
-                      'Verify C2PA',
+                      'Why?',
                       style: TextStyle(
                         color: Colors.amberAccent,
                         fontSize: 11.5,
@@ -3135,7 +3151,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
             _archiveEmbedUrl = null;
             _pendingFallbackPeerTubeEmbedUrl = null;
             _pendingFallbackArchiveEmbedUrl = null;
-            _isPossibleAi = false;
+            _aiReason = null;
             _stopAiPillPulse();
           });
         },
@@ -3181,6 +3197,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         captionLanguage: widget.library?.captionLanguageOverride,
         startAtSeconds: _startAtSeconds,
         onPlaybackProgress: onProgress,
+        remote: _remote,
       );
     }
 
@@ -3314,6 +3331,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         onCaptionsMissing: () => _handleCaptionsMissing(nonce),
         captionLanguage: widget.library?.captionLanguageOverride,
         onPlaybackProgress: onProgress,
+        remote: _remote,
       );
     }
 
@@ -3329,6 +3347,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         captionsOn: _areCaptionsOn,
         captionLanguage: widget.library?.captionLanguageOverride,
         onPlaybackProgress: onProgress,
+        remote: _remote,
       );
     }
 
@@ -3513,7 +3532,35 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     );
   }
 
-  Widget _buildShareButton() {
+  /// With no room for the word, the icon alone, as wide as the bookmark above.
+  Widget _buildShareButton({required bool showLabel}) {
+    final style = OutlinedButton.styleFrom(
+      visualDensity: VisualDensity.compact,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      padding: showLabel
+          ? const EdgeInsets.symmetric(horizontal: 10, vertical: 6)
+          : EdgeInsets.zero,
+      minimumSize: showLabel ? null : const Size(44, 40),
+      side: const BorderSide(color: Colors.white24),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+    );
+    if (!showLabel) {
+      return Tooltip(
+        message: 'Share',
+        child: SizedBox(
+          width: 44,
+          child: OutlinedButton(
+            onPressed: _shareCurrentVideo,
+            style: style,
+            child: const Icon(
+              Icons.share_rounded,
+              color: Colors.amber,
+              size: 17,
+            ),
+          ),
+        ),
+      );
+    }
     return OutlinedButton.icon(
       onPressed: _shareCurrentVideo,
       icon: const Icon(Icons.share_rounded, color: Colors.amber, size: 15),
@@ -3525,13 +3572,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           fontWeight: FontWeight.w600,
         ),
       ),
-      style: OutlinedButton.styleFrom(
-        visualDensity: VisualDensity.compact,
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        side: const BorderSide(color: Colors.white24),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-      ),
+      style: style,
     );
   }
 
@@ -3626,6 +3667,12 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     final showPlayLabel = isLoaded &&
         !(_activeRoute?.platform == VideoPlatform.odysee &&
             (kIsWeb || _isPlaying));
+    final showsPause = isLoaded && _showsPause;
+    final primaryLabel =
+        showsPause ? 'Pause' : (showPlayLabel ? 'Play' : 'Load');
+    final primaryIcon = showsPause
+        ? Icons.pause_rounded
+        : (showPlayLabel ? Icons.play_arrow_rounded : Icons.download_rounded);
     final parsedCurrent =
         currentText.isNotEmpty ? PlayerRouter.parseUrl(currentText) : null;
     final checkUrl = parsedCurrent?.originalUrl ?? '';
@@ -3748,33 +3795,40 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                     ),
                     child: Row(
                       children: [
-                        ElevatedButton.icon(
-                          onPressed: _handlePrimaryAction,
-                          icon: Icon(
-                            showPlayLabel
-                                ? Icons.play_arrow_rounded
-                                : Icons.download_rounded,
-                            color: Colors.black,
-                            size: 19,
-                          ),
-                          label: Text(
-                            showPlayLabel ? 'Play' : 'Load',
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 13,
-                            ),
-                          ),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.amber,
-                            foregroundColor: Colors.black,
-                            minimumSize: const Size(0, 38),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 8,
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                            ),
+                        // The button shrinks when the icons need the room.
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: ElevatedButton.icon(
+                                onPressed: _handlePrimaryAction,
+                                icon: Icon(
+                                  primaryIcon,
+                                  color: Colors.black,
+                                  size: 19,
+                                ),
+                                label: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    primaryLabel,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                ),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.amber,
+                                  foregroundColor: Colors.black,
+                                  minimumSize: const Size(0, 38),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 8,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                ),
+                              ),
                           ),
                         ),
                         const SizedBox(width: 8),
@@ -3786,7 +3840,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                         _buildFitFillButton(compact: true),
                         const SizedBox(width: 6),
                         _buildExpandShrinkButton(compact: true),
-                        const Spacer(),
+                        const SizedBox(width: 6),
                         if (widget.library != null) ...[
                           Tooltip(
                             message: isFavoriteChannel
@@ -3877,7 +3931,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                       ],
                     ),
                   ),
-                if (!isStageOnly && !isExpanded && _isPossibleAi)
+                if (!isStageOnly && !isExpanded && _aiReason != null)
                   _buildAiDisclosureBar(),
                 if (!isStageOnly && !isExpanded)
                   Expanded(
@@ -3943,42 +3997,44 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                           const SizedBox(height: 10),
                           Row(
                             children: [
-                              // Shrinks when the icons need the room.
-                              Flexible(
-                                child: SizedBox(
-                                  width:
-                                      (constraints.maxWidth / 3).clamp(
-                                    0.0,
-                                    160.0,
-                                  ),
-                                  height: 42,
-                                  child: ElevatedButton.icon(
-                                    onPressed: _handlePrimaryAction,
-                                    icon: Icon(
-                                      showPlayLabel
-                                          ? Icons.play_arrow_rounded
-                                          : Icons.download_rounded,
-                                      color: Colors.black,
-                                      size: isLoaded ? 22 : 20,
+                              // Play keeps to the left and the icons to the
+                              // right. Play shrinks when they need the room.
+                              Expanded(
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: SizedBox(
+                                    width:
+                                        (constraints.maxWidth / 3).clamp(
+                                      0.0,
+                                      160.0,
                                     ),
-                                    label: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      child: Text(
-                                        showPlayLabel ? 'Play' : 'Load',
-                                        style: const TextStyle(
-                                          fontWeight: FontWeight.w700,
+                                    height: 42,
+                                    child: ElevatedButton.icon(
+                                      onPressed: _handlePrimaryAction,
+                                      icon: Icon(
+                                        primaryIcon,
+                                        color: Colors.black,
+                                        size: isLoaded ? 22 : 20,
+                                      ),
+                                      label: FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        child: Text(
+                                          primaryLabel,
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.w700,
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: Colors.amber,
-                                      foregroundColor: Colors.black,
-                                      minimumSize: const Size(0, 42),
-                                      padding: const EdgeInsets.symmetric(
-                                        vertical: 10,
-                                      ),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(10),
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: Colors.amber,
+                                        foregroundColor: Colors.black,
+                                        minimumSize: const Size(0, 42),
+                                        padding: const EdgeInsets.symmetric(
+                                          vertical: 10,
+                                        ),
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.circular(10),
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -4127,96 +4183,117 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                           ),
                           if (widget.library != null && _activeRoute != null) ...[
                             const SizedBox(height: 10),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 6,
+                            // Always one line: the buttons shrink before one of
+                            // them would fall to the next line.
+                            Row(
                               children: [
-                                OutlinedButton(
-                                  onPressed: _handleMoreMyKindCurrentVideo,
-                                  style: OutlinedButton.styleFrom(
-                                    visualDensity: VisualDensity.compact,
-                                    tapTargetSize:
-                                        MaterialTapTargetSize.shrinkWrap,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 6,
-                                    ),
-                                    backgroundColor: _isBoostedCurrentVideo
-                                        ? Colors.amber.withValues(alpha: 0.16)
-                                        : Colors.transparent,
-                                    side: BorderSide(
-                                      color: _isBoostedCurrentVideo
-                                          ? Colors.amber
-                                          : Colors.white24,
-                                    ),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
-                                  ),
-                                  child: Text(
-                                    '👍 More My Kind',
-                                    style: TextStyle(
-                                      color: _isBoostedCurrentVideo
-                                          ? Colors.amber
-                                          : Colors.white70,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600,
+                                Expanded(
+                                  child: Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      alignment: Alignment.centerLeft,
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          OutlinedButton(
+                                            onPressed: _handleMoreMyKindCurrentVideo,
+                                            style: OutlinedButton.styleFrom(
+                                              visualDensity: VisualDensity.compact,
+                                              tapTargetSize:
+                                                  MaterialTapTargetSize.shrinkWrap,
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 10,
+                                                vertical: 6,
+                                              ),
+                                              backgroundColor: _isBoostedCurrentVideo
+                                                  ? Colors.amber.withValues(alpha: 0.16)
+                                                  : Colors.transparent,
+                                              side: BorderSide(
+                                                color: _isBoostedCurrentVideo
+                                                    ? Colors.amber
+                                                    : Colors.white24,
+                                              ),
+                                              shape: RoundedRectangleBorder(
+                                                borderRadius: BorderRadius.circular(8),
+                                              ),
+                                            ),
+                                            child: Text(
+                                              '👍 More My Kind',
+                                              style: TextStyle(
+                                                color: _isBoostedCurrentVideo
+                                                    ? Colors.amber
+                                                    : Colors.white70,
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          OutlinedButton(
+                                            onPressed: _handleDontLikeCurrentVideo,
+                                            style: OutlinedButton.styleFrom(
+                                              visualDensity: VisualDensity.compact,
+                                              tapTargetSize:
+                                                  MaterialTapTargetSize.shrinkWrap,
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 10,
+                                                vertical: 6,
+                                              ),
+                                              side: const BorderSide(
+                                                color: Colors.white24,
+                                              ),
+                                              shape: RoundedRectangleBorder(
+                                                borderRadius: BorderRadius.circular(8),
+                                              ),
+                                            ),
+                                            child: const Text(
+                                              "👎 Don't Like",
+                                              style: TextStyle(
+                                                color: Colors.white70,
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          OutlinedButton(
+                                            onPressed: _handleNotTodayCurrentVideo,
+                                            style: OutlinedButton.styleFrom(
+                                              visualDensity: VisualDensity.compact,
+                                              tapTargetSize:
+                                                  MaterialTapTargetSize.shrinkWrap,
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 10,
+                                                vertical: 6,
+                                              ),
+                                              side: const BorderSide(
+                                                color: Colors.white24,
+                                              ),
+                                              shape: RoundedRectangleBorder(
+                                                borderRadius: BorderRadius.circular(8),
+                                              ),
+                                            ),
+                                            child: const Text(
+                                              '👋 Not Today',
+                                              style: TextStyle(
+                                                color: Colors.white70,
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                                     ),
                                   ),
                                 ),
-                                OutlinedButton(
-                                  onPressed: _handleDontLikeCurrentVideo,
-                                  style: OutlinedButton.styleFrom(
-                                    visualDensity: VisualDensity.compact,
-                                    tapTargetSize:
-                                        MaterialTapTargetSize.shrinkWrap,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 6,
-                                    ),
-                                    side: const BorderSide(
-                                      color: Colors.white24,
-                                    ),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
+                                if (_shareUrl != null) ...[
+                                  const SizedBox(width: 6),
+                                  _buildShareButton(
+                                    showLabel: showBookmarkLabel,
                                   ),
-                                  child: const Text(
-                                    "👎 Don't Like",
-                                    style: TextStyle(
-                                      color: Colors.white70,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                                OutlinedButton(
-                                  onPressed: _handleNotTodayCurrentVideo,
-                                  style: OutlinedButton.styleFrom(
-                                    visualDensity: VisualDensity.compact,
-                                    tapTargetSize:
-                                        MaterialTapTargetSize.shrinkWrap,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 6,
-                                    ),
-                                    side: const BorderSide(
-                                      color: Colors.white24,
-                                    ),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
-                                  ),
-                                  child: const Text(
-                                    '👋 Not Today',
-                                    style: TextStyle(
-                                      color: Colors.white70,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                                if (_shareUrl != null) _buildShareButton(),
+                                ],
                               ],
                             ),
                           ],
@@ -4242,6 +4319,9 @@ class _IsolatedPeerTubeEmbedPlayer extends StatefulWidget {
   final String? captionLanguage;
   final PlaybackProgressCallback? onPlaybackProgress;
 
+  /// Web build: lets the yellow button pause the video and go on.
+  final PlaybackRemote? remote;
+
   const _IsolatedPeerTubeEmbedPlayer({
     super.key,
     required this.embedUrl,
@@ -4251,6 +4331,7 @@ class _IsolatedPeerTubeEmbedPlayer extends StatefulWidget {
     this.captionsOn = true,
     this.captionLanguage,
     this.onPlaybackProgress,
+    this.remote,
   });
 
   @override
@@ -4279,6 +4360,7 @@ class _IsolatedPeerTubeEmbedPlayerState
   @override
   void initState() {
     super.initState();
+    widget.remote?.attach(this, _obeyButton);
     if (kIsWeb) {
       final uri = Uri.tryParse(widget.embedUrl);
       _isLoading = false;
@@ -4421,6 +4503,20 @@ class _IsolatedPeerTubeEmbedPlayerState
         ),
       );
     } catch (_) {}
+  }
+
+  bool _obeyButton(bool play) {
+    if (!mounted || _isRestricted || !_isPlayerReady) return false;
+    if (!kIsWeb) {
+      final controller = _controller;
+      if (controller == null) return false;
+      unawaited(
+        controller.runJavaScript(pageVideoPlayJs(play: play)).catchError((_) {}),
+      );
+      return true;
+    }
+    _sendWebMessage(peerTubePlayRequest(play: play));
+    return true;
   }
 
   void _sendWebMessage(String message) {
@@ -4635,6 +4731,7 @@ class _IsolatedPeerTubeEmbedPlayerState
 
   @override
   void dispose() {
+    widget.remote?.detach(this);
     _loadWatchdog?.cancel();
     _clearSession();
     super.dispose();

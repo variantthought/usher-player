@@ -303,6 +303,49 @@ void main() {
     );
 
     testWidgets(
+      'Make Room: only a card really seen, then scrolled past, is counted',
+      (tester) async {
+        final tracking = _TrackingStore();
+        await _saveIntoStore(tracking, LastFeedData(cards: [
+          for (var i = 0; i < 8; i++)
+            LastFeedCard(
+              video: _savedVideo('s$i', 'Saved clip $i', 'Saved Chan $i'),
+              reason: const FeedReason(FeedReasonKind.bookmark, detail: 'cars'),
+            ),
+        ]));
+        final library = _TestLibrary(store: tracking.store);
+        tester.view.physicalSize = const Size(400, 700);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        bool isPassed(int i) => library.wasGiven(
+              LocalRecommendationService.videoIdentityKeys(
+                _savedVideo('s$i', '', ''),
+              ),
+            );
+
+        final completer = Completer<http.Response>();
+        await _pumpWithCompleter(tester, _screen(library), completer);
+        for (var i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        // Seen, but he has not scrolled yet.
+        expect(isPassed(0), isFalse);
+
+        final list = find.byType(ListView).first;
+        await tester.drag(list, const Offset(0, -1500));
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(isPassed(0), isTrue);
+        // Passed too fast, or not reached.
+        expect(isPassed(3), isFalse);
+        expect(isPassed(7), isFalse);
+
+        await _answerAndDrain(tester, completer);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(seconds: 3));
+      },
+    );
+
+    testWidgets(
       '2. at the top, new cards replace the saved ones',
       (tester) async {
         final tracking = _TrackingStore();

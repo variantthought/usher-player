@@ -53,7 +53,18 @@ enum FeedReasonKind {
   /// A subject close to one of the user's own.
   related,
   popular,
-  fresh,
+  fresh;
+
+  /// "Make Room", JP's rule of 2026-12-31: how many days a card that the user
+  /// passes by keeps its place. Only days on which he passed it count. Null for
+  /// random cards, which have their own rule (No Repeat Cards).
+  int? get daysInPlace => switch (this) {
+        favorite => 7,
+        moreMyKind => 4,
+        history => 3,
+        bookmark || related => 1,
+        popular || fresh => null,
+      };
 }
 
 /// Why a card is in the Feed.

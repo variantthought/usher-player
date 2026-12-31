@@ -121,8 +121,8 @@ const List<InfoSection> _help = [
     '- **An ad plays on YouTube:** it comes from YouTube. Usher adds no ads of its own and does not block YouTube’s.',
     '- **A source is missing from the Feed:** it may not be answering. Tap the warning line to try again. Library > Preferences > Source Health shows the reason.',
   ]),
-  InfoSection('About the “Possible AI” label', [
-    'This label is a guess from the information that comes with the video. It is not proof, and a video without the label may still be made with AI.',
+  InfoSection('About the “Possible AI content” label', [
+    'Tap the label to see why it is there. Sometimes the creator said so on the site. Otherwise it is a guess from the title, the tags or the description. It is not proof, and a video without the label may still be made with AI.',
   ]),
 ];
 
@@ -137,7 +137,7 @@ const List<InfoSection> _proCon = [
       'No account needed',
       'Your history and tastes stay on your device',
       'One switch hides Shorts',
-      'A “Possible AI” label (a guess, not proof)',
+      'A “Possible AI content” label (a guess, not proof)',
       'Old films from the Archive beside today’s videos',
       'Open source, with a backup you can copy and take away',
       'A web version with nothing to install',
