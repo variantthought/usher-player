@@ -153,6 +153,10 @@ class LocalLibrary {
   static const int _maxTopicEntries = 50;
   static const int _maxFeedMemoryEntries = 3000;
   static const int _maxRandomSeenEntries = 5000;
+
+  /// The same 3 days as [FeedReasonKind.history] gives its cards.
+  static const int _historyDays = 3;
+  static const int _maxFeedDays = 10;
   static const int _maxHealthLines = 100;
 
   /// How long the "All" Feed remembers showing a video. Such a video is not
@@ -206,6 +210,17 @@ class LocalLibrary {
   /// Random videos the user has seen in the Feed, by identity key, with the
   /// time. Unlike [_feedMemory] it does not end after 30 days.
   final Map<String, int> _randomSeen = {};
+
+  /// Cards of the user's preferences that he passed by: the number of days he
+  /// did, and the last of these days.
+  final Map<String, List<int>> _passed = {};
+
+  /// The last days on which the user went through the Feed.
+  final List<int> _feedDays = [];
+
+  /// Today. Tests set another one.
+  @visibleForTesting
+  DateTime Function() clock = DateTime.now;
 
   /// "Not Today": videos kept out of the Feed on [_notTodayDate] only.
   final Set<String> _notToday = {};
@@ -406,6 +421,8 @@ class LocalLibrary {
       _explicitInteractionCount = 0;
       _feedMemory.clear();
       _randomSeen.clear();
+      _passed.clear();
+      _feedDays.clear();
       _notToday.clear();
       _notFinished = [];
       _playedAt.clear();
@@ -587,6 +604,24 @@ class LocalLibrary {
             ? _parseNumbers(decoded['randomSeen'])
             : _feedMemory,
       );
+
+    _passed.clear();
+    final rawPassed = decoded['passed'];
+    if (rawPassed is Map) {
+      for (final MapEntry(:key, :value) in rawPassed.entries) {
+        if (value case [final num days, final num last]) {
+          _passed[key.toString()] = [days.toInt(), last.toInt()];
+        }
+      }
+    }
+    final rawDays = decoded['feedDays'];
+    _feedDays
+      ..clear()
+      ..addAll([
+        if (rawDays is List)
+          for (final day in rawDays)
+            if (day is num) day.toInt(),
+      ]);
   }
 
   Future<void> _persist() async {
@@ -1024,6 +1059,20 @@ class LocalLibrary {
     return age < const Duration(hours: 24).inMilliseconds;
   }
 
+  /// Whether the topic of a watched video may still bring cards: for 24 hours,
+  /// then until the user has gone through the Feed on [_historyDays] other
+  /// days. Days without Usher do not count.
+  bool isHistoryOpen(VideoItem item) {
+    if (wasWatchedToday(item, now: clock())) return true;
+    final at = _playedAt[item.originalUrl.trim()];
+    if (at == null || _feedDays.isEmpty) return false;
+    final watched = _dayOf(DateTime.fromMillisecondsSinceEpoch(at));
+    if (watched < _feedDays.first) return false;
+    final today = _dayOf(clock());
+    return _feedDays.where((d) => d > watched && d < today).length <
+        _historyDays;
+  }
+
   /// Cards already shown for a history topic. A newly watched video on the
   /// same topic starts again at 0.
   int historyCardsShown(Set<String> watchedUrls) => watchedUrls.isEmpty
@@ -1089,6 +1138,8 @@ class LocalLibrary {
     _historyCards.clear();
     _feedMemory.clear();
     _randomSeen.clear();
+    _passed.clear();
+    _feedDays.clear();
     await clearLastFeed();
     await clearLastPosition();
     await _persist();
@@ -1134,6 +1185,74 @@ class LocalLibrary {
       _randomSeen[key] = time;
     }
   }
+
+  /// The number of the day in the user's own time.
+  static int _dayOf(DateTime time) =>
+      DateTime.utc(time.year, time.month, time.day).millisecondsSinceEpoch ~/
+      Duration.millisecondsPerDay;
+
+  List<int>? _passedEntry(Set<String> keys) {
+    List<int>? found;
+    for (final key in keys) {
+      final entry = _passed[key];
+      if (entry != null && (found == null || entry[0] > found[0])) {
+        found = entry;
+      }
+    }
+    return found;
+  }
+
+  void _setPassed(Set<String> keys, List<int> entry) {
+    // A video ID covers all URL variants, so URLs are kept only without one.
+    final ids = keys.where((k) => !k.startsWith('url:')).toList();
+    for (final key in ids.isEmpty ? keys : ids) {
+      // Again at the end: the oldest are the first to be forgotten.
+      _passed.remove(key);
+      _passed[key] = entry;
+    }
+  }
+
+  /// The user saw this card of his preferences and scrolled on. Several times
+  /// on one day count once. Saved with [saveFeedMemory].
+  void markPassed(Set<String> keys) {
+    if (keys.isEmpty) return;
+    final today = _dayOf(clock());
+    if (_feedDays.isEmpty || _feedDays.last != today) {
+      _feedDays.add(today);
+      if (_feedDays.length > _maxFeedDays) _feedDays.removeAt(0);
+    }
+    final entry = _passedEntry(keys);
+    if (entry != null && entry[0] > 0 && entry[1] == today) return;
+    _setPassed(keys, [(entry?[0] ?? 0) + 1, today]);
+  }
+
+  /// Whether this card has had its [days] and makes room for another. It keeps
+  /// its place until the end of the last day.
+  bool hasMadeRoom(Set<String> keys, int? days) {
+    if (days == null || _passed.isEmpty) return false;
+    final entry = _passedEntry(keys);
+    if (entry == null) return false;
+    final isToday = entry[1] == _dayOf(clock());
+    return entry[0] - (isToday && entry[0] > 0 ? 1 : 0) >= days;
+  }
+
+  /// The user chose this video after all, so its days start again.
+  void forgetPassed(Set<String> keys) {
+    if (_passedEntry(keys) == null) return;
+    keys.forEach(_passed.remove);
+    _setPassed(keys, [0, _dayOf(clock())]);
+  }
+
+  /// Remembers a card given for a history topic, which gives 2 in all. False
+  /// when it was already given.
+  bool noteHistoryCard(Set<String> keys) {
+    if (_passedEntry(keys) != null) return false;
+    _setPassed(keys, [0, _dayOf(clock())]);
+    return true;
+  }
+
+  /// Whether this card had a place in an earlier Feed as a preference.
+  bool wasGiven(Set<String> keys) => _passedEntry(keys) != null;
 
   bool wasShownInFeed(Set<String> keys, {DateTime? now}) =>
       lastShownInFeed(keys, now: now) != null;
@@ -1200,6 +1319,10 @@ class LocalLibrary {
     if (oldRandom > 0) {
       _randomSeen.keys.take(oldRandom).toList().forEach(_randomSeen.remove);
     }
+    final oldPassed = _passed.length - _maxRandomSeenEntries;
+    if (oldPassed > 0) {
+      _passed.keys.take(oldPassed).toList().forEach(_passed.remove);
+    }
     await _persist();
   }
 
@@ -1259,6 +1382,8 @@ class LocalLibrary {
       if (includeFeedMemory) ...{
         'feedMemory': _feedMemory,
         'randomSeen': _randomSeen,
+        'passed': _passed,
+        'feedDays': _feedDays,
         'playedAt': _playedAt,
         'historyCards': _historyCards,
         if (_notToday.isNotEmpty)
