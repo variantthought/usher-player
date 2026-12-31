@@ -83,6 +83,30 @@ void main() {
     );
 
     testWidgets(
+      'the fit / zoom / fill mode cycles on tap',
+      (tester) async {
+        await tester.pumpWidget(_player(tester, 850));
+        await tester.pump(const Duration(milliseconds: 200));
+        await tester.pump(const Duration(milliseconds: 200));
+
+        expect(find.byTooltip('Fit mode — switch to Zoom'), findsOneWidget);
+
+        await tester.tap(find.byTooltip('Fit mode — switch to Zoom'));
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(find.byTooltip('Zoom mode — switch to Fill'), findsOneWidget);
+
+        await tester.tap(find.byTooltip('Zoom mode — switch to Fill'));
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(find.byTooltip('Fill mode — switch to Fit (black bars)'),
+            findsOneWidget);
+
+        await tester.tap(find.byTooltip('Fill mode — switch to Fit (black bars)'));
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(find.byTooltip('Fit mode — switch to Zoom'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
       'the small button of the enlarged player does not change',
       (tester) async {
         await tester.pumpWidget(_player(tester, 850));

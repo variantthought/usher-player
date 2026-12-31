@@ -29,6 +29,7 @@ import '../widgets/privacy_odysee_player.dart';
 import '../widgets/privacy_twitch_player.dart';
 import '../widgets/privacy_yt_player.dart';
 import '../widgets/usher_network_thumbnail.dart';
+import '../widgets/fit_mode.dart';
 import '../widgets/web_edition_label.dart';
 import '../widgets/web_full_tab_close_button.dart';
 import '../widgets/web_iframe_view.dart';
@@ -134,7 +135,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   int _loadNonce = 0;
   bool? _isImmersiveUi;
   bool _isPipSupported = false;
-  bool _isFillMode = false;
+  /// How the video is fitted into the display area: fit (black bars possible),
+  /// zoom (enlarged a little, small strip cut off) or fill (enlarged as much
+  /// as needed, more cropped at the edges).
+  FitMode _fitMode = FitMode.fit;
   bool _isExpandedStage = false;
 
   /// Web only: the browser gave Usher the whole screen.
@@ -161,10 +165,21 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   bool _hasStartedPlaying = false;
   ParsedVideoRoute? _historyRoute;
 
-  BoxFit get _videoBoxFit => _isFillMode ? BoxFit.cover : BoxFit.contain;
+  /// BoxFit for the thumbnail and anything that only knows contain/cover:
+  /// fit keeps black bars, zoom and fill both cover.
+  BoxFit get _videoBoxFit =>
+      _fitMode == FitMode.fit ? BoxFit.contain : BoxFit.cover;
 
+  /// Cycles through fit, zoom and fill. Changing the mode never reloads or
+  /// restarts the video.
   void _toggleFitMode() {
-    setState(() => _isFillMode = !_isFillMode);
+    setState(() {
+      _fitMode = switch (_fitMode) {
+        FitMode.fit => FitMode.zoom,
+        FitMode.zoom => FitMode.fill,
+        FitMode.fill => FitMode.fit,
+      };
+    });
   }
 
   void _toggleExpandedStage() {
@@ -2902,7 +2917,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       return PrivacyYtPlayer(
         key: _ytPlayerKey,
         videoId: route.videoId,
-        fit: _videoBoxFit,
+        fit: _fitMode,
         autoCaptions: _areCaptionsOn,
         captionLanguage: widget.library?.captionLanguageOverride,
         onPlaybackProgress: onProgress,
@@ -2917,7 +2932,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         claimName: route.claimName!,
         claimId: route.claimId!,
         originalUrl: route.originalUrl,
-        fit: _videoBoxFit,
+        fit: _fitMode,
         onPlaybackProgress: onProgress,
       );
     }
@@ -2997,7 +3012,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         routeType: route.twitchType ?? TwitchRouteType.channel,
         mediaId: route.videoId,
         originalUrl: route.originalUrl,
-        fit: _videoBoxFit,
+        fit: _fitMode,
         onPlaybackProgress: onProgress,
       );
     }
@@ -3033,7 +3048,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         // plays the stream URL directly.
         originalUrl: _loadedSeedItem?.originalUrl ?? route.originalUrl,
         onFallbackRequested: fallbackHandler,
-        fit: _videoBoxFit,
+        fit: _fitMode,
         autoCaptions: _areCaptionsOn,
         onCaptionsMissing: () => _handleCaptionsMissing(nonce),
         captionLanguage: widget.library?.captionLanguageOverride,
@@ -3049,7 +3064,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         embedUrl: _peerTubeEmbedUrl!,
         originalUrl: route.originalUrl,
         instanceHost: host,
-        fit: _videoBoxFit,
+        fit: _fitMode,
         captionsOn: _areCaptionsOn,
         captionLanguage: widget.library?.captionLanguageOverride,
         onPlaybackProgress: onProgress,
@@ -3063,7 +3078,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         originalUrl: route.originalUrl,
         onStartOver: () =>
             _loadUrl(route.originalUrl, seedItem: _loadedSeedItem),
-        fit: _videoBoxFit,
+        fit: _fitMode,
         captionsOn: _areCaptionsOn,
         captionLanguage: widget.library?.captionLanguageOverride,
         onPlaybackProgress: onProgress,
@@ -3254,8 +3269,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   }
 
   Widget _buildFitFillButton({bool compact = false}) {
-    final tooltip =
-        _isFillMode ? 'Fill mode — switch to Fit (black bars)' : 'Fit mode — switch to Fill (zoom)';
+    final tooltip = switch (_fitMode) {
+      FitMode.fit => 'Fit mode — switch to Zoom',
+      FitMode.zoom => 'Zoom mode — switch to Fill',
+      FitMode.fill => 'Fill mode — switch to Fit (black bars)',
+    };
     return Tooltip(
       message: tooltip,
       child: SizedBox(
@@ -3265,19 +3283,23 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           onPressed: _toggleFitMode,
           style: OutlinedButton.styleFrom(
             padding: EdgeInsets.zero,
-            backgroundColor: _isFillMode
-                ? Colors.amber.withValues(alpha: 0.16)
-                : const Color(0xFF141414),
+            backgroundColor: _fitMode == FitMode.fit
+                ? const Color(0xFF141414)
+                : Colors.amber.withValues(alpha: 0.16),
             side: BorderSide(
-              color: _isFillMode ? Colors.amber : Colors.white24,
+              color: _fitMode == FitMode.fit ? Colors.white24 : Colors.amber,
             ),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(10),
             ),
           ),
           child: Icon(
-            _isFillMode ? Icons.crop_free : Icons.fit_screen,
-            color: _isFillMode ? Colors.amber : Colors.white70,
+            switch (_fitMode) {
+              FitMode.fit => Icons.fit_screen,
+              FitMode.zoom => Icons.zoom_in,
+              FitMode.fill => Icons.crop_free,
+            },
+            color: _fitMode == FitMode.fit ? Colors.white70 : Colors.amber,
             size: compact ? 19 : 21,
           ),
         ),
@@ -3945,7 +3967,7 @@ class _IsolatedPeerTubeEmbedPlayer extends StatefulWidget {
   final String embedUrl;
   final String originalUrl;
   final String instanceHost;
-  final BoxFit fit;
+  final FitMode fit;
   final bool captionsOn;
   final String? captionLanguage;
   final PlaybackProgressCallback? onPlaybackProgress;
@@ -3955,7 +3977,7 @@ class _IsolatedPeerTubeEmbedPlayer extends StatefulWidget {
     required this.embedUrl,
     required this.originalUrl,
     required this.instanceHost,
-    this.fit = BoxFit.contain,
+    this.fit = FitMode.fit,
     this.captionsOn = true,
     this.captionLanguage,
     this.onPlaybackProgress,
@@ -4400,7 +4422,7 @@ class _IsolatedPeerTubeEmbedPlayerState
 class _IsolatedArchiveEmbedPlayer extends StatefulWidget {
   final String embedUrl;
   final String originalUrl;
-  final BoxFit fit;
+  final FitMode fit;
   final bool captionsOn;
   final String? captionLanguage;
   final PlaybackProgressCallback? onPlaybackProgress;
@@ -4413,7 +4435,7 @@ class _IsolatedArchiveEmbedPlayer extends StatefulWidget {
     required this.embedUrl,
     required this.originalUrl,
     required this.onStartOver,
-    this.fit = BoxFit.contain,
+    this.fit = FitMode.fit,
     this.captionsOn = true,
     this.captionLanguage,
     this.onPlaybackProgress,

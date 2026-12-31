@@ -7,11 +7,12 @@ import '../../core/services/caption_language.dart';
 import '../../core/services/real_view_tracker.dart';
 import 'android_webview_config.dart';
 import 'playback_restriction_overlay.dart';
+import 'fit_mode.dart';
 import 'web_iframe_view.dart';
 
 class PrivacyYtPlayer extends StatefulWidget {
   final String videoId;
-  final BoxFit fit;
+  final FitMode fit;
   final bool autoCaptions;
 
   /// Caption language code, or null to follow the device language.
@@ -21,7 +22,7 @@ class PrivacyYtPlayer extends StatefulWidget {
   const PrivacyYtPlayer({
     super.key,
     required this.videoId,
-    this.fit = BoxFit.contain,
+    this.fit = FitMode.fit,
     this.autoCaptions = true,
     this.captionLanguage,
     this.onPlaybackProgress,
@@ -178,19 +179,8 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
 
   Future<void> _applyMobileFitMode() async {
     if (kIsWeb || _controller == null) return;
-    final isCover = widget.fit == BoxFit.cover;
-    final js = isCover
-        ? r'''
-            (function() {
-              var f = document.getElementById('usher-yt-frame');
-              if (f) {
-                f.style.objectFit = 'cover';
-                f.style.transformOrigin = 'center center';
-                f.style.transform = 'scale(1.34)';
-              }
-            })();
-          '''
-        : r'''
+    final js = switch (widget.fit) {
+      FitMode.fit => r'''
             (function() {
               var f = document.getElementById('usher-yt-frame');
               if (f) {
@@ -199,7 +189,28 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
                 f.style.transform = 'none';
               }
             })();
-          ''';
+          ''',
+      FitMode.zoom => r'''
+            (function() {
+              var f = document.getElementById('usher-yt-frame');
+              if (f) {
+                f.style.objectFit = 'cover';
+                f.style.transformOrigin = 'center center';
+                f.style.transform = 'scale(1.11)';
+              }
+            })();
+          ''',
+      FitMode.fill => r'''
+            (function() {
+              var f = document.getElementById('usher-yt-frame');
+              if (f) {
+                f.style.objectFit = 'cover';
+                f.style.transformOrigin = 'center center';
+                f.style.transform = 'scale(1.34)';
+              }
+            })();
+          ''',
+    };
     try {
       await _controller!.runJavaScript(js);
     } catch (_) {}
@@ -517,9 +528,11 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   String _buildEmbedHtml(String videoId) {
     final captionLangJs = jsonEncode(_captionTrackLanguage);
     final encodedId = Uri.encodeComponent(videoId.trim());
-    final initialFitCss = widget.fit == BoxFit.cover
-        ? 'object-fit: cover; transform-origin: center center; transform: scale(1.34);'
-        : 'object-fit: contain; transform-origin: center center; transform: none;';
+    final initialFitCss = switch (widget.fit) {
+      FitMode.fit => 'object-fit: contain; transform-origin: center center; transform: none;',
+      FitMode.zoom => 'object-fit: cover; transform-origin: center center; transform: scale(1.11);',
+      FitMode.fill => 'object-fit: cover; transform-origin: center center; transform: scale(1.34);',
+    };
     return '''
 <!DOCTYPE html>
 <html>

@@ -8,13 +8,14 @@ import 'package:video_player/video_player.dart';
 import '../../core/services/archive_patience.dart';
 import '../../core/services/caption_language.dart';
 import '../../core/services/real_view_tracker.dart';
+import 'fit_mode.dart';
 import 'playback_restriction_overlay.dart';
 
 class NativeStreamPlayer extends StatefulWidget {
   final String streamUrl;
   final String? originalUrl;
   final VoidCallback? onFallbackRequested;
-  final BoxFit fit;
+  final FitMode fit;
   final bool autoCaptions;
 
   /// Caption language code, or null to follow the device language.
@@ -29,7 +30,7 @@ class NativeStreamPlayer extends StatefulWidget {
     required this.streamUrl,
     this.originalUrl,
     this.onFallbackRequested,
-    this.fit = BoxFit.contain,
+    this.fit = FitMode.fit,
     this.autoCaptions = true,
     this.captionLanguage,
     this.onPlaybackProgress,
@@ -807,15 +808,29 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
               _videoController!.value.isInitialized &&
               !_isRestricted)
             Positioned.fill(
-              child: widget.fit == BoxFit.cover
-                  ? _buildCoverModePlayer(_videoController!)
-                  : ColoredBox(
+              child: switch (widget.fit) {
+                FitMode.fit => ColoredBox(
                       color: const Color(0xFF000000),
                       child: Chewie(
                         key: ObjectKey(_chewieController),
                         controller: _chewieController!,
                       ),
                     ),
+                FitMode.zoom => ClipRect(
+                  child: Transform.scale(
+                    scale: 1.11,
+                    alignment: Alignment.center,
+                    child: _buildCoverModePlayer(_videoController!),
+                  ),
+                ),
+                FitMode.fill => ClipRect(
+                  child: Transform.scale(
+                    scale: 1.34,
+                    alignment: Alignment.center,
+                    child: _buildCoverModePlayer(_videoController!),
+                  ),
+                ),
+              },
             )
           else if (!_isRestricted)
             const CircularProgressIndicator(color: Colors.amber),

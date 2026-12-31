@@ -7,13 +7,14 @@ import '../../core/services/real_view_tracker.dart';
 import '../../router/player_router.dart';
 import 'android_webview_config.dart';
 import 'playback_restriction_overlay.dart';
+import 'fit_mode.dart';
 import 'web_iframe_view.dart';
 
 class PrivacyOdyseePlayer extends StatefulWidget {
   final String claimName;
   final String claimId;
   final String originalUrl;
-  final BoxFit fit;
+  final FitMode fit;
   final PlaybackProgressCallback? onPlaybackProgress;
 
   const PrivacyOdyseePlayer({
@@ -21,7 +22,7 @@ class PrivacyOdyseePlayer extends StatefulWidget {
     required this.claimName,
     required this.claimId,
     required this.originalUrl,
-    this.fit = BoxFit.contain,
+    this.fit = FitMode.fit,
     this.onPlaybackProgress,
   });
 
@@ -119,7 +120,11 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
     } catch (_) {}
   }
 
-  String get _fitValue => widget.fit == BoxFit.cover ? 'cover' : 'contain';
+  String get _fitValue => switch (widget.fit) {
+    FitMode.fit => 'contain',
+    FitMode.zoom => 'cover',
+    FitMode.fill => 'cover',
+  };
 
   @override
   void didUpdateWidget(covariant PrivacyOdyseePlayer oldWidget) {
