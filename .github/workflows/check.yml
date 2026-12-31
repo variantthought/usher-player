@@ -1,7 +1,7 @@
 name: Check (publishes nothing)
 on:
   push:
-    branches: [ check-v0.42 ]
+    branches: [ check-v0.43 ]
 permissions:
   contents: read
 jobs:
