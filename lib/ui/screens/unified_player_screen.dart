@@ -21,6 +21,7 @@ import '../../core/services/web_share.dart';
 import '../../core/storage/local_library.dart';
 import '../../providers/odysee_provider.dart';
 import '../../router/player_router.dart';
+import '../widgets/ai_reason.dart';
 import '../widgets/android_webview_config.dart';
 import '../widgets/dont_like_sheet.dart';
 import '../widgets/info_button.dart';
@@ -43,7 +44,7 @@ typedef _ResolvedVideoMetadata = ({
   String? instanceHost,
   String? description,
   List<String> tags,
-  bool isPeerTubeAiFlagged,
+  bool? aiDeclared,
 });
 
 class UnifiedPlayerScreen extends StatefulWidget {
@@ -123,8 +124,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   String? _resolvedInstanceHost;
   String? _resolvedDescription;
   List<String> _resolvedTags = const [];
-  bool _isPossibleAi = false;
-  bool _wasInitiallyPossibleAi = false;
+
+  /// Why the open video may contain AI; null without a sign of it.
+  String? _aiReason;
+  bool? _aiDeclared;
   bool _isAiPillPulsing = false;
   bool _isResolving = false;
   bool _isTogglingFavorite = false;
@@ -362,18 +365,12 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     });
   }
 
-  void _applyAiDetectionResult({
-    required bool detected,
-    required int nonce,
-  }) {
-    if (!mounted || nonce != _loadNonce || !detected) return;
-    final newlyDetectedInWatchMetadata =
-        !_wasInitiallyPossibleAi && !_isPossibleAi;
+  void _applyAiReason(String? reason, {required int nonce}) {
+    if (!mounted || nonce != _loadNonce || reason == _aiReason) return;
+    final isNew = reason != null && _aiReason == null;
     setState(() {
-      _isPossibleAi = true;
-      if (newlyDetectedInWatchMetadata) {
-        _startAiPillPulseForTenSeconds();
-      }
+      _aiReason = reason;
+      if (isNew) _startAiPillPulseForTenSeconds();
     });
   }
 
@@ -630,7 +627,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
             channelId: seed.channelId ?? current.channelId,
             description: current.description,
             tags: current.tags,
-            isPossibleAi: current.isPossibleAi,
+            isAiDeclared: current.isAiDeclared,
           );
     try {
       final played = watched.copyWith(duration: _viewTracker.duration);
@@ -652,7 +649,6 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     String? instanceHost,
     String? description,
     List<String>? tags,
-    bool? isPossibleAi,
   }) {
     final label = _platformLabel(route.platform);
     final resolvedTitle = title?.trim();
@@ -691,7 +687,6 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
 
     final effectiveDesc = description ?? _resolvedDescription;
     final effectiveTags = tags ?? _resolvedTags;
-    final effectiveAi = isPossibleAi ?? _isPossibleAi;
 
     return VideoItem(
       id: '${label.toLowerCase()}_${route.videoId.isNotEmpty ? route.videoId : route.originalUrl.hashCode}',
@@ -705,7 +700,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       description: effectiveDesc,
       tags: effectiveTags,
       source: route.platform,
-      isPossibleAi: effectiveAi,
+      isAiDeclared: _aiDeclared,
     );
   }
 
@@ -757,7 +752,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         instanceHost: null,
         description: null,
         tags: const <String>[],
-        isPeerTubeAiFlagged: false,
+        aiDeclared: null,
       );
 
   Future<_ResolvedVideoMetadata> _fetchVideoMetadata(
@@ -900,7 +895,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           instanceHost: 'twitch.tv',
           description: null,
           tags: const <String>[],
-          isPeerTubeAiFlagged: false,
+          aiDeclared: null,
         );
       }
 
@@ -923,7 +918,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           instanceHost: 'twitch.tv',
           description: null,
           tags: const <String>[],
-          isPeerTubeAiFlagged: false,
+          aiDeclared: null,
         );
       }
 
@@ -945,7 +940,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         instanceHost: 'twitch.tv',
         description: null,
         tags: const <String>[],
-        isPeerTubeAiFlagged: false,
+        aiDeclared: null,
       );
     } catch (_) {
       return fallback;
@@ -965,7 +960,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           instanceHost: 'twitch.tv',
           description: null,
           tags: const <String>[],
-          isPeerTubeAiFlagged: false,
+          aiDeclared: null,
         );
       case TwitchRouteType.video:
         return (
@@ -976,7 +971,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           instanceHost: 'twitch.tv',
           description: null,
           tags: const <String>[],
-          isPeerTubeAiFlagged: false,
+          aiDeclared: null,
         );
       case TwitchRouteType.clip:
         return (
@@ -987,7 +982,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           instanceHost: 'twitch.tv',
           description: null,
           tags: const <String>[],
-          isPeerTubeAiFlagged: false,
+          aiDeclared: null,
         );
     }
   }
@@ -1353,7 +1348,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       instanceHost: null,
       description: pickNonEmpty([mirror.description, watchHtml.description]),
       tags: mergedTags,
-      isPeerTubeAiFlagged: false,
+      aiDeclared: null,
     );
   }
 
@@ -1389,7 +1384,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
               ? resolved.description!.trim()
               : null,
           tags: resolved.tags,
-          isPeerTubeAiFlagged: false,
+          aiDeclared: null,
         );
       }
     } catch (_) {}
@@ -1402,7 +1397,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       instanceHost: 'odysee.com',
       description: null,
       tags: const <String>[],
-      isPeerTubeAiFlagged: false,
+      aiDeclared: null,
     );
   }
 
@@ -1455,7 +1450,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
               ?.toString()
               .trim();
           final tags = _parseMetadataStringList(decoded['tags']);
-          final peerTubeAi = AiContentDetector.hasPeerTubeAiUsage(decoded);
+          final peerTubeAi = AiContentDetector.declaration(decoded);
 
           if ((title != null && title.isNotEmpty) ||
               (channelHandle != null && channelHandle.isNotEmpty)) {
@@ -1472,7 +1467,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                   ? description
                   : null,
               tags: tags,
-              isPeerTubeAiFlagged: peerTubeAi,
+              aiDeclared: peerTubeAi,
             );
           }
         }
@@ -1516,7 +1511,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
               instanceHost: host,
               description: null,
               tags: const <String>[],
-              isPeerTubeAiFlagged: false,
+              aiDeclared: null,
             );
           }
         }
@@ -1531,7 +1526,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       instanceHost: host,
       description: null,
       tags: const <String>[],
-      isPeerTubeAiFlagged: false,
+      aiDeclared: null,
     );
   }
 
@@ -1549,7 +1544,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           instanceHost: 'archive.org',
           description: null,
           tags: const <String>[],
-          isPeerTubeAiFlagged: false,
+          aiDeclared: null,
         );
       }
       final identifier = uri.pathSegments[1].trim();
@@ -1571,7 +1566,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           instanceHost: 'archive.org',
           description: null,
           tags: const <String>[],
-          isPeerTubeAiFlagged: false,
+          aiDeclared: null,
         );
       }
 
@@ -1590,7 +1585,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         instanceHost: 'archive.org',
         description: description,
         tags: tags,
-        isPeerTubeAiFlagged: false,
+        aiDeclared: null,
       );
     } catch (_) {
       return (
@@ -1601,7 +1596,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         instanceHost: 'archive.org',
         description: null,
         tags: const <String>[],
-        isPeerTubeAiFlagged: false,
+        aiDeclared: null,
       );
     }
   }
@@ -1616,7 +1611,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     String? instanceHost,
     String? description,
     List<String>? tags,
-    bool isPeerTubeAiFlagged = false,
+    bool? aiDeclared,
     bool fetchRemoteIfIncomplete = true,
     bool recordHistory = true,
   }) async {
@@ -1627,7 +1622,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     var finalHost = instanceHost?.trim();
     var finalDesc = description?.trim();
     var finalTags = tags ?? const <String>[];
-    var finalPeerTubeAi = isPeerTubeAiFlagged;
+    var finalAiDeclared = aiDeclared;
 
     final shouldFetchFullWatchMeta = fetchRemoteIfIncomplete &&
         (route.platform == VideoPlatform.youtube ||
@@ -1673,9 +1668,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       if (finalTags.isEmpty && fetched.tags.isNotEmpty) {
         finalTags = fetched.tags;
       }
-      if (fetched.isPeerTubeAiFlagged) {
-        finalPeerTubeAi = true;
-      }
+      finalAiDeclared = fetched.aiDeclared ?? finalAiDeclared;
     }
 
     if (!mounted || nonce != _loadNonce) return;
@@ -1702,13 +1695,16 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       _resolvedTags = finalTags;
     }
 
-    final detectedAi = AiContentDetector.isPossibleAiMetadata(
-      title: _resolvedTitle,
-      description: _resolvedDescription,
-      tags: _resolvedTags,
-      peerTubeAiFlag: finalPeerTubeAi,
+    _aiDeclared = finalAiDeclared ?? _aiDeclared;
+    _applyAiReason(
+      AiContentDetector.reason(
+        title: _resolvedTitle,
+        description: _resolvedDescription,
+        tags: _resolvedTags,
+        declared: _aiDeclared,
+      ),
+      nonce: nonce,
     );
-    _applyAiDetectionResult(detected: detectedAi, nonce: nonce);
 
     if (!recordHistory) return;
     _historyRoute = route;
@@ -1757,7 +1753,6 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           instanceHost: instanceHost,
           description: description,
           tags: tags,
-          isPossibleAi: _isPossibleAi,
         ),
       );
     }
@@ -1953,7 +1948,6 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       instanceHost: instanceHost,
       description: description,
       tags: tags,
-      isPossibleAi: _isPossibleAi,
     );
   }
 
@@ -2060,7 +2054,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       _isUnsupportedLink = false;
       _isResolving = false;
       _isBoostedCurrentVideo = false;
-      _isPossibleAi = false;
+      _aiReason = null;
       _startAtSeconds = 0;
       _lastProgress = null;
       _lastKnownPosition = null;
@@ -2291,10 +2285,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         (reuseLoadedMeta ? _resolvedDescription : null);
     final initialTags = matchingSeed?.tags ??
         (reuseLoadedMeta ? _resolvedTags : const <String>[]);
-    final seededPossibleAi =
-        (matchingSeed != null &&
-            AiContentDetector.isPossibleAiItem(matchingSeed)) ||
-        (reuseLoadedMeta && _isPossibleAi);
+    final seededAiReason = matchingSeed != null
+        ? AiContentDetector.reasonFor(matchingSeed)
+        : (reuseLoadedMeta ? _aiReason : null);
+    _aiDeclared =
+        matchingSeed?.isAiDeclared ?? (reuseLoadedMeta ? _aiDeclared : null);
 
     _stopAiPillPulse();
 
@@ -2341,8 +2336,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       _resolvedInstanceHost = initialHost;
       _resolvedDescription = initialDescription;
       _resolvedTags = initialTags;
-      _wasInitiallyPossibleAi = seededPossibleAi;
-      _isPossibleAi = seededPossibleAi;
+      _aiReason = seededAiReason;
       _restrictionTitle = null;
       _restrictionMessage = null;
       _restrictionUrl = null;
@@ -2685,7 +2679,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     String? thumbUrl = _resolvedThumbnailUrl;
     String? description = _resolvedDescription;
     List<String> tags = _resolvedTags;
-    bool isPeerTubeAiFlagged = false;
+    bool? aiDeclared;
 
     try {
       final apiUri = Uri.https(instanceHost, '/api/v1/videos/$videoId');
@@ -2731,7 +2725,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                 description;
         final parsedTags = _parseMetadataStringList(data['tags']);
         if (parsedTags.isNotEmpty) tags = parsedTags;
-        isPeerTubeAiFlagged = AiContentDetector.hasPeerTubeAiUsage(data);
+        aiDeclared = AiContentDetector.declaration(data);
 
         String? streamUrl;
 
@@ -2782,7 +2776,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                 : instanceHost,
             description: description,
             tags: tags,
-            isPeerTubeAiFlagged: isPeerTubeAiFlagged,
+            aiDeclared: aiDeclared,
             fetchRemoteIfIncomplete: false,
           );
           if (mounted && nonce == _loadNonce) setState(() {});
@@ -2813,7 +2807,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           : instanceHost,
       description: description,
       tags: tags,
-      isPeerTubeAiFlagged: isPeerTubeAiFlagged,
+      aiDeclared: aiDeclared,
       fetchRemoteIfIncomplete: false,
     );
     if (mounted && nonce == _loadNonce) setState(() {});
@@ -2964,12 +2958,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           return Align(
             alignment: Alignment.centerLeft,
             child: InkWell(
-              onTap: () => PlaybackRestrictionOverlay.openExternalUrl(
-                context,
-                AiContentDetector.c2paVerifyUrl,
-                fallbackCopiedMessage:
-                    'C2PA verify link copied — paste in your browser: ${AiContentDetector.c2paVerifyUrl}',
-              ),
+              onTap: () => showAiReason(context, _aiReason!),
               borderRadius: BorderRadius.circular(999),
               child: Container(
                 padding: const EdgeInsets.symmetric(
@@ -3015,7 +3004,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                     ),
                     SizedBox(width: 8),
                     Text(
-                      'Verify C2PA',
+                      'Why?',
                       style: TextStyle(
                         color: Colors.amberAccent,
                         fontSize: 11.5,
@@ -3119,7 +3108,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
             _archiveEmbedUrl = null;
             _pendingFallbackPeerTubeEmbedUrl = null;
             _pendingFallbackArchiveEmbedUrl = null;
-            _isPossibleAi = false;
+            _aiReason = null;
             _stopAiPillPulse();
           });
         },
@@ -3892,7 +3881,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                       ],
                     ),
                   ),
-                if (!isStageOnly && !isExpanded && _isPossibleAi)
+                if (!isStageOnly && !isExpanded && _aiReason != null)
                   _buildAiDisclosureBar(),
                 if (!isStageOnly && !isExpanded)
                   Expanded(

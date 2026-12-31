@@ -1,238 +1,163 @@
 import '../models/video_item.dart';
 
+/// Says when a video may contain AI, and why. A guess from the information that
+/// comes with the video: Usher does not look at the picture or the sound.
+///
+/// JP's rules of 2026-12-31: the creator's own word comes first; clear words
+/// count; the name of an AI tool counts only with a word like "made with"; a
+/// video about AI (an interview, the news) is not a video made with AI.
 class AiContentDetector {
-  static const String c2paVerifyUrl = 'https://contentcredentials.org/verify';
-  static const String badgeLabel = '⚠ Possible AI';
+  AiContentDetector._();
 
-  static const Set<String> _peerTubeAiKeys = {
-    'videoaiusageset',
-    'aiusageset',
-    'videoaiusage',
-    'aiusage',
-    'aigenerated',
-    'isaigenerated',
-    'syntheticmedia',
-    'aidisclosure',
-    'aicontent',
-  };
+  static const String badgeLabel = '⚠ Possible AI content';
 
-  static const Set<String> _negativeAiValues = {
-    '',
-    'none',
-    'no',
-    'false',
-    '0',
-    'unknown',
-    'unspecified',
-    'not_used',
-    'not-used',
-    'not used',
-    'not_applicable',
-    'n/a',
-    'na',
-    'human',
-    'human_only',
-    'original',
-  };
+  static const String declaredReason =
+      'The creator told the site that this video contains AI.';
 
-  static const Set<String> _exactAiTags = {
-    'ai',
-    'ai generated',
-    'ai-generated',
-    'aigenerated',
-    'ai video',
-    'ai-video',
-    'aivideo',
-    'ai film',
-    'ai movie',
-    'ai art',
-    'ai-art',
-    'aiart',
-    'ai animation',
-    'ai voice',
-    'ai slop',
-    'generative ai',
-    'generative-ai',
-    'synthetic',
-    'synthetic media',
-    'deepfake',
-    'deep fake',
-    'sora',
-    'veo',
-    'veo2',
-    'veo3',
-    'veo 2',
-    'veo 3',
-    'midjourney',
-    'runway',
-    'runwayml',
-    'runway gen',
-    'kling',
-    'kling ai',
-    'klingai',
-    'elevenlabs',
-    'eleven labs',
-    'pika',
-    'pika labs',
-    'luma',
-    'luma dream machine',
-    'hailuo',
-    'haiper',
-    'stable video',
-    'stable diffusion',
-    'dall-e',
-    'dalle',
-    'heygen',
-    'synthesia',
-    'suno ai',
-    'udio',
-  };
+  /// PeerTube's answer from the creator: 1 not specified, 2 no AI, 3 contains
+  /// AI, 4 made by AI. True, false, or null when he did not say.
+  static bool? declaration(Map<String, dynamic> json) {
+    final raw = json['aiUsage'];
+    final id = raw is Map ? raw['id'] : raw;
+    return switch (int.tryParse('$id')) {
+      3 || 4 => true,
+      2 => false,
+      _ => null,
+    };
+  }
 
-  static final List<RegExp> _keywordPatterns = [
-    RegExp(r'\bai[\s\-]+generated\b', caseSensitive: false),
-    RegExp(r'\bgenerated\s+(?:by|with|using)\s+ai\b', caseSensitive: false),
-    RegExp(r'\b(?:made|created)\s+(?:by|with|using)\s+ai\b',
-        caseSensitive: false),
+  static const String _tools =
+      r'(?:sora|veo|midjourney|runway(?:\s*ml)?|kling|eleven\s*labs|pika|luma|'
+      r'hailuo|haiper|stable\s*(?:video|diffusion)|dall[\-\s]?e|heygen|'
+      r'synthesia|suno|udio)';
+
+  /// "with AI", but not "with AI subtitles": a small help is not an AI video.
+  static const String _ai =
+      r'(?:ai|artificial\s+intelligence)\b'
+      r'(?!\s+(?:captions?|subtitles?|thumbnails?|translations?|transcripts?|research|tools?\s+for))';
+
+  static const String _makingWith =
+      r'(?:made|created|generated|produced|animated|rendered|voiced)\s+'
+      r'(?:entirely\s+|fully\s+|completely\s+|partly\s+)?(?:by|with|using)\s+'
+      '(?:$_ai|$_tools\\b)';
+
+  static final List<RegExp> _titlePatterns = [
+    RegExp(r'\bai[\s\-]+(?:generated|animated)\b', caseSensitive: false),
+    RegExp('\\b$_makingWith', caseSensitive: false),
     RegExp(
-      r'\bai[\s\-]+(?:video|film|movie|short|animation|art|voice|slop|avatar|commercial|trailer)\b',
+      r'\bai[\s\-]+(?:short\s+film|animation|music\s+video|slop)\b',
       caseSensitive: false,
     ),
     RegExp(
-      r'\b(?:text[\s\-]+to[\s\-]+video|image[\s\-]+to[\s\-]+video|generative[\s\-]+ai|synthetic|deep[\s\-]?fake)\b',
-      caseSensitive: false,
-    ),
-    RegExp(r'\bsora\b', caseSensitive: false),
-    RegExp(r'\bveo(?:\s*[23])?\b', caseSensitive: false),
-    RegExp(r'\bmidjourney\b', caseSensitive: false),
-    RegExp(r'\brunway(?:\s*ml|\s*gen[\-\s]?\d)?\b', caseSensitive: false),
-    RegExp(r'\bkling(?:\s*ai)?\b', caseSensitive: false),
-    RegExp(r'\beleven\s*labs\b', caseSensitive: false),
-    RegExp(
-      r'\b(?:pika(?:\s*labs)?|luma(?:\s*dream\s*machine)?|haiper|hailuo|stable\s*video|stable\s*diffusion|dall[\-\s]?e|heygen|synthesia|suno\s*ai|udio)\b',
-      caseSensitive: false,
-    ),
-    RegExp(
-      r'(?:^|[\s,(\[\|•\-])#(ai|aigenerated|aivideo|aifilm|aiart|sora|veo|veo2|veo3|midjourney|runway|runwayml|kling|klingai|pika|hailuo|luma|elevenlabs)\b',
+      r'#(?:aigenerated|aivideo|aifilm|aianimation|aishortfilm|madewithai)\b',
       caseSensitive: false,
     ),
   ];
 
-  /// Inspects PeerTube JSON payloads for VideoAIUsageSet / structured AI usage flags.
-  static bool hasPeerTubeAiUsage(Map<String, dynamic> json) {
-    for (final entry in json.entries) {
-      final normalizedKey = entry.key.toLowerCase().replaceAll('_', '');
-      if (_peerTubeAiKeys.contains(normalizedKey) &&
-          _isTruthyAiUsageValue(entry.value)) {
-        return true;
+  /// In a description only words about the video itself count.
+  static final List<RegExp> _descriptionPatterns = [
+    RegExp(
+      r'\b(?:this|the|our|my)\s+(?:\w+\s+)?'
+      r'(?:video|film|short|movie|episode|animation|clip|content|song|trailer)\s+'
+      r'(?:(?:was|is|were|are|has\s+been)\s+)?'
+      r'(?:entirely\s+|fully\s+|completely\s+|partly\s+|mostly\s+|100%\s+)?'
+      '(?:ai[\\s\\-]+generated|$_makingWith)',
+      caseSensitive: false,
+    ),
+    RegExp(
+      r'\bcontains\s+ai[\s\-]+generated\s+'
+      r'(?:content|images?|visuals?|footage|scenes?|video)\b',
+      caseSensitive: false,
+    ),
+    RegExp(
+      r'^[^\w#\n]*(?:(?:disclaimer|disclosure|note)\W+)?'
+      r'ai[\s\-]+generated\s+(?:content|images?|visuals?|video|film)\b',
+      caseSensitive: false,
+      multiLine: true,
+    ),
+  ];
+
+  static const Set<String> _tags = {
+    'ai generated',
+    'aigenerated',
+    'ai generated video',
+    'ai generated content',
+    'generated by ai',
+    'made with ai',
+    'madewithai',
+    'ai video',
+    'aivideo',
+    'ai film',
+    'aifilm',
+    'ai short film',
+    'aishortfilm',
+    'ai animation',
+    'aianimation',
+    'ai slop',
+  };
+
+  /// A title with one of these is about a subject. It says how to do something
+  /// or talks about AI, so its words say nothing about the video itself.
+  static final RegExp _subjectWords = RegExp(
+    r'\b(?:interviews?|news|debate|podcast|explained|explains?|discuss(?:es|ion)?|'
+    r'talks?|lecture|conference|lawsuit|court|ban(?:s|ned)?|law|rules?|'
+    r'spot|detect(?:ing|ion)?|recogni[sz]e|expos(?:e|ed|ing)|fake|scams?|danger(?:s|ous)?|'
+    r'problem|future\s+of|how\s+to|tutorial|guide|review|what\s+is|why|vs\.?)\b',
+    caseSensitive: false,
+  );
+
+  static final RegExp _negation = RegExp(
+    r"\b(?:not|no|non|never|without|zero|isn['’]?t|wasn['’]?t)[\s\-]+(?:an?\s+|any\s+)?$",
+    caseSensitive: false,
+  );
+
+  static String? _find(String text, List<RegExp> patterns) {
+    for (final pattern in patterns) {
+      for (final match in pattern.allMatches(text)) {
+        final words = match[0]!.trim();
+        if (_negation.hasMatch(text.substring(0, match.start))) continue;
+        return words.replaceAll(RegExp(r'\s+'), ' ');
       }
     }
-
-    final pluginData = json['pluginData'];
-    if (pluginData is Map<String, dynamic>) {
-      for (final entry in pluginData.entries) {
-        final normalizedKey = entry.key.toLowerCase().replaceAll('_', '');
-        if ((_peerTubeAiKeys.contains(normalizedKey) ||
-                normalizedKey.contains('aiusage') ||
-                normalizedKey.contains('aigenerated')) &&
-            _isTruthyAiUsageValue(entry.value)) {
-          return true;
-        }
-        if (entry.value is Map<String, dynamic> &&
-            hasPeerTubeAiUsage(entry.value as Map<String, dynamic>)) {
-          return true;
-        }
-      }
-    }
-
-    return false;
+    return null;
   }
 
-  static bool _isTruthyAiUsageValue(dynamic value) {
-    if (value == null) return false;
-    if (value is bool) return value;
-    if (value is num) return value > 0;
-    if (value is String) {
-      final normalized = value.trim().toLowerCase();
-      return !_negativeAiValues.contains(normalized);
-    }
-    if (value is List) {
-      return value.any(_isTruthyAiUsageValue);
-    }
-    if (value is Map) {
-      if (value.containsKey('id')) {
-        final id = value['id'];
-        if (id is num) return id > 0;
-        if (id is String && !_negativeAiValues.contains(id.trim().toLowerCase())) {
-          return true;
-        }
-      }
-      if (value.containsKey('label')) {
-        return _isTruthyAiUsageValue(value['label']);
-      }
-      if (value.containsKey('value')) {
-        return _isTruthyAiUsageValue(value['value']);
-      }
-      for (final entry in value.entries) {
-        final key = entry.key.toString().trim().toLowerCase();
-        if (_negativeAiValues.contains(key)) continue;
-        if (_isTruthyAiUsageValue(entry.value)) return true;
-      }
-    }
-    return false;
-  }
-
-  /// Checks title, description, and tags for explicit AI disclosure keywords.
-  static bool hasExplicitAiKeywords({
+  /// Why this video may contain AI, in words for the user. Null: no sign of it.
+  static String? reason({
     String? title,
     String? description,
     List<String> tags = const [],
+    bool? declared,
   }) {
-    for (final rawTag in tags) {
-      final normalizedTag = rawTag
-          .trim()
-          .toLowerCase()
-          .replaceFirst(RegExp(r'^#+'), '')
-          .replaceAll(RegExp(r'\s+'), ' ');
-      if (_exactAiTags.contains(normalizedTag)) {
-        return true;
+    if (declared == true) return declaredReason;
+    if (declared == false) return null;
+    final name = title ?? '';
+    final isAboutSubject = _subjectWords.hasMatch(name);
+    if (!isAboutSubject) {
+      final inTitle = _find(name, _titlePatterns);
+      if (inTitle != null) return 'Found in its title: “$inTitle”.';
+      for (final raw in tags) {
+        final tag = raw
+            .trim()
+            .toLowerCase()
+            .replaceFirst(RegExp(r'^#+'), '')
+            .replaceAll(RegExp(r'[\s\-_]+'), ' ');
+        if (_tags.contains(tag)) return 'Found in its tags: “${raw.trim()}”.';
       }
     }
-
-    final combined = [
-      title ?? '',
-      description ?? '',
-      tags.join(' '),
-    ].where((part) => part.trim().isNotEmpty).join('\n');
-
-    if (combined.isEmpty) return false;
-    for (final pattern in _keywordPatterns) {
-      if (pattern.hasMatch(combined)) {
-        return true;
-      }
+    final inDescription = _find(description ?? '', _descriptionPatterns);
+    if (inDescription != null) {
+      return 'Found in its description: “$inDescription”.';
     }
-    return false;
+    return null;
   }
 
-  static bool isPossibleAiMetadata({
-    String? title,
-    String? description,
-    List<String> tags = const [],
-    bool peerTubeAiFlag = false,
-  }) {
-    if (peerTubeAiFlag) return true;
-    return hasExplicitAiKeywords(
-      title: title,
-      description: description,
-      tags: tags,
-    );
-  }
+  static String? reasonFor(VideoItem item) => reason(
+        title: item.title,
+        description: item.description,
+        tags: item.tags,
+        declared: item.isAiDeclared,
+      );
 
-  static bool isPossibleAiItem(VideoItem item) {
-    if (item.isPossibleAi) return true;
-    return hasExplicitAiKeywords(
-      title: item.title,
-      description: item.description,
-      tags: item.tags,
-    );
-  }
+  static bool isPossibleAiItem(VideoItem item) => reasonFor(item) != null;
 }

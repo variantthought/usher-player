@@ -451,84 +451,124 @@ void main() {
     });
   });
 
-  group('AI content detection', () {
-    test('detects PeerTube VideoAIUsageSet structured metadata', () {
-      expect(
-        AiContentDetector.hasPeerTubeAiUsage({
-          'VideoAIUsageSet': ['generated'],
-        }),
-        isTrue,
-      );
-      expect(
-        AiContentDetector.hasPeerTubeAiUsage({
-          'aiUsage': {'id': 2, 'label': 'AI generated'},
-        }),
-        isTrue,
-      );
-      expect(
-        AiContentDetector.hasPeerTubeAiUsage({
-          'aiUsage': {'id': 0, 'label': 'None'},
-        }),
-        isFalse,
-      );
-      expect(
-        AiContentDetector.hasPeerTubeAiUsage({
-          'videoAIUsageSet': 'none',
-        }),
-        isFalse,
-      );
+  group('Possible AI content (v0.42)', () {
+    String? why(String title, {String? description, List<String> tags = const []}) =>
+        AiContentDetector.reason(
+            title: title, description: description, tags: tags);
+
+    test("PeerTube's four answers from the creator", () {
+      bool? said(int id, String label) => AiContentDetector.declaration({
+            'aiUsage': {'id': id, 'label': label},
+          });
+      expect(said(1, 'Not specified'), isNull);
+      expect(said(2, 'No AI-generated content'), isFalse);
+      expect(said(3, 'Contains AI-generated content'), isTrue);
+      expect(said(4, 'AI-generated'), isTrue);
+      expect(AiContentDetector.declaration({}), isNull);
     });
 
-    test('detects explicit AI keywords without substring false positives', () {
-      for (final kw in const [
-        'AI generated short film',
-        'AI-generated documentary',
-        'Made with AI tools',
-        'Synthetic actor test',
-        'Made with Sora 2',
-        'Veo 3 cinematic demo',
-        'Midjourney concept trailer',
-        'Runway Gen-3 test',
-        'Kling animation test',
-        'Pika short clip',
-        'Hailuo video demo',
-        'Luma animation clip',
-        'Voiced by ElevenLabs',
-        'Cool video #ai',
-        'Demo clip #aivideo',
-      ]) {
-        expect(
-          AiContentDetector.hasExplicitAiKeywords(title: kw),
-          isTrue,
-          reason: 'Expected AI detection for "$kw"',
+    VideoItem peerTube(int aiUsage, {String name = 'Nature Timelapse'}) =>
+        VideoItem.fromPeerTubeJson(
+          {
+            'uuid': 'abc-123',
+            'name': name,
+            'duration': 45,
+            'publishedAt': '2026-12-01T10:00:00.000Z',
+            'aiUsage': {'id': aiUsage, 'label': 'x'},
+            'channel': {'displayName': 'Creator'},
+          },
+          instanceHost: 'peertube.tv',
         );
-      }
 
-      expect(
-        AiContentDetector.hasExplicitAiKeywords(
-          title: 'Sparkling water review video on psoriasis treatment',
-          description: 'Regular camera footage shot outdoors.',
-        ),
-        isFalse,
-      );
-    });
-
-    test('VideoItem.fromPeerTubeJson flags VideoAIUsageSet', () {
-      final item = VideoItem.fromPeerTubeJson(
-        {
-          'uuid': 'abc-123',
-          'name': 'Nature Timelapse',
-          'duration': 45,
-          'publishedAt': '2026-12-01T10:00:00.000Z',
-          'VideoAIUsageSet': 'full',
-          'channel': {'displayName': 'Creator'},
-        },
-        instanceHost: 'peertube.tv',
-      );
-      expect(item.isPossibleAi, isTrue);
+    test('an ordinary PeerTube video has no label', () {
+      final item = peerTube(1, name: "Why Spillway Gates Don't Rust Out");
+      expect(AiContentDetector.reasonFor(item), isNull);
       expect(item.duration, const Duration(seconds: 45));
       expect(item.durationSeconds, 45);
       expect(item.publishedAt, isNotNull);
+    });
+
+    test("the creator's word comes first, also after a save", () {
+      final yes = VideoItem.fromJson(peerTube(4).toJson());
+      expect(AiContentDetector.reasonFor(yes), AiContentDetector.declaredReason);
+      final no = VideoItem.fromJson(
+          peerTube(2, name: 'AI generated look, painted by hand').toJson());
+      expect(AiContentDetector.reasonFor(no), isNull);
+    });
+
+    test('a label saved by an older version is not believed', () {
+      final json = peerTube(1).toJson()..['isPossibleAi'] = true;
+      expect(AiContentDetector.reasonFor(VideoItem.fromJson(json)), isNull);
+    });
+
+    test('clear words in the title or tags', () {
+      for (final title in const [
+        'AI generated short film',
+        'AI-generated fantasy trailer',
+        'Made with AI',
+        'A dream, created entirely with artificial intelligence',
+        'The last city, made with Sora 2',
+        'Animated with Kling',
+        'Voiced by ElevenLabs',
+        'Cool video #aivideo',
+      ]) {
+        expect(why(title), startsWith('Found in its title'), reason: title);
+      }
+      expect(why('Ocean', tags: ['sea', '#AI-Generated']),
+          'Found in its tags: “#AI-Generated”.');
+    });
+
+    test('the name of a tool, or a word with another sense, is not enough', () {
+      for (final title in const [
+        'Sora plays the piano',
+        'Veo a mi familia',
+        'Paris runway show 2026',
+        'Synthetic oil or mineral oil',
+        'Luma Arcade walk',
+        'Pika pika Pikachu',
+        'Kling and Klang',
+        'Made with love',
+        'Not AI generated: real footage of the storm',
+        'Made with AI subtitles',
+      ]) {
+        expect(why(title), isNull, reason: title);
+      }
+      expect(why('A walk', tags: ['ai', 'sora', 'synthetic', 'runway']), isNull);
+    });
+
+    test('a show, an interview or the news about AI', () {
+      for (final title in const [
+        'Interview: the artist who fears AI generated art',
+        'How to spot AI-generated videos',
+        'Evening news: a deepfake of the president',
+        'AI generated music explained',
+        'Debate: films made with AI',
+      ]) {
+        expect(why(title, tags: ['ai generated', 'ai video']), isNull,
+            reason: title);
+      }
+    });
+
+    test('a description counts only when it is about the video itself', () {
+      for (final text in const [
+        'This video was made with AI.',
+        'This video is AI-generated.',
+        'This short film was created entirely with Midjourney and Kling.',
+        'Warning. Contains AI-generated images.',
+        'Hello\nDisclaimer: AI-generated content',
+      ]) {
+        expect(why('A walk', description: text),
+            startsWith('Found in its description'), reason: text);
+      }
+      for (final text in const [
+        'We talk with a lawyer about AI-generated films and deepfakes.',
+        'This video explains how pictures are made with AI.',
+        'This video is not AI-generated.',
+        'This video was made with AI subtitles.',
+        'My tools: Midjourney, ElevenLabs, Runway.',
+      ]) {
+        expect(why('A walk', description: text), isNull, reason: text);
+      }
     });
   });
 

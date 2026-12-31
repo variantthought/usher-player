@@ -12,6 +12,7 @@ import '../../core/storage/library_last_feed.dart';
 import '../../core/storage/secure_vault.dart';
 import '../../providers/peertube_provider.dart';
 import '../../router/player_router.dart';
+import '../widgets/ai_reason.dart';
 import '../widgets/info_button.dart';
 import '../widgets/dont_like_sheet.dart';
 import '../widgets/seen_on_screen.dart';
@@ -1849,7 +1850,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     final formatTag = _formatTagStyle(item);
     final durationLabel = _formatDuration(item);
     final relativeTime = _formatRelativePublishedAt(item.publishedAt);
-    final isPossibleAi = AiContentDetector.isPossibleAiItem(item);
+    final aiReason = AiContentDetector.reasonFor(item);
     final isSaved = widget.library.isBookmarked(item.originalUrl);
     final isBoosted = _boostedUrls.contains(item.originalUrl);
     final isFavoriteChannel = widget.library.isFavoriteVideo(item);
@@ -2048,28 +2049,31 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                                   fontSize: 12,
                                 ),
                               ),
-                            if (isPossibleAi) ...[
+                            if (aiReason != null) ...[
                               const SizedBox(width: 8),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 7,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Colors.amber.withValues(alpha: 0.16),
-                                  borderRadius: BorderRadius.circular(999),
-                                  border: Border.all(
-                                    color: Colors.amber.withValues(alpha: 0.8),
-                                    width: 0.9,
+                              GestureDetector(
+                                onTap: () => showAiReason(context, aiReason),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2,
                                   ),
-                                ),
-                                child: const Text(
-                                  AiContentDetector.badgeLabel,
-                                  style: TextStyle(
-                                    color: Colors.amber,
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w700,
-                                    letterSpacing: 0.2,
+                                  decoration: BoxDecoration(
+                                    color: Colors.amber.withValues(alpha: 0.16),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                      color: Colors.amber.withValues(alpha: 0.8),
+                                      width: 0.9,
+                                    ),
+                                  ),
+                                  child: const Text(
+                                    AiContentDetector.badgeLabel,
+                                    style: TextStyle(
+                                      color: Colors.amber,
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: 0.2,
+                                    ),
                                   ),
                                 ),
                               ),

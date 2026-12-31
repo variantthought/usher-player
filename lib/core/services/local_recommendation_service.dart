@@ -2947,10 +2947,6 @@ class LocalRecommendationService {
             publishedAt: createdAt,
             tags: tags,
             source: VideoPlatform.twitch,
-            isPossibleAi: AiContentDetector.isPossibleAiMetadata(
-              title: rawTitle,
-              tags: tags,
-            ),
           ),
         );
       }
@@ -3001,10 +2997,6 @@ class LocalRecommendationService {
           publishedAt: publishedAt,
           tags: tags,
           source: VideoPlatform.twitch,
-          isPossibleAi: AiContentDetector.isPossibleAiMetadata(
-            title: cleanTitle,
-            tags: tags,
-          ),
         );
         if (!library.includeShorts && isShortVideo(vodItem)) continue;
         items.add(vodItem);
@@ -3173,7 +3165,6 @@ class LocalRecommendationService {
     return const [];
   }
 
-
   /// Parses YouTube RSS [xml] for [channelId] into items. Marks Shorts by
   /// their /shorts/ link. Does not filter Shorts and imposes no per-channel
   /// limit, so callers (web API vs phone RSS) apply their own rules.
@@ -3225,11 +3216,6 @@ class LocalRecommendationService {
           ? _unescapeXml(rawThumb)
           : 'https://i.ytimg.com/vi/$videoId/hqdefault.jpg';
 
-      final possibleAi = AiContentDetector.isPossibleAiMetadata(
-        title: title,
-        description: description,
-      );
-
       final rawLinkHref = RegExp(
         r'<link[^>]*href="([^"]+)"',
         caseSensitive: false,
@@ -3252,7 +3238,6 @@ class LocalRecommendationService {
           publishedAt: publishedAt,
           description: description,
           source: VideoPlatform.youtube,
-          isPossibleAi: possibleAi,
           viewCount: _viewCount(
             RegExp(r'<media:statistics views="(\d+)')
                 .firstMatch(block)?.group(1),
@@ -3335,11 +3320,6 @@ class LocalRecommendationService {
           final description = raw['description']?.toString().trim();
           final tags = _parseStringList(raw['keywords']);
           final thumb = _extractInvidiousThumb(raw, videoId);
-          final possibleAi = AiContentDetector.isPossibleAiMetadata(
-            title: title,
-            description: description,
-            tags: tags,
-          );
           final candidate = VideoItem(
             id: 'yt_$videoId',
             title: title,
@@ -3352,7 +3332,6 @@ class LocalRecommendationService {
             description: description,
             tags: tags,
             source: VideoPlatform.youtube,
-            isPossibleAi: possibleAi,
           );
           if (!library.includeShorts && isShortVideo(candidate)) continue;
           results.add(candidate);
@@ -3431,18 +3410,11 @@ class LocalRecommendationService {
               ? item.description
               : meta.description;
       final mergedTags = item.tags.isNotEmpty ? item.tags : meta.tags;
-      final mergedAi = item.isPossibleAi ||
-          AiContentDetector.isPossibleAiMetadata(
-            title: item.title,
-            description: mergedDescription,
-            tags: mergedTags,
-          );
 
       return item.copyWith(
         duration: mergedDuration,
         description: mergedDescription,
         tags: mergedTags,
-        isPossibleAi: mergedAi,
       );
     }).toList();
   }
@@ -3810,11 +3782,6 @@ class LocalRecommendationService {
         final duration = _parseFlexibleDuration(_firstString(raw['runtime']));
         final description = _firstString(raw['description']);
         final tags = _parseStringList(raw['subject']);
-        final possibleAi = AiContentDetector.isPossibleAiMetadata(
-          title: title,
-          description: description,
-          tags: tags,
-        );
 
         final candidate = VideoItem(
           id: 'ia_$identifier',
@@ -3829,7 +3796,6 @@ class LocalRecommendationService {
           description: description,
           tags: tags,
           source: VideoPlatform.directStream,
-          isPossibleAi: possibleAi,
         );
         if (!library.includeShorts && isShortVideo(candidate)) continue;
         results.add(candidate);
@@ -4136,10 +4102,6 @@ class LocalRecommendationService {
             )
           : _parseRelativeDateText(raw['uploadedDate']?.toString());
       final description = raw['shortDescription']?.toString().trim();
-      final possibleAi = AiContentDetector.isPossibleAiMetadata(
-        title: title,
-        description: description,
-      );
 
       final isShort = raw['isShort'] == true;
       results.add(
@@ -4156,7 +4118,6 @@ class LocalRecommendationService {
           publishedAt: publishedAt,
           description: description,
           source: VideoPlatform.youtube,
-          isPossibleAi: possibleAi,
           viewCount: _viewCount(raw['views']),
         ),
       );
@@ -4234,11 +4195,6 @@ class LocalRecommendationService {
           : _parseRelativeDateText(raw['publishedText']?.toString());
       final description = raw['description']?.toString().trim();
       final tags = _parseStringList(raw['keywords']);
-      final possibleAi = AiContentDetector.isPossibleAiMetadata(
-        title: title,
-        description: description,
-        tags: tags,
-      );
 
       results.add(
         VideoItem(
@@ -4254,7 +4210,6 @@ class LocalRecommendationService {
           description: description,
           tags: tags,
           source: VideoPlatform.youtube,
-          isPossibleAi: possibleAi,
           viewCount: _viewCount(raw['viewCount']),
         ),
       );
@@ -4484,13 +4439,6 @@ class LocalRecommendationService {
         ? watchUrlRaw
         : 'https://$host/w/$uuid';
 
-    final possibleAi = AiContentDetector.isPossibleAiMetadata(
-      title: title,
-      description: description,
-      tags: tags,
-      peerTubeAiFlag: AiContentDetector.hasPeerTubeAiUsage(raw),
-    );
-
     return VideoItem(
       id: 'pt_${host}_$uuid',
       title: title,
@@ -4504,7 +4452,7 @@ class LocalRecommendationService {
       description: description,
       tags: tags,
       source: VideoPlatform.peertube,
-      isPossibleAi: possibleAi,
+      isAiDeclared: AiContentDetector.declaration(raw),
       viewCount: _viewCount(raw['views']),
     );
   }
@@ -4624,11 +4572,6 @@ class LocalRecommendationService {
         final duration = _parseFlexibleDuration(_firstString(raw['runtime']));
         final description = _firstString(raw['description']);
         final tags = _parseStringList(raw['subject']);
-        final possibleAi = AiContentDetector.isPossibleAiMetadata(
-          title: title,
-          description: description,
-          tags: tags,
-        );
 
         results.add(
           VideoItem(
@@ -4644,7 +4587,6 @@ class LocalRecommendationService {
             description: description,
             tags: tags,
             source: VideoPlatform.directStream,
-            isPossibleAi: possibleAi,
           ),
         );
         if (results.length >= rows) break;
