@@ -87,9 +87,14 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   /// The new Feed's first page, waiting to swap in after the user scrolls.
   List<VideoItem>? _preparedItems;
   FeedCycleSession? _preparedCycle;
-  /// True once the user has scrolled the saved Feed away from the top.
-  bool _userScrolled = false;
+  /// The cycle's own seen-video set for the prepared new Feed.
+  Set<String>? _preparedSeenVideoIds;
   final ScrollController _scrollController = ScrollController();
+
+  /// Whether the list is at the top right now (no clients = top).
+  bool get _isFeedAtTop =>
+      !_scrollController.hasClients ||
+      _scrollController.position.pixels <= 1;
 
   /// One line about sources that gave nothing, or null when all is well.
   String? _sourceNotice;
@@ -125,11 +130,6 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     _searchController.clear();
     _activeSearchQuery = '';
     _openFeed();
-    _scrollController.addListener(() {
-      if (mounted && _scrollController.position.pixels > 1) {
-        _userScrolled = true;
-      }
-    });
     _pageListener = AppLifecycleListener(
       onHide: () => _onFeedVisibility(page: false),
       onShow: () => _onFeedVisibility(page: true),
@@ -323,13 +323,21 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     if (!_isPlatformChipVisible(_selectedPlatform)) {
       _selectedPlatform = 'all';
     }
+    final generation = _loadGeneration;
     await widget.library.init();
-    if (!mounted) return;
+    if (!mounted || generation != _loadGeneration) return;
     if (_selectedPlatform != 'all') {
       _loadFeed();
       return;
     }
+    // No local taste signals means there is nothing meaningful saved: load
+    // normally instead of showing a saved Feed.
+    if (!_recommendationService.hasLocalTasteSignals) {
+      _loadFeed();
+      return;
+    }
     final saved = await widget.library.readLastFeed();
+    if (!mounted || generation != _loadGeneration) return;
     final cards = <VideoItem>[];
     final reasons = <String, FeedReason>{};
     String? lastFavoriteUrl;
@@ -354,12 +362,10 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     if (cards.isNotEmpty) {
       setState(() {
         _items = cards;
-        
         _savedReasons = reasons;
         _savedLastFavoriteUrl = lastFavoriteUrl;
         _showingSavedFeed = true;
         _isLoading = false;
-        _userScrolled = false;
         _sourceNotice = null;
         _errorMessage = null;
       });
@@ -373,15 +379,18 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   Future<void> _prepareNewFeed() async {
     if (_preparingNewFeed) return;
     _preparingNewFeed = true;
+    _recommendationService.health.beginLoad();
     final generation = _loadGeneration;
-    var replaced = false;
     try {
       await widget.library.init();
       if (!mounted || generation != _loadGeneration || !_showingSavedFeed) {
         return;
       }
       final queryText = _searchController.text.trim();
-      if (_selectedPlatform != 'all' || queryText.isNotEmpty) return;
+      if (_selectedPlatform != 'all' || queryText.isNotEmpty) {
+        _dropPreparedFeed();
+        return;
+      }
 
       final connectedHosts = await _getConnectedPeerTubeHosts();
 
@@ -421,89 +430,97 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
           LocalRecommendationService.videoIdentityKeys(item),
         ),
       );
+      // nextPage() already returns unique, filtered cards. Keep only the
+      // dismissed URLs and filter again when the Feed is shown.
       final firstPage = await cycle.nextPage();
       if (!mounted || generation != _loadGeneration || !_showingSavedFeed) {
         return;
       }
 
-      final combined = <VideoItem>[];
-      for (final item in firstPage) {
-        if (!_isItemAllowedByProviderSettings(item)) continue;
-        if (widget.library.isBlockedVideo(item)) continue;
-        if (!widget.library.includeShorts &&
-            LocalRecommendationService.isShortVideo(item)) continue;
-        if (_dismissedUrls.contains(item.originalUrl)) continue;
-        final ids = LocalRecommendationService.videoIdentityKeys(item);
-        if (ids.any(seenVideoIds.contains)) continue;
-        seenVideoIds.addAll(ids);
-        combined.add(item);
-      }
-      // Filter the new Feed again just before showing it.
-      final filtered =
-          LocalRecommendationService.filterFeedItems(combined, widget.library);
-      if (!mounted || generation != _loadGeneration || !_showingSavedFeed) {
-        return;
-      }
-
-      if (filtered.isEmpty) {
-        // New Feed empty: keep the saved cards, show the usual source notice,
-        // never the error page.
-        _reportSources(const <VideoItem>[], isSearch: false);
+      // New Feed empty: keep the saved cards, show the usual source notice,
+      // never the error page. Never save an empty Feed.
+      if (firstPage.isEmpty) {
+        _dropPreparedFeed();
         if (!mounted || generation != _loadGeneration) return;
-        setState(() => _preparingNewFeed = false);
+        setState(() {
+          _reportSources(const <VideoItem>[], isSearch: false);
+          _preparingNewFeed = false;
+        });
         return;
       }
 
       // Save the ready first page so it can be shown at the next opening.
-      await _saveLastFeedPage(filtered, cycle);
+      await _saveLastFeedPage(firstPage, cycle);
+      if (!mounted || generation != _loadGeneration || !_showingSavedFeed) {
+        return;
+      }
 
-      setState(() {
-        _preparedItems = filtered;
-        _preparedCycle = cycle;
-        _preparingNewFeed = false;
-        replaced = true;
-        if (!_userScrolled) {
-          // List still at the top: replace the cards.
-          _items = filtered;
-          _feedCycle = cycle;
-          _hasMoreResults = cycle.hasMore;
-          _showingSavedFeed = false;
-          _userScrolled = false;
-          _sourceNotice = null;
-        }
-        // User scrolled: keep the saved cards, the \"New posts\" button waits.
-      });
-      _reportSources(filtered, isSearch: false);
+      _preparedItems = firstPage;
+      _preparedCycle = cycle;
+      _preparedSeenVideoIds = seenVideoIds;
+      _preparingNewFeed = false;
+
+      // At the top means where the list is right now, not whether the user
+      // ever scrolled (no clients = top). Otherwise keep the saved cards and
+      // show the "New posts" button until it is tapped or cancelled.
+      if (_isFeedAtTop) {
+        _showPreparedFeed();
+      } else {
+        setState(() {});
+      }
     } catch (_) {
       // New Feed failed: keep the saved cards, show the usual source notice,
       // never the error page.
       if (!mounted || generation != _loadGeneration || !_showingSavedFeed) {
         return;
       }
-      _reportSources(const <VideoItem>[], isSearch: false);
-      setState(() => _preparingNewFeed = false);
-    } finally {
-      if (mounted && generation == _loadGeneration && !replaced) {
+      _dropPreparedFeed();
+      setState(() {
+        _reportSources(const <VideoItem>[], isSearch: false);
         _preparingNewFeed = false;
-      }
+      });
+    }
+  }
+
+  /// Shows the prepared new Feed, in place of the saved cards. Used both when
+  /// the list is at the top and when the user taps "New posts". Filters again
+  /// at this moment and loads as a fresh Feed so Load More keeps working.
+  void _showPreparedFeed() {
+    final items = _preparedItems;
+    final cycle = _preparedCycle;
+    if (items == null || cycle == null) return;
+    final shown = LocalRecommendationService.filterFeedItems(
+      items.where((i) => !_dismissedUrls.contains(i.originalUrl)).toList(),
+      widget.library,
+    );
+    setState(() {
+      _items = shown;
+      _feedCycle = cycle;
+      _seenVideoIds = _preparedSeenVideoIds ?? <String>{};
+      _feedStartedAt = DateTime.now();
+      _activeTopicLabel = '';
+      _currentPage = 1;
+      _hasMoreResults = cycle.hasMore;
+      _isFreshBrowseFeed = false;
+      _lastFeedConfigSignature = _computeFeedConfigSignature();
+      _savedReasons.clear();
+      _savedLastFavoriteUrl = null;
+      _preparedItems = null;
+      _preparedCycle = null;
+      _preparedSeenVideoIds = null;
+      _showingSavedFeed = false;
+      _preparingNewFeed = false;
+      // _reportSources must be called inside setState.
+      _reportSources(shown, isSearch: false);
+    });
+    if (_scrollController.hasClients) {
+      _scrollController.jumpTo(0);
     }
   }
 
   /// Swaps the saved cards for the prepared new Feed and goes to the top.
   void _showNewPosts() {
-    if (_preparedItems == null || _preparedCycle == null) return;
-    setState(() {
-      _items = _preparedItems!;
-      _feedCycle = _preparedCycle;
-      _hasMoreResults = _preparedCycle!.hasMore;
-      _showingSavedFeed = false;
-      _userScrolled = false;
-      _preparedItems = null;
-      _preparedCycle = null;
-      _sourceNotice = null;
-    });
-    _scrollController.jumpTo(0);
-    _reportSources(_items, isSearch: false);
+    _showPreparedFeed();
   }
 
   /// Saves the first page of the just-ready \"All\" Feed so it can be shown at
@@ -539,10 +556,8 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       _errorMessage = null;
       _sourceNotice = null;
       _showingSavedFeed = false;
-        
       _savedReasons.clear();
       _savedLastFavoriteUrl = null;
-      _userScrolled = false;
     });
     _recommendationService.health.beginLoad();
 
@@ -1513,7 +1528,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
               ),
             ),
 
-          if (_preparedItems != null && _userScrolled && _showingSavedFeed)
+          if (_preparedItems != null && _showingSavedFeed)
             _buildNewPostsButton(),
 
           // Thumbnail Card Feed
