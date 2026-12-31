@@ -18,6 +18,9 @@ class VideoItem {
   final bool isBookmarked;
   final bool isPossibleAi;
 
+  /// Views when the video was fetched, if the site tells. Not saved.
+  final int? viewCount;
+
   const VideoItem({
     required this.id,
     required this.title,
@@ -34,6 +37,7 @@ class VideoItem {
     this.tags = const [],
     this.isBookmarked = false,
     this.isPossibleAi = false,
+    this.viewCount,
   });
 
   int get durationSeconds => duration?.inSeconds ?? 0;
@@ -89,6 +93,7 @@ class VideoItem {
       tags: tags ?? this.tags,
       isBookmarked: isBookmarked ?? this.isBookmarked,
       isPossibleAi: isPossibleAi ?? this.isPossibleAi,
+      viewCount: viewCount,
     );
   }
 

@@ -2,8 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
-/// The hosted web player, as opposed to the browser extension. Odysee refuses
-/// its feed requests, but its videos still play from a pasted link.
+/// The hosted web player, as opposed to the browser extension.
 final bool isHostedWeb = kIsWeb && Uri.base.scheme.startsWith('http');
 
 /// Remembers, for each video source, whether it answered during the latest Feed

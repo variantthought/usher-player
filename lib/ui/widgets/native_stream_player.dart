@@ -8,13 +8,14 @@ import 'package:video_player/video_player.dart';
 import '../../core/services/archive_patience.dart';
 import '../../core/services/caption_language.dart';
 import '../../core/services/real_view_tracker.dart';
+import 'fit_mode.dart';
 import 'playback_restriction_overlay.dart';
 
 class NativeStreamPlayer extends StatefulWidget {
   final String streamUrl;
   final String? originalUrl;
   final VoidCallback? onFallbackRequested;
-  final BoxFit fit;
+  final FitMode fit;
   final bool autoCaptions;
 
   /// Caption language code, or null to follow the device language.
@@ -29,12 +30,15 @@ class NativeStreamPlayer extends StatefulWidget {
     required this.streamUrl,
     this.originalUrl,
     this.onFallbackRequested,
-    this.fit = BoxFit.contain,
+    this.fit = FitMode.fit,
     this.autoCaptions = true,
     this.captionLanguage,
+    this.startAtSeconds = 0,
     this.onPlaybackProgress,
     this.onCaptionsMissing,
   });
+
+  final int startAtSeconds;
 
   @override
   State<NativeStreamPlayer> createState() => _NativeStreamPlayerState();
@@ -46,10 +50,27 @@ class NativeStreamPlayer extends StatefulWidget {
     List<String> candidates, {
     String? languageCode,
   }) =>
-      _NativeStreamPlayerState.selectPreferredSubtitleUrl(
-        candidates,
-        languageCode: languageCode,
-      );
+      _NativeStreamPlayerState.selectPreferredSubtitleUrl(candidates,
+          languageCode: languageCode);
+
+  /// Picks the player widget for [fit]. Zoom and fill enlarge the picture only,
+  /// never the controls and captions, so nothing of these is cut off.
+  @visibleForTesting
+  static Widget fitModePlayer({
+    required FitMode fit,
+    required Widget chewie,
+    required Widget zoomPlayer,
+    required Widget coverModePlayer,
+  }) {
+    return switch (fit) {
+      FitMode.fit => ColoredBox(
+          color: const Color(0xFF000000),
+          child: chewie,
+        ),
+      FitMode.zoom => zoomPlayer,
+      FitMode.fill => coverModePlayer,
+    };
+  }
 }
 
 class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
@@ -85,6 +106,7 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
   @override
   void initState() {
     super.initState();
+    _resumeAt = Duration(seconds: widget.startAtSeconds);
     _initPlayer();
   }
 
@@ -209,7 +231,11 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
       final status = await ArchivePatience.statusOf(uri);
       if (isStale()) return null;
       if (ArchivePatience.isRefusal(status)) throw ArchiveRefusedException();
-      if (ArchivePatience.isHopeless(status, failures: failures)) {
+      // A browser may hide Archive's answer. Its own player is then tried
+      // after three failures, instead of at the end of the wait.
+      final isHiddenInBrowser = kIsWeb && status == null && failures >= 3;
+      if (isHiddenInBrowser ||
+          ArchivePatience.isHopeless(status, failures: failures)) {
         throw ArchiveFailedException();
       }
       await Future<void>.delayed(const Duration(seconds: 3));
@@ -297,6 +323,7 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
           httpHeaders: sentHeaders,
         );
         await videoCtrl.initialize().timeout(const Duration(seconds: 30));
+        if (_resumeAt > Duration.zero) await videoCtrl.seekTo(_resumeAt);
       }
 
       if (!mounted || run != _run || _isRestricted) {
@@ -659,7 +686,11 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
     super.dispose();
   }
 
-  Widget _buildCoverModePlayer(VideoPlayerController controller) {
+  Widget _buildCoverModePlayer(
+    VideoPlayerController controller, {
+    BoxFit videoFit = BoxFit.cover,
+    double videoScale = 1.0,
+  }) {
     final size = controller.value.size;
     final videoW = size.width > 0 ? size.width : 16.0;
     final videoH = size.height > 0 ? size.height : 9.0;
@@ -674,13 +705,16 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
           children: [
             const ColoredBox(color: Color(0xFF000000)),
             ClipRect(
-              child: FittedBox(
-                fit: BoxFit.cover,
-                alignment: Alignment.center,
-                child: SizedBox(
-                  width: videoW,
-                  height: videoH,
-                  child: VideoPlayer(controller),
+              child: Transform.scale(
+                scale: videoScale,
+                child: FittedBox(
+                  fit: videoFit,
+                  alignment: Alignment.center,
+                  child: SizedBox(
+                    width: videoW,
+                    height: videoH,
+                    child: VideoPlayer(controller),
+                  ),
                 ),
               ),
             ),
@@ -805,15 +839,19 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
               _videoController!.value.isInitialized &&
               !_isRestricted)
             Positioned.fill(
-              child: widget.fit == BoxFit.cover
-                  ? _buildCoverModePlayer(_videoController!)
-                  : ColoredBox(
-                      color: const Color(0xFF000000),
-                      child: Chewie(
-                        key: ObjectKey(_chewieController),
-                        controller: _chewieController!,
-                      ),
-                    ),
+              child: NativeStreamPlayer.fitModePlayer(
+                fit: widget.fit,
+                chewie: Chewie(
+                  key: ObjectKey(_chewieController),
+                  controller: _chewieController!,
+                ),
+                zoomPlayer: _buildCoverModePlayer(
+                  _videoController!,
+                  videoFit: BoxFit.contain,
+                  videoScale: 1.11,
+                ),
+                coverModePlayer: _buildCoverModePlayer(_videoController!),
+              ),
             )
           else if (!_isRestricted)
             const CircularProgressIndicator(color: Colors.amber),

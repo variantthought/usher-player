@@ -55,6 +55,30 @@ class PlaybackProgress {
     }
   }
 
+  /// Reads the message that PeerTube's own player sends twice a second to the
+  /// page around it (`api=1` in its address). Null for any other message.
+  static PlaybackProgress? tryParsePeerTubeMessage(String message) {
+    try {
+      final data = jsonDecode(message);
+      if (data is! Map || data['method'] != 'peertube::playbackStatusUpdate') {
+        return null;
+      }
+      final params = data['params'];
+      if (params is! Map) return null;
+      final state = params['playbackState'];
+      final duration = parseSeconds(params['duration']);
+      return PlaybackProgress(
+        isPlaying: state == 'playing',
+        position: parseSeconds(params['position']),
+        duration: duration,
+        // A live video has no length.
+        isLive: duration == null && state != 'unstarted',
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Converts a JavaScript seconds value to a [Duration], or null when it is
   /// missing, negative, or not finite.
   static Duration? parseSeconds(dynamic raw) {

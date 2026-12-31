@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../core/models/video_item.dart';
 import '../core/services/source_health.dart';
@@ -17,10 +18,15 @@ class OdyseeProvider {
 
   final http.Client _httpClient;
   final SourceHealth? _health;
+  final bool onWeb;
 
-  OdyseeProvider({http.Client? httpClient, SourceHealth? health})
-      : _httpClient = httpClient ?? http.Client(),
-        _health = health;
+  OdyseeProvider({
+    http.Client? httpClient,
+    SourceHealth? health,
+    bool? onWeb,
+  })  : _httpClient = httpClient ?? http.Client(),
+        _health = health,
+        onWeb = onWeb ?? kIsWeb;
 
   /// Asks for videos released at least [newUploadHold] ago.
   static String _releasedBeforeHold() {
@@ -28,11 +34,21 @@ class OdyseeProvider {
     return '<${latest.millisecondsSinceEpoch ~/ 60000 * 60}';
   }
 
-  Map<String, String> get _headers => const {
-        'Content-Type': 'application/json',
+  /// A browser first asks a site for permission to send JSON, and Odysee does
+  /// not answer that. Plain text needs no permission.
+  Map<String, String> get _headers {
+    if (onWeb) {
+      return const {
+        'Content-Type': 'text/plain',
         'Accept': 'application/json',
-        'User-Agent': _browserUserAgent,
       };
+    }
+    return const {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      'User-Agent': _browserUserAgent,
+    };
+  }
 
   /// Fetches recent ongoing video uploads across Odysee, sorted newest-first
   /// by release_time, paginated by [page]. [holdNewUploads] leaves out videos
@@ -56,6 +72,35 @@ class OdyseeProvider {
     };
 
     return _executeClaimSearch(params, maxItems: limit);
+  }
+
+  /// Trending videos of the last 30 days, in [languages] when given.
+  Future<List<VideoItem>> fetchPopular({
+    int limit = 10,
+    int page = 1,
+    List<String> languages = const [],
+  }) async {
+    final now = DateTime.now();
+    final since = now.subtract(const Duration(days: 30));
+    final items = await _executeClaimSearch(
+      {
+        'page': page,
+        'page_size': limit,
+        'claim_type': const ['stream'],
+        'stream_types': const ['video'],
+        'order_by': const ['trending_mixed'],
+        'release_time': '>${since.millisecondsSinceEpoch ~/ 60000 * 60}',
+        if (languages.isNotEmpty) 'any_languages': languages,
+        'not_tags': const ['mature', 'nsfw', 'porn', 'xxx', 'sex'],
+        'has_source': true,
+        'no_totals': true,
+      },
+      maxItems: limit,
+    );
+    final latest = now.subtract(newUploadHold);
+    return items
+        .where((v) => v.publishedAt?.isBefore(latest) ?? true)
+        .toList();
   }
 
   /// Searches Odysee videos by keyword, sorted newest-first by release_time.

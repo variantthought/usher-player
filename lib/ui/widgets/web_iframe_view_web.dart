@@ -1,16 +1,22 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:js_interop';
+import 'fit_mode.dart';
 import 'dart:ui_web' as ui_web;
 import 'package:flutter/widgets.dart';
 import 'package:web/web.dart' as web;
+
+/// Dart's own `==` looks inside both objects, which the browser forbids for
+/// the window of another site. The message was then lost.
+@JS('Object.is')
+external bool _isSameObject(JSAny? a, JSAny? b);
 
 class WebIframeView extends StatefulWidget {
   final String src;
   final String? title;
   final String allow;
   final String referrerPolicy;
-  final BoxFit fit;
+  final FitMode fit;
   final VoidCallback? onLoad;
   final VoidCallback? onError;
   final void Function(String origin, String data)? onMessage;
@@ -22,7 +28,7 @@ class WebIframeView extends StatefulWidget {
     this.allow =
         'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share',
     this.referrerPolicy = 'strict-origin-when-cross-origin',
-    this.fit = BoxFit.contain,
+    this.fit = FitMode.fit,
     this.onLoad,
     this.onError,
     this.onMessage,
@@ -71,7 +77,7 @@ class WebIframeViewState extends State<WebIframeView> {
     if (widget.onMessage == null) return;
     _messageSub = web.window.onMessage.listen((web.MessageEvent event) {
       final iframeWin = _iframeElement?.contentWindow;
-      if (iframeWin != null && event.source != iframeWin) return;
+      if (iframeWin != null && !_isSameObject(event.source, iframeWin)) return;
       final raw = event.data;
       if (raw == null) return;
       String text;
@@ -117,31 +123,36 @@ class WebIframeViewState extends State<WebIframeView> {
   void _applyFitStyle(Size stageSize) {
     final iframe = _iframeElement;
     if (iframe == null) return;
-    if (widget.fit == BoxFit.cover) {
-      double scale = 1.34;
-      if (stageSize.width > 0 && stageSize.height > 0) {
-        final stageAspect = stageSize.width / stageSize.height;
-        const videoAspect = 16.0 / 9.0;
-        final ratioScale = stageAspect > videoAspect
-            ? (stageAspect / videoAspect)
-            : (videoAspect / stageAspect);
-        scale = ratioScale > 1.34 ? ratioScale : 1.34;
-      }
-      iframe.style
-        ..width = '100%'
-        ..height = '100%'
-        ..objectFit = 'cover'
-        ..transformOrigin = 'center center'
-        ..transform = 'scale(${scale.toStringAsFixed(4)})'
-        ..backgroundColor = '#000000';
-    } else {
-      iframe.style
-        ..width = '100%'
-        ..height = '100%'
-        ..objectFit = 'contain'
-        ..transformOrigin = 'center center'
-        ..transform = 'none'
-        ..backgroundColor = '#000000';
+    iframe.style
+      ..width = '100%'
+      ..height = '100%'
+      ..transformOrigin = 'center center'
+      ..backgroundColor = '#000000';
+    switch (widget.fit) {
+      case FitMode.fit:
+        iframe.style
+          ..objectFit = 'contain'
+          ..transform = 'none';
+      case FitMode.zoom:
+        // Enlarge a little, cropping about 10% of the width and height.
+        iframe.style
+          ..objectFit = 'cover'
+          ..transform = 'scale(1.11)';
+      case FitMode.fill:
+        // Enlarge as much as needed (at least 1.34), cropping more at the
+        // edges even when there is no black bar.
+        double scale = 1.34;
+        if (stageSize.width > 0 && stageSize.height > 0) {
+          final stageAspect = stageSize.width / stageSize.height;
+          const videoAspect = 16.0 / 9.0;
+          final ratioScale = stageAspect > videoAspect
+              ? (stageAspect / videoAspect)
+              : (videoAspect / stageAspect);
+          scale = ratioScale > 1.34 ? ratioScale : 1.34;
+        }
+        iframe.style
+          ..objectFit = 'cover'
+          ..transform = 'scale(${scale.toStringAsFixed(4)})';
     }
   }
 
@@ -243,3 +254,43 @@ void closeCurrentBrowserTab() {
     web.window.close();
   } catch (_) {}
 }
+
+/// True only when the whole Usher page is full screen, not when a video's own
+/// player has taken the screen by itself.
+bool _isPageFullscreen() => _isSameObject(
+      web.document.fullscreenElement,
+      web.document.documentElement,
+    );
+
+/// Asks the browser for real full screen, without its address bar. Must be
+/// called straight from a tap. False when the browser refuses (iPhone).
+Future<bool> enterBrowserFullscreen() async {
+  try {
+    final page = web.document.documentElement;
+    if (page == null || !web.document.fullscreenEnabled) return false;
+    await page
+        .requestFullscreen(web.FullscreenOptions(navigationUI: 'hide'))
+        .toDart;
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+void exitBrowserFullscreen() {
+  try {
+    if (_isPageFullscreen()) {
+      web.document.exitFullscreen().toDart.catchError((Object _) => null);
+    }
+  } catch (_) {}
+}
+
+/// Tells when the page enters or leaves full screen, also when the person
+/// leaves with the Back button or Esc.
+StreamSubscription<bool>? watchBrowserFullscreen(
+  void Function(bool isFullscreen) onChanged,
+) =>
+    const web.EventStreamProvider<web.Event>('fullscreenchange')
+        .forTarget(web.document)
+        .map((_) => _isPageFullscreen())
+        .listen(onChanged);

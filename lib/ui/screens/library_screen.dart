@@ -1,11 +1,12 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/models/video_item.dart';
-import '../../core/services/source_health.dart';
 import '../../core/storage/local_library.dart';
 import '../../providers/peertube_provider.dart';
 import '../widgets/info_button.dart';
 import '../widgets/usher_network_thumbnail.dart';
+import '../widgets/web_edition_label.dart';
 import '../widgets/web_full_tab_close_button.dart';
 import 'server_login_screen.dart';
 
@@ -28,10 +29,8 @@ class LibraryScreen extends StatefulWidget {
 }
 
 /// Shown when Odysee is turned on, and under its switch.
-final String odyseeWarning = isHostedWeb
-    ? "Odysee's feed is not available on the web version. "
-        'You can still paste an Odysee link.'
-    : 'Odysee videos can be slow to start, and some may not play.';
+final String odyseeWarning =
+    'Odysee videos can be slow to start, and some may not play.';
 
 class _LibraryScreenState extends State<LibraryScreen>
     with SingleTickerProviderStateMixin {
@@ -461,6 +460,8 @@ class _LibraryScreenState extends State<LibraryScreen>
                             [
                               item.channelName,
                               item.source.name.toUpperCase(),
+                              if (widget.library.isNotFinished(item))
+                                'not finished',
                             ].join(' • '),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -555,6 +556,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                       item.channelName,
                       item.source.name.toUpperCase(),
                       if (durationLabel.isNotEmpty) durationLabel,
+                      if (widget.library.isNotFinished(item)) 'not finished',
                     ].join(' • '),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -739,7 +741,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                   ),
                 ),
                 subtitle: const Text(
-                  'Hide videos in your History from Feed. A video joins History after you play half of it (30s for live).',
+                  'Hide videos in your History from Feed. A video joins History after you play half of it (30s for live). One you left after more than a minute is hidden too, and marked "not finished".',
                   style: TextStyle(color: Colors.white54, fontSize: 11.5),
                 ),
                 value: widget.library.hideWatchedInFeed,
@@ -1015,9 +1017,20 @@ class _LibraryScreenState extends State<LibraryScreen>
           ),
         ),
         const SizedBox(height: 16),
+        if (kIsWeb)
+          const Padding(
+            padding: EdgeInsets.only(bottom: 14),
+            child: Text(
+              'Your history and preferences are saved in this browser only. Refreshing keeps them. Clearing the browser\'s data erases them, so export a backup from time to time.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.amber, fontSize: 12.5),
+            ),
+          ),
         const Center(
           child: Text(
-            'Usher Free v1.0.4.16 (CC 0.0.3) • Apache 2.0',
+            kIsWeb
+                ? 'Usher Web v0.38 (from app v1.0.4.16) • Apache 2.0'
+                : 'Usher Free v1.0.4.18 (CC 0.0.3) • Apache 2.0',
             style: TextStyle(
               color: Colors.white38,
               fontSize: 11.5,
@@ -1052,6 +1065,7 @@ class _LibraryScreenState extends State<LibraryScreen>
       backgroundColor: const Color(0xFF121212),
       appBar: AppBar(
         title: const Text('Local Library'),
+        flexibleSpace: const WebEditionLabel(),
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
         elevation: 0,
@@ -1082,7 +1096,8 @@ class _LibraryScreenState extends State<LibraryScreen>
                   tooltip: 'Import JSON Backup',
                   onPressed: _showImportDialog,
                 ),
-                if (_tabController.index == 1 && widget.library.history.isNotEmpty)
+                if (_tabController.index == 1 &&
+                    widget.library.historyWithNotFinished.isNotEmpty)
                   IconButton(
                     icon: const Icon(Icons.delete_sweep),
                     tooltip: 'Clear Watch History',
@@ -1113,7 +1128,10 @@ class _LibraryScreenState extends State<LibraryScreen>
               controller: _tabController,
               children: [
                 _buildVideoList(widget.library.bookmarks, isHistoryTab: false),
-                _buildVideoList(widget.library.history, isHistoryTab: true),
+                _buildVideoList(
+                  widget.library.historyWithNotFinished,
+                  isHistoryTab: true,
+                ),
                 _buildPreferencesTab(),
               ],
             ),

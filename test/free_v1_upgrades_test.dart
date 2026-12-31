@@ -16,23 +16,20 @@ void main() {
   // path_provider has no plugin in plain tests; fake its channel so the
   // library JSON persist does not blow up. Every test gets its own empty
   // folder so one test's saved library cannot leak into another test or run.
-  String? tempFolder;
+  String? _tempFolder;
   const channel = MethodChannel('plugins.flutter.io/path_provider');
-  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-      .setMockMethodCallHandler(
-    channel,
-    (call) async => tempFolder ?? Directory.systemTemp.path,
-  );
+  channel.setMockMethodCallHandler((call) async =>
+      _tempFolder ?? Directory.systemTemp.path);
 
   setUp(() async {
-    tempFolder = Directory.systemTemp.createTempSync('usher_test_').path;
+    _tempFolder = Directory.systemTemp.createTempSync('usher_test_').path;
   });
 
   tearDown(() {
     try {
-      Directory(tempFolder!).deleteSync(recursive: true);
+      Directory(_tempFolder!).deleteSync(recursive: true);
     } catch (_) {}
-    tempFolder = null;
+    _tempFolder = null;
   });
 
   group('Feed freshness & quoted search', () {

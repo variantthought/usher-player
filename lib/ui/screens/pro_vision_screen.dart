@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../widgets/info_button.dart';
 import '../widgets/playback_restriction_overlay.dart';
+import '../widgets/web_edition_label.dart';
 import '../widgets/web_full_tab_close_button.dart';
 
 class ProVisionScreen extends StatelessWidget {
@@ -43,6 +44,7 @@ class ProVisionScreen extends StatelessWidget {
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
         elevation: 0,
+        flexibleSpace: const WebEditionLabel(),
         actions: const [
           InfoButton(),
           WebFullTabCloseButton(),
@@ -119,7 +121,7 @@ class ProVisionScreen extends StatelessWidget {
           const SizedBox(height: 14),
           const Center(
             child: Text(
-              'Usher Free v1.0.4.16 (CC 0.0.3) • com.usherplayer',
+              'Usher Free v1.0.4.18 (CC 0.0.3) • com.usherplayer',
               style: TextStyle(
                 color: Colors.white38,
                 fontSize: 11.5,

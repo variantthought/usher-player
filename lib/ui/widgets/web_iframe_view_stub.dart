@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'fit_mode.dart';
 import 'package:flutter/widgets.dart';
 
 class WebIframeView extends StatefulWidget {
@@ -5,7 +8,7 @@ class WebIframeView extends StatefulWidget {
   final String? title;
   final String allow;
   final String referrerPolicy;
-  final BoxFit fit;
+  final FitMode fit;
   final VoidCallback? onLoad;
   final VoidCallback? onError;
   final void Function(String origin, String data)? onMessage;
@@ -17,7 +20,7 @@ class WebIframeView extends StatefulWidget {
     this.allow =
         'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share',
     this.referrerPolicy = 'strict-origin-when-cross-origin',
-    this.fit = BoxFit.contain,
+    this.fit = FitMode.fit,
     this.onLoad,
     this.onError,
     this.onMessage,
@@ -41,3 +44,12 @@ bool openExternalUrlInBrowser(String url) => false;
 bool isFullTabWebMode() => false;
 
 void closeCurrentBrowserTab() {}
+
+Future<bool> enterBrowserFullscreen() async => false;
+
+void exitBrowserFullscreen() {}
+
+StreamSubscription<bool>? watchBrowserFullscreen(
+  void Function(bool isFullscreen) onChanged,
+) =>
+    null;

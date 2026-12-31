@@ -9,6 +9,8 @@ import 'library_storage_stub.dart'
     if (dart.library.io) 'library_storage_io.dart'
     if (dart.library.js_interop) 'library_storage_web.dart'
     as platform_storage;
+import 'library_last_feed.dart';
+import 'library_last_position.dart';
 
 class FavoriteChannel {
   final String id;
@@ -146,12 +148,15 @@ class LocalLibrary {
   static const int _maxHistoryEntries = 200;
 
   /// From version 4, "Hide Watched in Feed" is on by default.
-  static const int _schemaVersion = 4;
+  /// From version 5, Odysee is on by default on the web too.
+  static const int _schemaVersion = 5;
   static const int _maxTopicEntries = 50;
   static const int _maxFeedMemoryEntries = 3000;
+  static const int _maxRandomSeenEntries = 5000;
   static const int _maxHealthLines = 100;
 
-  /// How long the "All" Feed avoids a video after showing it.
+  /// How long the "All" Feed remembers showing a video. Such a video is not
+  /// hidden, it only comes after the ones not shown yet.
   static const Duration feedMemoryWindow = Duration(days: 30);
 
   static const String startTabFeed = 'feed';
@@ -176,11 +181,7 @@ class LocalLibrary {
   List<BlockedChannel> _blockedChannels = [];
   Map<String, bool> _enabledProviders = _initialProviders();
 
-  /// Odysee starts off on the hosted web player, where its feed is refused.
-  static Map<String, bool> _initialProviders() => {
-        ...defaultEnabledProviders,
-        if (isHostedWeb) 'odysee': false,
-      };
+  static Map<String, bool> _initialProviders() => Map.of(defaultEnabledProviders);
 
   /// "Source Health": one line per Feed load in which a source gave nothing,
   /// newest first. Stays on the device and out of the backup.
@@ -202,10 +203,38 @@ class LocalLibrary {
   /// shown (milliseconds since epoch), oldest first.
   final Map<String, int> _feedMemory = {};
 
+  /// Random videos the user has seen in the Feed, by identity key, with the
+  /// time. Unlike [_feedMemory] it does not end after 30 days.
+  final Map<String, int> _randomSeen = {};
+
   /// "Not Today": videos kept out of the Feed on [_notTodayDate] only.
   final Set<String> _notToday = {};
   String _notTodayDate = '';
+
+  /// Videos the user tried and left: played for more than a minute, but less
+  /// than half. Newest first.
+  List<VideoItem> _notFinished = [];
+
+  /// When a video was last watched or tried, by address (milliseconds).
+  final Map<String, int> _playedAt = {};
+
+  /// Feed cards already shown for the topic of a watched video, by address.
+  final Map<String, int> _historyCards = {};
   Future<void>? _initFuture;
+
+  /// The saved first page of the last web \"All\" Feed, shown at opening before
+  /// the new Feed is ready. Web only; does nothing outside the web.
+  final LastFeedStore _lastFeedStore;
+
+  /// The saved play position for each video, in seconds. Web only; does nothing
+  /// outside the web.
+  final LastPositionStore _lastPositionStore;
+
+  /// Creates the library. When [lastFeedStore] / [lastPositionStore] are omitted
+  /// web-only stores are used; tests can inject fake stores.
+  LocalLibrary({LastFeedStore? lastFeedStore, LastPositionStore? lastPositionStore})
+      : _lastFeedStore = lastFeedStore ?? LastFeedStore(),
+        _lastPositionStore = lastPositionStore ?? LastPositionStore();
 
   List<VideoItem> get bookmarks => List.unmodifiable(_bookmarks);
   List<VideoItem> get history => List.unmodifiable(_history);
@@ -376,7 +405,11 @@ class LocalLibrary {
       _starterBannerDismissed = false;
       _explicitInteractionCount = 0;
       _feedMemory.clear();
+      _randomSeen.clear();
       _notToday.clear();
+      _notFinished = [];
+      _playedAt.clear();
+      _historyCards.clear();
     }
   }
 
@@ -404,6 +437,13 @@ class LocalLibrary {
     return result;
   }
 
+  static Map<String, int> _parseNumbers(dynamic raw) => {
+        if (raw is Map)
+          for (final entry in raw.entries)
+            if (entry.value is num)
+              entry.key.toString(): (entry.value as num).toInt(),
+      };
+
   Map<String, int> _parseStrengths(dynamic raw) => {
         if (raw is Map)
           for (final entry in raw.entries)
@@ -422,6 +462,27 @@ class LocalLibrary {
     final version = saved['schemaVersion'];
     final isOldDefault = !hide && (version is! num || version < 4);
     return isOldDefault ? null : hide;
+  }
+
+  /// The saved switches of the video sources. Before version 5, Odysee was off
+  /// by default on the hosted web player, so an "off" saved there does not
+  /// count as the user's choice.
+  @visibleForTesting
+  static Map<String, bool> savedProviders(
+    Map<dynamic, dynamic> providers,
+    Map<String, dynamic> saved, {
+    bool? onWeb,
+  }) {
+    final version = saved['schemaVersion'];
+    final hasOldDefault =
+        (onWeb ?? isHostedWeb) && (version is! num || version < 5);
+    return {
+      for (final entry in providers.entries)
+        if (entry.key.toString().trim().toLowerCase() case final key
+            when defaultEnabledProviders.containsKey(key) &&
+                entry.value is bool)
+          key: entry.value as bool || (key == 'odysee' && hasOldDefault),
+    };
   }
 
   void _hydrateFromJson(String rawJson) {
@@ -463,14 +524,8 @@ class LocalLibrary {
     _enabledProviders = _initialProviders();
     final rawProviders = decoded['enabledProviders'];
     if (rawProviders is Map) {
-      for (final entry in rawProviders.entries) {
-        final key = entry.key.toString().trim().toLowerCase();
-        if (defaultEnabledProviders.containsKey(key) && entry.value is bool) {
-          _enabledProviders[key] = entry.value as bool;
-        }
-      }
+      _enabledProviders.addAll(savedProviders(rawProviders, decoded));
     }
-
     _sourceHealthLog = [
       for (final line in decoded['sourceHealth'] as List<dynamic>? ?? const [])
         line.toString(),
@@ -502,6 +557,17 @@ class LocalLibrary {
       );
     }
 
+    _notFinished = [
+      for (final raw in decoded['notFinished'] as List<dynamic>? ?? const [])
+        VideoItem.fromJson(raw as Map<String, dynamic>),
+    ];
+    _playedAt
+      ..clear()
+      ..addAll(_parseNumbers(decoded['playedAt']));
+    _historyCards
+      ..clear()
+      ..addAll(_parseNumbers(decoded['historyCards']));
+
     _feedMemory.clear();
     final rawFeedMemory = decoded['feedMemory'];
     if (rawFeedMemory is Map) {
@@ -512,6 +578,15 @@ class LocalLibrary {
         }
       }
     }
+
+    // Saved by a version without this memory: what the Feed still knows.
+    _randomSeen
+      ..clear()
+      ..addAll(
+        decoded.containsKey('randomSeen')
+            ? _parseNumbers(decoded['randomSeen'])
+            : _feedMemory,
+      );
   }
 
   Future<void> _persist() async {
@@ -917,9 +992,69 @@ class LocalLibrary {
     return keys;
   }
 
-  /// Identity keys of every watched video in [history].
-  Set<String> get watchedKeys =>
-      {for (final item in history) ...watchKeysFor(item)};
+  /// Identity keys of every watched video in [history], and of those the user
+  /// tried and left.
+  Set<String> get watchedKeys => {
+        for (final item in history.followedBy(_notFinished))
+          ...watchKeysFor(item),
+      };
+
+  bool isNotFinished(VideoItem item) => _notFinished
+      .any((v) => v.originalUrl.trim() == item.originalUrl.trim());
+
+  /// Watched videos and those tried and left, the latest first.
+  List<VideoItem> get historyWithNotFinished {
+    final watched = [...history];
+    for (final item in _notFinished.reversed) {
+      final at = _playedAt[item.originalUrl.trim()] ?? 0;
+      final place = watched.indexWhere(
+        (v) => (_playedAt[v.originalUrl.trim()] ?? 0) <= at,
+      );
+      watched.insert(place < 0 ? watched.length : place, item);
+    }
+    return watched;
+  }
+
+  /// Whether [item] was watched in the last 24 hours, when its topic may still
+  /// bring cards.
+  bool wasWatchedToday(VideoItem item, {DateTime? now}) {
+    final at = _playedAt[item.originalUrl.trim()];
+    if (at == null) return false;
+    final age = (now ?? DateTime.now()).millisecondsSinceEpoch - at;
+    return age < const Duration(hours: 24).inMilliseconds;
+  }
+
+  /// Cards already shown for a history topic. A newly watched video on the
+  /// same topic starts again at 0.
+  int historyCardsShown(Set<String> watchedUrls) => watchedUrls.isEmpty
+      ? 0
+      : watchedUrls
+          .map((url) => _historyCards[url.trim()] ?? 0)
+          .reduce((a, b) => a < b ? a : b);
+
+  /// Counts a card shown for a history topic. Saved with [saveFeedMemory].
+  void markHistoryCardShown(Set<String> watchedUrls) {
+    for (final url in watchedUrls) {
+      _historyCards.update(url.trim(), (n) => n + 1, ifAbsent: () => 1);
+    }
+  }
+
+  /// Keeps a video the user played for more than a minute and left. It says
+  /// nothing about the user's tastes.
+  Future<void> recordNotFinished(VideoItem item) async {
+    await init();
+    final url = item.originalUrl.trim();
+    _playedAt[url] = DateTime.now().millisecondsSinceEpoch;
+    if (!history.any((v) => v.originalUrl.trim() == url)) {
+      _notFinished
+        ..removeWhere((v) => v.originalUrl.trim() == url)
+        ..insert(0, item);
+      if (_notFinished.length > _maxHistoryEntries) {
+        _notFinished = _notFinished.sublist(0, _maxHistoryEntries);
+      }
+    }
+    await _persist();
+  }
 
   Future<void> recordWatch(VideoItem item) async {
     await init();
@@ -932,6 +1067,15 @@ class LocalLibrary {
     if (_history.length > _maxHistoryEntries) {
       _history = _history.sublist(0, _maxHistoryEntries);
     }
+    final url = item.originalUrl.trim();
+    _notFinished.removeWhere((v) => v.originalUrl.trim() == url);
+    _playedAt[url] = DateTime.now().millisecondsSinceEpoch;
+    _historyCards.remove(url);
+    final kept = {
+      for (final v in _history.followedBy(_notFinished)) v.originalUrl.trim(),
+    };
+    _playedAt.removeWhere((key, _) => !kept.contains(key));
+    _historyCards.removeWhere((key, _) => !kept.contains(key));
     _explicitInteractionCount++;
     await _persist();
   }
@@ -940,7 +1084,13 @@ class LocalLibrary {
   Future<void> clearHistory() async {
     await init();
     _history.clear();
+    _notFinished = [];
+    _playedAt.clear();
+    _historyCards.clear();
     _feedMemory.clear();
+    _randomSeen.clear();
+    await clearLastFeed();
+    await clearLastPosition();
     await _persist();
   }
 
@@ -948,19 +1098,57 @@ class LocalLibrary {
       shownAt != null &&
       now.millisecondsSinceEpoch - shownAt < feedMemoryWindow.inMilliseconds;
 
-  /// Whether the "All" Feed showed the video with these identity [keys] within
-  /// [feedMemoryWindow].
-  bool wasShownInFeed(Set<String> keys, {DateTime? now}) {
-    if (_feedMemory.isEmpty) return false;
+  /// When the "All" Feed last showed the video with these identity [keys]
+  /// (milliseconds since epoch), or null if not within [feedMemoryWindow].
+  int? lastShownInFeed(Set<String> keys, {DateTime? now}) {
+    if (_feedMemory.isEmpty) return null;
     final time = now ?? DateTime.now();
-    return keys.any((k) => _isRecentlyShown(_feedMemory[k], time));
+    int? last;
+    for (final key in keys) {
+      final shownAt = _feedMemory[key];
+      if (!_isRecentlyShown(shownAt, time)) continue;
+      if (last == null || shownAt! > last) last = shownAt;
+    }
+    return last;
   }
 
+  /// When the user saw this video as a random one, or any card of the "All"
+  /// Feed in [feedMemoryWindow]. Null when neither.
+  int? randomSeenAt(Set<String> keys, {DateTime? now}) {
+    var last = lastShownInFeed(keys, now: now);
+    for (final key in keys) {
+      final seenAt = _randomSeen[key];
+      if (seenAt != null && (last == null || seenAt > last)) last = seenAt;
+    }
+    return last;
+  }
+
+  /// Remembers that the user saw a random video, so that it does not come
+  /// back. Saved with [saveFeedMemory].
+  void markRandomSeen(Set<String> keys, {DateTime? now}) {
+    final time = (now ?? DateTime.now()).millisecondsSinceEpoch;
+    // A video ID covers all URL variants, so URLs are kept only without one.
+    final ids = keys.where((k) => !k.startsWith('url:')).toList();
+    for (final key in ids.isEmpty ? keys : ids) {
+      _randomSeen.remove(key);
+      _randomSeen[key] = time;
+    }
+  }
+
+  bool wasShownInFeed(Set<String> keys, {DateTime? now}) =>
+      lastShownInFeed(keys, now: now) != null;
+
   /// Remembers a shown video by its identity [keys]. Returns false when it was
-  /// already remembered. Call [saveFeedMemory] to keep it across restarts.
-  bool markShownInFeed(Set<String> keys, {DateTime? now}) {
+  /// already remembered, at [since] or later when given. Call [saveFeedMemory]
+  /// to keep it across restarts.
+  bool markShownInFeed(Set<String> keys, {DateTime? now, DateTime? since}) {
     final time = now ?? DateTime.now();
-    if (keys.isEmpty || wasShownInFeed(keys, now: time)) return false;
+    if (keys.isEmpty) return false;
+    final last = lastShownInFeed(keys, now: time);
+    if (last != null &&
+        (since == null || last >= since.millisecondsSinceEpoch)) {
+      return false;
+    }
     // A video ID covers all URL variants, so URLs are kept only without one.
     final ids = keys.where((k) => !k.startsWith('url:')).toList();
     for (final key in ids.isEmpty ? keys : ids) {
@@ -989,7 +1177,7 @@ class LocalLibrary {
       _notTodayDate = today;
     }
     _notToday.addAll(keys);
-    // Otherwise the Feed would leave it out for 30 days, as already shown.
+    // Tomorrow it comes back as a video not shown yet.
     keys.forEach(_feedMemory.remove);
     await _persist();
   }
@@ -1008,8 +1196,36 @@ class LocalLibrary {
     if (excess > 0) {
       _feedMemory.keys.take(excess).toList().forEach(_feedMemory.remove);
     }
+    final oldRandom = _randomSeen.length - _maxRandomSeenEntries;
+    if (oldRandom > 0) {
+      _randomSeen.keys.take(oldRandom).toList().forEach(_randomSeen.remove);
+    }
     await _persist();
   }
+
+  /// The saved first page of the last web \"All\" Feed, shown at opening before
+  /// the new Feed is ready. Null when nothing was saved or the data is damaged.
+  Future<LastFeedData?> readLastFeed() => _lastFeedStore.readLastFeed();
+
+  /// Saves the first page of the \"All\" Feed each time a new one is ready.
+  Future<void> writeLastFeed(LastFeedData data) =>
+      _lastFeedStore.writeLastFeed(data);
+
+  /// Erases the saved feed, used by clearHistory and a backup import.
+  Future<void> clearLastFeed() => _lastFeedStore.clearLastFeed();
+
+  /// The saved play position in seconds for [url], or null when none.
+  Future<int?> readPosition(String url) => _lastPositionStore.readPosition(url);
+
+  /// Saves the play position in seconds for [url], keeping at most 100 videos.
+  Future<void> writePosition(String url, int seconds) =>
+      _lastPositionStore.writePosition(url, seconds);
+
+  /// Erases the saved position for [url] (video finished or watched to 95%).
+  Future<void> erasePosition(String url) => _lastPositionStore.erasePosition(url);
+
+  /// Erases every saved position (used by clearHistory and backup import).
+  Future<void> clearLastPosition() => _lastPositionStore.clearAll();
 
   /// The user's backup. Leaves out the Feed's memory of shown videos.
   String exportToJsonString() => _serialize(includeFeedMemory: false);
@@ -1031,6 +1247,7 @@ class LocalLibrary {
       'enabledProviders': _enabledProviders,
       'bookmarks': _bookmarks.map((v) => v.toJson()).toList(),
       'history': _history.map((v) => v.toJson()).toList(),
+      'notFinished': _notFinished.map((v) => v.toJson()).toList(),
       'favoriteChannels': _favoriteChannels.map((c) => c.toJson()).toList(),
       'boostedTopics': _boostedTopics,
       'dislikedTopics': _dislikedTopics,
@@ -1041,6 +1258,9 @@ class LocalLibrary {
       'blockedChannels': _blockedChannels.map((c) => c.toJson()).toList(),
       if (includeFeedMemory) ...{
         'feedMemory': _feedMemory,
+        'randomSeen': _randomSeen,
+        'playedAt': _playedAt,
+        'historyCards': _historyCards,
         if (_notToday.isNotEmpty)
           'notToday': {'date': _notTodayDate, 'videos': _notToday.toList()},
         'sourceHealth': _sourceHealthLog,
@@ -1147,12 +1367,7 @@ class LocalLibrary {
       if (!merge) {
         _enabledProviders = _initialProviders();
       }
-      for (final entry in rawIncomingProviders.entries) {
-        final key = entry.key.toString().trim().toLowerCase();
-        if (defaultEnabledProviders.containsKey(key) && entry.value is bool) {
-          _enabledProviders[key] = entry.value as bool;
-        }
-      }
+      _enabledProviders.addAll(savedProviders(rawIncomingProviders, decoded));
     }
 
     if (!merge) _dislikeStrengths.clear();
@@ -1233,6 +1448,8 @@ class LocalLibrary {
       ),
     );
 
+    await clearLastFeed();
+    await clearLastPosition();
     await _persist();
   }
 }

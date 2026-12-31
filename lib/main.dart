@@ -1,12 +1,15 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'core/services/share_link.dart';
 import 'ui/screens/usher_home_shell.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  // Screen readers need these labels, and browsers do not turn them on alone.
+  if (kIsWeb) SemanticsBinding.instance.ensureSemantics();
   runApp(const UsherApp());
 }
 

@@ -7,13 +7,14 @@ import '../../core/services/real_view_tracker.dart';
 import '../../router/player_router.dart';
 import 'android_webview_config.dart';
 import 'playback_restriction_overlay.dart';
+import 'fit_mode.dart';
 import 'web_iframe_view.dart';
 
 class PrivacyTwitchPlayer extends StatefulWidget {
   final TwitchRouteType routeType;
   final String mediaId;
   final String originalUrl;
-  final BoxFit fit;
+  final FitMode fit;
   final PlaybackProgressCallback? onPlaybackProgress;
 
   const PrivacyTwitchPlayer({
@@ -21,7 +22,7 @@ class PrivacyTwitchPlayer extends StatefulWidget {
     required this.routeType,
     required this.mediaId,
     required this.originalUrl,
-    this.fit = BoxFit.contain,
+    this.fit = FitMode.fit,
     this.onPlaybackProgress,
   });
 
@@ -131,19 +132,8 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
 
   Future<void> _applyMobileFitMode() async {
     if (kIsWeb || _controller == null) return;
-    final isCover = widget.fit == BoxFit.cover;
-    final js = isCover
-        ? r'''
-            (function() {
-              var f = document.getElementById('usher-twitch-frame');
-              if (f) {
-                f.style.objectFit = 'cover';
-                f.style.transformOrigin = 'center center';
-                f.style.transform = 'scale(1.34)';
-              }
-            })();
-          '''
-        : r'''
+    final js = switch (widget.fit) {
+      FitMode.fit => r'''
             (function() {
               var f = document.getElementById('usher-twitch-frame');
               if (f) {
@@ -152,7 +142,28 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
                 f.style.transform = 'none';
               }
             })();
-          ''';
+          ''',
+      FitMode.zoom => r'''
+            (function() {
+              var f = document.getElementById('usher-twitch-frame');
+              if (f) {
+                f.style.objectFit = 'cover';
+                f.style.transformOrigin = 'center center';
+                f.style.transform = 'scale(1.11)';
+              }
+            })();
+          ''',
+      FitMode.fill => r'''
+            (function() {
+              var f = document.getElementById('usher-twitch-frame');
+              if (f) {
+                f.style.objectFit = 'cover';
+                f.style.transformOrigin = 'center center';
+                f.style.transform = 'scale(1.34)';
+              }
+            })();
+          ''',
+    };
     try {
       await _controller?.runJavaScript(js);
     } catch (_) {}
@@ -306,9 +317,14 @@ class _PrivacyTwitchPlayerState extends State<PrivacyTwitchPlayer> {
         .replaceAll('"', '&quot;')
         .replaceAll('<', '&lt;')
         .replaceAll('>', '&gt;');
-    final initialFitCss = widget.fit == BoxFit.cover
-        ? 'object-fit: cover; transform-origin: center center; transform: scale(1.34);'
-        : 'object-fit: contain; transform-origin: center center; transform: none;';
+    final initialFitCss = switch (widget.fit) {
+      FitMode.fit =>
+        'object-fit: contain; transform-origin: center center; transform: none;',
+      FitMode.zoom =>
+        'object-fit: cover; transform-origin: center center; transform: scale(1.11);',
+      FitMode.fill =>
+        'object-fit: cover; transform-origin: center center; transform: scale(1.34);',
+    };
     return '''
 <!DOCTYPE html>
 <html>

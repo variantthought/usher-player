@@ -29,6 +29,8 @@ import '../widgets/privacy_odysee_player.dart';
 import '../widgets/privacy_twitch_player.dart';
 import '../widgets/privacy_yt_player.dart';
 import '../widgets/usher_network_thumbnail.dart';
+import '../widgets/fit_mode.dart';
+import '../widgets/web_edition_label.dart';
 import '../widgets/web_full_tab_close_button.dart';
 import '../widgets/web_iframe_view.dart';
 
@@ -133,8 +135,15 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   int _loadNonce = 0;
   bool? _isImmersiveUi;
   bool _isPipSupported = false;
-  bool _isFillMode = false;
+  /// How the video is fitted into the display area: fit (black bars possible),
+  /// zoom (enlarged a little, small strip cut off) or fill (enlarged as much
+  /// as needed, more cropped at the edges).
+  FitMode _fitMode = FitMode.fit;
   bool _isExpandedStage = false;
+
+  /// Web only: the browser gave Usher the whole screen.
+  bool _isBrowserFullscreen = false;
+  StreamSubscription<bool>? _browserFullscreenSub;
   Timer? _orientationUnlockTimer;
 
   /// How long a video may take to start before Usher says it is slow.
@@ -148,6 +157,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   // A video joins watch history only after 50% real playback.
   RealViewTracker _viewTracker = RealViewTracker();
   bool _isWatchRecorded = false;
+  bool _isTryRecorded = false;
   VideoItem? _loadedSeedItem;
   final ScreenAwake _screenAwake = ScreenAwake();
 
@@ -155,16 +165,75 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   bool _hasStartedPlaying = false;
   ParsedVideoRoute? _historyRoute;
 
-  BoxFit get _videoBoxFit => _isFillMode ? BoxFit.cover : BoxFit.contain;
+  /// Tracks whether the video was playing on the last progress event,
+  /// to detect pause transitions.
+  bool _wasPlaying = false;
 
+  /// Tracks the last time we saved the play position, to throttle to 10s.
+  DateTime? _lastPositionSaveAt;
+
+  /// The last play position we saved, to avoid duplicate writes.
+  Duration? _lastSavedPosition;
+
+  /// Start-at seconds passed from the previous load (resume point).
+  int _startAtSeconds = 0;
+
+  /// A video left before this is not worth remembering.
+  static const Duration _leastPlace = Duration(seconds: 10);
+
+  /// True once the current video was played past [_leastPlace].
+  bool _hasPassedLeastPlace = false;
+
+  /// Most recent progress report for the current load (used on page hide).
+  PlaybackProgress? _lastProgress;
+
+  /// The last place a player reported. YouTube says that a video paused or
+  /// ended without saying where.
+  Duration? _lastKnownPosition;
+
+  /// True once the 95% erasure for the current video has already happened.
+  bool _isPositionErased = false;
+
+  /// Saves the play position when the page is hidden.
+  late final AppLifecycleListener _pageListener;
+
+  /// BoxFit for the thumbnail and anything that only knows contain/cover:
+  /// fit keeps black bars, zoom and fill both cover.
+  BoxFit get _videoBoxFit =>
+      _fitMode == FitMode.fit ? BoxFit.contain : BoxFit.cover;
+
+  /// Cycles through fit, zoom and fill. Changing the mode never reloads or
+  /// restarts the video.
   void _toggleFitMode() {
-    setState(() => _isFillMode = !_isFillMode);
+    setState(() {
+      _fitMode = switch (_fitMode) {
+        FitMode.fit => FitMode.zoom,
+        FitMode.zoom => FitMode.fill,
+        FitMode.fill => FitMode.fit,
+      };
+    });
   }
 
   void _toggleExpandedStage() {
     final next = !_isExpandedStage;
     setState(() => _isExpandedStage = next);
     widget.onExpandedChanged?.call(next);
+    if (!kIsWeb) return;
+    // If the browser refuses, the player stays expanded with its buttons.
+    if (next) {
+      unawaited(enterBrowserFullscreen());
+    } else {
+      exitBrowserFullscreen();
+    }
+  }
+
+  void _onBrowserFullscreenChanged(bool isFullscreen) {
+    if (!mounted || _isBrowserFullscreen == isFullscreen) return;
+    setState(() {
+      _isBrowserFullscreen = isFullscreen;
+      if (!isFullscreen) _isExpandedStage = false;
+    });
+    if (!isFullscreen) widget.onExpandedChanged?.call(false);
   }
 
   bool get _isTwitchDisabledForActiveRoute =>
@@ -183,6 +252,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   void initState() {
     super.initState();
     _urlController = TextEditingController(text: widget.initialUrl ?? '');
+    _browserFullscreenSub = watchBrowserFullscreen(_onBrowserFullscreenChanged);
+    _pageListener = AppLifecycleListener(
+      onHide: () => unawaited(_saveLastPlace()),
+    );
     _aiPulseController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 900),
@@ -322,7 +395,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       final isSilentFrame = kIsWeb &&
           (_activeRoute?.platform == VideoPlatform.odysee ||
               _peerTubeEmbedUrl != null ||
-              _archiveEmbedUrl != null);
+              _archiveEmbedUrl != null ||
+              // YouTube has not answered, so it may well be playing.
+              (_activeRoute?.platform == VideoPlatform.youtube &&
+                  _ytPlayerKey.currentState?.hasWebAnswer != true));
       if (!isSilentFrame) setState(() => _isSlowStart = true);
     });
   }
@@ -349,6 +425,13 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   }
 
   void _handlePlaybackProgress(int nonce, PlaybackProgress progress) {
+    if (mounted && nonce == _loadNonce) {
+      _lastProgress = progress;
+      final position = progress.position;
+      if (position != null && position > Duration.zero) {
+        _lastKnownPosition = position;
+      }
+    }
     if (mounted && nonce == _loadNonce && widget.isActiveTab) {
       if (progress.isPlaying) {
         _screenAwake.videoIsPlaying();
@@ -356,6 +439,12 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         _screenAwake.videoIsPaused();
       }
     }
+    // Detect pause transition to save the position immediately.
+    if (mounted && nonce == _loadNonce && _wasPlaying && !progress.isPlaying) {
+      unawaited(_savePlayPosition(progress, force: true));
+    }
+    _wasPlaying = progress.isPlaying;
+
     if (mounted &&
         nonce == _loadNonce &&
         progress.isPlaying &&
@@ -364,13 +453,146 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       _hasStartedPlaying = true;
       _endSlowStart();
     }
+
+    // Save the play position while playing, throttled to 10 seconds.
+    if (mounted && nonce == _loadNonce && progress.isPlaying) {
+      unawaited(_savePlayPosition(progress));
+    }
+
     if (!mounted || nonce != _loadNonce || _isWatchRecorded) return;
-    if (!_viewTracker.addProgress(progress)) return;
+    if (!_viewTracker.addProgress(progress)) {
+      // Played for a while but not half: leaving it now means "tried and left".
+      if (!_isTryRecorded &&
+          _viewTracker.duration != null &&
+          _viewTracker.played >= const Duration(minutes: 1)) {
+        _isTryRecorded = true;
+        unawaited(_recordRealView(isFinished: false));
+      }
+      return;
+    }
     _isWatchRecorded = true;
     unawaited(_recordRealView());
   }
 
-  Future<void> _recordRealView() async {
+  /// The name a saved place is kept under: the video's own page, so that it is
+  /// found again whether the video comes from the Feed (which may play its
+  /// stream directly), from a link, or after the page was refreshed.
+  static String _placeKey(ParsedVideoRoute route, VideoItem? seed) {
+    final page = seed?.originalUrl.trim() ?? '';
+    return page.isNotEmpty
+        ? PlayerRouter.parseUrl(page).originalUrl
+        : route.originalUrl;
+  }
+
+  /// The second [route] was left at, or null when there is nothing to offer.
+  /// Odysee and Twitch cannot start in the middle.
+  Future<int?> _readPlace(ParsedVideoRoute route, VideoItem? seed) async {
+    final library = widget.library;
+    if (library == null ||
+        route.platform == VideoPlatform.odysee ||
+        route.platform == VideoPlatform.twitch) {
+      return null;
+    }
+    try {
+      // Before v0.34 it was kept under the address that played.
+      final seconds = await library.readPosition(_placeKey(route, seed)) ??
+          await library.readPosition(route.originalUrl);
+      return seconds != null && seconds >= _leastPlace.inSeconds
+          ? seconds
+          : null;
+    } catch (_) {
+      // The browser blocks its storage: play without the saved place.
+      return null;
+    }
+  }
+
+  /// Where the video that is open now is, so that Play goes on from there. 0
+  /// when it has ended, and null when its player has not said.
+  int? get _currentSecond {
+    final position = _lastKnownPosition;
+    if (position == null) return null;
+    final last = _lastProgress;
+    if (last != null && (last.isLive || last.duration == Duration.zero)) {
+      return 0;
+    }
+    return _isAtTheEnd(position, last?.duration) ? 0 : position.inSeconds;
+  }
+
+  bool _isAtTheEnd(Duration position, Duration? reported) {
+    final duration = reported ?? _viewTracker.duration;
+    return duration != null && position >= duration * 0.95;
+  }
+
+  /// Keeps the exact place of a video that is being left.
+  Future<void> _saveLastPlace() async {
+    final last = _lastProgress;
+    if (last == null) return;
+    try {
+      await _savePlayPosition(last, force: true);
+    } catch (_) {
+      // The browser blocks its storage: nothing is kept.
+    }
+  }
+
+  Future<void> _erasePlace(ParsedVideoRoute route, VideoItem? seed) async {
+    final library = widget.library;
+    if (library == null) return;
+    for (final key in {_placeKey(route, seed), route.originalUrl}) {
+      await library.erasePosition(key);
+    }
+  }
+
+  /// Saves the play position of the current video, so that Play goes on from
+  /// there next time.
+  ///
+  /// Not for live videos. Erased at 95%, at the end, and when the user goes
+  /// back to the start. Throttled to at most once every 10 seconds while
+  /// playing; [force] skips the throttle (pause, close and page-hide saves).
+  Future<void> _savePlayPosition(
+    PlaybackProgress progress, {
+    bool force = false,
+  }) async {
+    final lib = widget.library;
+    if (lib == null) return;
+    final route = _activeRoute;
+    if (route == null) return;
+    // Live, or a player that does not know the length yet.
+    if (progress.isLive || progress.duration == Duration.zero) return;
+    final position = progress.position ?? _lastKnownPosition;
+    if (position == null) return;
+    final isAtStart = position < _leastPlace;
+    // A video that goes on from its place can say 0 before it gets there.
+    if (isAtStart && !_hasPassedLeastPlace) return;
+    _hasPassedLeastPlace = true;
+    if (isAtStart || _isAtTheEnd(position, progress.duration)) {
+      // Forget the place, once.
+      if (!_isPositionErased) {
+        _isPositionErased = true;
+        _lastSavedPosition = null;
+        await _erasePlace(route, _loadedSeedItem);
+      }
+      return;
+    }
+    // Throttle to once every 10 seconds; never write the same position twice.
+    final now = DateTime.now();
+    if (!force &&
+        _lastPositionSaveAt != null &&
+        now.difference(_lastPositionSaveAt!) < const Duration(seconds: 10)) {
+      return;
+    }
+    if (_lastSavedPosition != null && _lastSavedPosition == position) {
+      return;
+    }
+    _lastPositionSaveAt = now;
+    _lastSavedPosition = position;
+    _isPositionErased = false;
+    await lib.writePosition(
+      _placeKey(route, _loadedSeedItem),
+      position.inSeconds,
+    );
+  }
+
+  Future<void> _recordRealView({bool isFinished = true}) async {
     final lib = widget.library;
     final route = _historyRoute ?? _activeRoute;
     if (lib == null || route == null) return;
@@ -393,7 +615,12 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
             isPossibleAi: current.isPossibleAi,
           );
     try {
-      await lib.recordWatch(watched.copyWith(duration: _viewTracker.duration));
+      final played = watched.copyWith(duration: _viewTracker.duration);
+      if (isFinished) {
+        await lib.recordWatch(played);
+      } else {
+        await lib.recordNotFinished(played);
+      }
       if (mounted) widget.onLibraryChanged?.call();
     } catch (_) {}
   }
@@ -1720,10 +1947,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     final item = await _resolveCurrentItemForTaste(route);
     if (item == null || !mounted) return;
 
-    final keywords = LocalRecommendationService(library: lib)
-        .extractTopicKeywordsForVideo(item);
-    if (keywords.isNotEmpty) {
-      await lib.boostTopics(keywords);
+    final topic = LocalRecommendationService(library: lib)
+        .extractTopicPhraseForVideo(item);
+    if (topic.isNotEmpty) {
+      await lib.boostTopics([topic]);
     }
     if (!mounted) return;
     setState(() => _isBoostedCurrentVideo = true);
@@ -1732,8 +1959,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          keywords.isNotEmpty
-              ? 'Boosted topics: ${keywords.take(3).join(', ')}'
+          topic.isNotEmpty
+              ? 'More My Kind: $topic'
               : 'Saved taste preference for future Feed refreshes',
         ),
         duration: const Duration(seconds: 2),
@@ -1786,10 +2013,19 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     );
   }
 
+  /// A refresh of the page must not bring a closed video back.
+  void _clearBrowserAddress() {
+    if (!isHostedWeb) return;
+    final address = Uri.base;
+    showAddressInBrowser('${address.origin}${ShareLink.appPath(address)}');
+  }
+
   /// Closes the video and empties the Player.
   void _closeVideo() {
     // Anything still loading for this video is no longer wanted.
     _loadNonce++;
+    unawaited(_saveLastPlace());
+    _clearBrowserAddress();
     setState(() {
       _urlController.clear();
       _isPlaying = false;
@@ -1807,6 +2043,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       _isResolving = false;
       _isBoostedCurrentVideo = false;
       _isPossibleAi = false;
+      _startAtSeconds = 0;
+      _lastProgress = null;
+      _lastKnownPosition = null;
       _stopAiPillPulse();
     });
   }
@@ -1950,6 +2189,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       trimmed,
       seedItem: widget.initialVideoItem,
       autoPlay: true,
+      startAt: _currentSecond,
     );
   }
 
@@ -1970,10 +2210,12 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     });
   }
 
+  /// Opens a video. It starts at [startAt], or else where it was left.
   Future<void> _loadUrl(
     String rawInput, {
     VideoItem? seedItem,
     bool autoPlay = true,
+    int? startAt,
   }) async {
     var trimmed = rawInput.trim();
     if (trimmed.isEmpty) return;
@@ -1987,6 +2229,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     final isArchiveOrg = route.platform == VideoPlatform.unknown &&
         _isArchiveOrgDetailsUrl(route.originalUrl);
     final nonce = ++_loadNonce;
+    final leaving = _saveLastPlace();
     if (route.platform == VideoPlatform.odysee) _showOdyseeNoticeOnce();
 
     final matchingSeed = (seedItem != null &&
@@ -1994,6 +2237,13 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                 seedItem.streamUrl?.trim() == route.originalUrl))
         ? seedItem
         : null;
+
+    if (autoPlay && startAt == null) {
+      await leaving;
+      startAt = await _readPlace(route, matchingSeed);
+      if (!mounted || nonce != _loadNonce) return;
+    }
+
     final reuseLoadedMeta = autoPlay &&
         _activeRoute != null &&
         _activeRoute!.originalUrl == route.originalUrl &&
@@ -2026,17 +2276,26 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         matchingSeed ?? (reuseLoadedMeta ? _loadedSeedItem : null);
     _historyRoute = null;
     _isWatchRecorded = false;
+    _isTryRecorded = false;
     _viewTracker =
         RealViewTracker(expectedDuration: _loadedSeedItem?.duration);
 
     _slowStartTimer?.cancel();
     _hasStartedPlaying = false;
+    _wasPlaying = false;
+    _lastPositionSaveAt = null;
+    _lastSavedPosition = null;
+    _lastProgress = null;
+    _lastKnownPosition = null;
+    _isPositionErased = false;
+    _hasPassedLeastPlace = false;
     if (autoPlay) {
       _watchForSlowStart(nonce);
       if (widget.isActiveTab) _screenAwake.videoIsPlaying();
     }
 
     setState(() {
+      _startAtSeconds = startAt ?? 0;
       _isSlowStart = false;
       _areCaptionsMissing = false;
       _ytPlayerKey = GlobalKey<PrivacyYtPlayerState>();
@@ -2069,7 +2328,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     });
 
     final shareUrl = _shareUrl;
-    if (isHostedWeb && shareUrl != null) showAddressInBrowser(shareUrl);
+    if (shareUrl == null) {
+      _clearBrowserAddress();
+    } else if (isHostedWeb) {
+      showAddressInBrowser(shareUrl);
+    }
 
     if (route.platform == VideoPlatform.unknown && !isArchiveOrg) {
       setState(() {
@@ -2250,7 +2513,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     }
 
     final fallbackEmbedUrl =
-        'https://archive.org/embed/${Uri.encodeComponent(identifier)}';
+        'https://archive.org/embed/${Uri.encodeComponent(identifier)}'
+        '${_startAtSeconds > 0 ? '?start=$_startAtSeconds' : ''}';
     final thumbUrl = 'https://archive.org/services/img/$identifier';
     String title = _resolvedTitle ?? identifier;
     String? creatorRaw = _resolvedChannelId;
@@ -2383,8 +2647,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     final subtitleParam = _areCaptionsOn
         ? '&subtitle=${resolveCaptionLanguage(widget.library?.captionLanguageOverride)}'
         : '';
+    final startParam = _startAtSeconds > 0 ? '&start=${_startAtSeconds}s' : '';
     final fallbackEmbedUrl =
-        'https://$instanceHost/videos/embed/${Uri.encodeComponent(videoId)}?autoplay=1&warningTitle=0&peertubeLink=0${kIsWeb ? '&api=1' : ''}$subtitleParam';
+        'https://$instanceHost/videos/embed/${Uri.encodeComponent(videoId)}?autoplay=1&warningTitle=0&peertubeLink=0${kIsWeb ? '&api=1' : ''}$subtitleParam$startParam';
 
     String? title = _resolvedTitle;
     String? channelName = _resolvedChannelName;
@@ -2804,9 +3069,16 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         title: _restrictionTitle ?? PlaybackRestrictionOverlay.defaultTitle,
         message: _restrictionMessage ??
             'This video could not start inside Usher. Tap Open in Browser to watch externally.',
-        onRetry: _isUnsupportedLink ? null : () => _loadUrl(_restrictionUrl!),
+        onRetry: _isUnsupportedLink
+            ? null
+            : () => _loadUrl(_restrictionUrl!, startAt: _startAtSeconds),
         onDismiss: () {
+          _loadNonce++;
+          _clearBrowserAddress();
           setState(() {
+            _startAtSeconds = 0;
+            _lastProgress = null;
+            _lastKnownPosition = null;
             _restrictionTitle = null;
             _restrictionUrl = null;
             _restrictionMessage = null;
@@ -2861,9 +3133,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       return PrivacyYtPlayer(
         key: _ytPlayerKey,
         videoId: route.videoId,
-        fit: _videoBoxFit,
+        fit: _fitMode,
         autoCaptions: _areCaptionsOn,
         captionLanguage: widget.library?.captionLanguageOverride,
+        startAtSeconds: _startAtSeconds,
         onPlaybackProgress: onProgress,
       );
     }
@@ -2876,7 +3149,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         claimName: route.claimName!,
         claimId: route.claimId!,
         originalUrl: route.originalUrl,
-        fit: _videoBoxFit,
+        fit: _fitMode,
         onPlaybackProgress: onProgress,
       );
     }
@@ -2956,7 +3229,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         routeType: route.twitchType ?? TwitchRouteType.channel,
         mediaId: route.videoId,
         originalUrl: route.originalUrl,
-        fit: _videoBoxFit,
+        fit: _fitMode,
         onPlaybackProgress: onProgress,
       );
     }
@@ -2992,8 +3265,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         // plays the stream URL directly.
         originalUrl: _loadedSeedItem?.originalUrl ?? route.originalUrl,
         onFallbackRequested: fallbackHandler,
-        fit: _videoBoxFit,
+        fit: _fitMode,
         autoCaptions: _areCaptionsOn,
+        startAtSeconds: _startAtSeconds,
         onCaptionsMissing: () => _handleCaptionsMissing(nonce),
         captionLanguage: widget.library?.captionLanguageOverride,
         onPlaybackProgress: onProgress,
@@ -3008,7 +3282,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         embedUrl: _peerTubeEmbedUrl!,
         originalUrl: route.originalUrl,
         instanceHost: host,
-        fit: _videoBoxFit,
+        fit: _fitMode,
         captionsOn: _areCaptionsOn,
         captionLanguage: widget.library?.captionLanguageOverride,
         onPlaybackProgress: onProgress,
@@ -3020,9 +3294,12 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         key: ValueKey('ia_embed_${_archiveEmbedUrl}_$_loadNonce'),
         embedUrl: _archiveEmbedUrl!,
         originalUrl: route.originalUrl,
-        onStartOver: () =>
-            _loadUrl(route.originalUrl, seedItem: _loadedSeedItem),
-        fit: _videoBoxFit,
+        onStartOver: () => _loadUrl(
+          route.originalUrl,
+          seedItem: _loadedSeedItem,
+          startAt: _startAtSeconds,
+        ),
+        fit: _fitMode,
         captionsOn: _areCaptionsOn,
         captionLanguage: widget.library?.captionLanguageOverride,
         onPlaybackProgress: onProgress,
@@ -3054,6 +3331,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
 
   @override
   void dispose() {
+    unawaited(_saveLastPlace());
+    _browserFullscreenSub?.cancel();
+    _pageListener.dispose();
     _slowStartTimer?.cancel();
     _screenAwake.release();
     _orientationUnlockTimer?.cancel();
@@ -3212,8 +3492,11 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   }
 
   Widget _buildFitFillButton({bool compact = false}) {
-    final tooltip =
-        _isFillMode ? 'Fill mode — switch to Fit (black bars)' : 'Fit mode — switch to Fill (zoom)';
+    final tooltip = switch (_fitMode) {
+      FitMode.fit => 'Fit mode — switch to Zoom',
+      FitMode.zoom => 'Zoom mode — switch to Fill',
+      FitMode.fill => 'Fill mode — switch to Fit (black bars)',
+    };
     return Tooltip(
       message: tooltip,
       child: SizedBox(
@@ -3223,19 +3506,23 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           onPressed: _toggleFitMode,
           style: OutlinedButton.styleFrom(
             padding: EdgeInsets.zero,
-            backgroundColor: _isFillMode
-                ? Colors.amber.withValues(alpha: 0.16)
-                : const Color(0xFF141414),
+            backgroundColor: _fitMode == FitMode.fit
+                ? const Color(0xFF141414)
+                : Colors.amber.withValues(alpha: 0.16),
             side: BorderSide(
-              color: _isFillMode ? Colors.amber : Colors.white24,
+              color: _fitMode == FitMode.fit ? Colors.white24 : Colors.amber,
             ),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(10),
             ),
           ),
           child: Icon(
-            _isFillMode ? Icons.crop_free : Icons.fit_screen,
-            color: _isFillMode ? Colors.amber : Colors.white70,
+            switch (_fitMode) {
+              FitMode.fit => Icons.fit_screen,
+              FitMode.zoom => Icons.zoom_in,
+              FitMode.fill => Icons.crop_free,
+            },
+            color: _fitMode == FitMode.fit ? Colors.white70 : Colors.amber,
             size: compact ? 19 : 21,
           ),
         ),
@@ -3340,6 +3627,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
             ? null
             : AppBar(
                 title: const Text('Usher'),
+                flexibleSpace: const WebEditionLabel(),
                 backgroundColor: Colors.black,
                 foregroundColor: Colors.white,
                 elevation: 0,
@@ -3359,7 +3647,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
               ),
         body: LayoutBuilder(
           builder: (context, constraints) {
-            const double expandedBarHeight = 54.0;
+            // In real full screen the video takes the place of the buttons.
+            final bool hideExpandedBar = isExpanded && _isBrowserFullscreen;
+            final double expandedBarHeight = hideExpandedBar ? 0.0 : 54.0;
             final double maxStageHeight = (kIsWeb && constraints.maxWidth > 600)
                 ? (constraints.maxHeight * 0.62)
                 : constraints.maxHeight;
@@ -3406,7 +3696,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                     ),
                   ),
                 ),
-                if (isExpanded)
+                if (isExpanded && !hideExpandedBar)
                   Container(
                     height: expandedBarHeight,
                     color: const Color(0xFF000000),
@@ -3611,31 +3901,43 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                           const SizedBox(height: 10),
                           Row(
                             children: [
-                              Expanded(
-                                child: ElevatedButton.icon(
-                                  onPressed: _handlePrimaryAction,
-                                  icon: Icon(
-                                    showPlayLabel
-                                        ? Icons.play_arrow_rounded
-                                        : Icons.download_rounded,
-                                    color: Colors.black,
-                                    size: isLoaded ? 22 : 20,
+                              // Shrinks when the icons need the room.
+                              Flexible(
+                                child: SizedBox(
+                                  width:
+                                      (constraints.maxWidth / 3).clamp(
+                                    0.0,
+                                    160.0,
                                   ),
-                                  label: Text(
-                                    showPlayLabel ? 'Play' : 'Load',
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.w700,
+                                  height: 42,
+                                  child: ElevatedButton.icon(
+                                    onPressed: _handlePrimaryAction,
+                                    icon: Icon(
+                                      showPlayLabel
+                                          ? Icons.play_arrow_rounded
+                                          : Icons.download_rounded,
+                                      color: Colors.black,
+                                      size: isLoaded ? 22 : 20,
                                     ),
-                                  ),
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: Colors.amber,
-                                    foregroundColor: Colors.black,
-                                    minimumSize: const Size(0, 46),
-                                    padding: const EdgeInsets.symmetric(
-                                      vertical: 13,
+                                    label: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Text(
+                                        showPlayLabel ? 'Play' : 'Load',
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
                                     ),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(10),
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: Colors.amber,
+                                      foregroundColor: Colors.black,
+                                      minimumSize: const Size(0, 42),
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 10,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -3893,7 +4195,7 @@ class _IsolatedPeerTubeEmbedPlayer extends StatefulWidget {
   final String embedUrl;
   final String originalUrl;
   final String instanceHost;
-  final BoxFit fit;
+  final FitMode fit;
   final bool captionsOn;
   final String? captionLanguage;
   final PlaybackProgressCallback? onPlaybackProgress;
@@ -3903,7 +4205,7 @@ class _IsolatedPeerTubeEmbedPlayer extends StatefulWidget {
     required this.embedUrl,
     required this.originalUrl,
     required this.instanceHost,
-    this.fit = BoxFit.contain,
+    this.fit = FitMode.fit,
     this.captionsOn = true,
     this.captionLanguage,
     this.onPlaybackProgress,
@@ -4008,7 +4310,14 @@ class _IsolatedPeerTubeEmbedPlayerState
 
   Future<void> _applyMobileFitStyle() async {
     if (kIsWeb || _controller == null) return;
-    final fitValue = widget.fit == BoxFit.cover ? 'cover' : 'contain';
+    final fitCss = switch (widget.fit) {
+      FitMode.fit =>
+          'object-fit: contain !important; transform: none !important; transform-origin: center center !important;',
+      FitMode.zoom =>
+          'object-fit: contain !important; transform: scale(1.11) !important; transform-origin: center center !important;',
+      FitMode.fill =>
+          'object-fit: cover !important; transform: none !important; transform-origin: center center !important;',
+    };
     final js = '''
       (function() {
         try {
@@ -4018,7 +4327,7 @@ class _IsolatedPeerTubeEmbedPlayerState
             style.id = 'usher-fit-style';
             if (document.head) document.head.appendChild(style);
           }
-          style.textContent = 'html, body { margin: 0 !important; padding: 0 !important; width: 100% !important; height: 100% !important; background: #000000 !important; overflow: hidden !important; } video { object-fit: $fitValue !important; background: #000000 !important; }';
+          style.textContent = 'html, body { margin: 0 !important; padding: 0 !important; width: 100% !important; height: 100% !important; background: #000000 !important; overflow: hidden !important; } video { $fitCss background: #000000 !important; }';
         } catch (_) {}
       })();
     ''';
@@ -4082,6 +4391,11 @@ class _IsolatedPeerTubeEmbedPlayerState
   /// video has.
   void _handleWebMessage(String origin, String data) {
     if (!mounted || origin != Uri.tryParse(widget.embedUrl)?.origin) return;
+    final progress = PlaybackProgress.tryParsePeerTubeMessage(data);
+    if (progress != null) {
+      widget.onPlaybackProgress?.call(progress);
+      return;
+    }
     final reply = PeerTubeEmbedCaptions.handshakeReply(data);
     if (reply != null) {
       _sendWebMessage(reply);
@@ -4348,7 +4662,7 @@ class _IsolatedPeerTubeEmbedPlayerState
 class _IsolatedArchiveEmbedPlayer extends StatefulWidget {
   final String embedUrl;
   final String originalUrl;
-  final BoxFit fit;
+  final FitMode fit;
   final bool captionsOn;
   final String? captionLanguage;
   final PlaybackProgressCallback? onPlaybackProgress;
@@ -4361,7 +4675,7 @@ class _IsolatedArchiveEmbedPlayer extends StatefulWidget {
     required this.embedUrl,
     required this.originalUrl,
     required this.onStartOver,
-    this.fit = BoxFit.contain,
+    this.fit = FitMode.fit,
     this.captionsOn = true,
     this.captionLanguage,
     this.onPlaybackProgress,
@@ -4473,7 +4787,14 @@ class _IsolatedArchiveEmbedPlayerState
 
   Future<void> _applyMobileFitStyle() async {
     if (kIsWeb || _controller == null) return;
-    final fitValue = widget.fit == BoxFit.cover ? 'cover' : 'contain';
+    final fitCss = switch (widget.fit) {
+      FitMode.fit =>
+          'object-fit: contain !important; transform: none !important; transform-origin: center center !important;',
+      FitMode.zoom =>
+          'object-fit: contain !important; transform: scale(1.11) !important; transform-origin: center center !important;',
+      FitMode.fill =>
+          'object-fit: cover !important; transform: none !important; transform-origin: center center !important;',
+    };
     final js = '''
       (function() {
         try {
@@ -4483,7 +4804,7 @@ class _IsolatedArchiveEmbedPlayerState
             style.id = 'usher-fit-style';
             if (document.head) document.head.appendChild(style);
           }
-          style.textContent = 'html, body { margin: 0 !important; padding: 0 !important; width: 100% !important; height: 100% !important; background: #000000 !important; overflow: hidden !important; } video { object-fit: $fitValue !important; background: #000000 !important; }';
+          style.textContent = 'html, body { margin: 0 !important; padding: 0 !important; width: 100% !important; height: 100% !important; background: #000000 !important; overflow: hidden !important; } video { $fitCss background: #000000 !important; }';
         } catch (_) {}
       })();
     ''';
