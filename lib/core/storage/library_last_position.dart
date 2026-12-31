@@ -26,7 +26,7 @@ class LastPositionStore {
   /// The saved play position in seconds for [url], or null when none.
   Future<int?> readPosition(String url) async {
     final all = await _read();
-    return all[url.trim()] as int?;
+    return all[url.trim()];
   }
 
   /// Saves the play position in seconds for [url], keeping at most

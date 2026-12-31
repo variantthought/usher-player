@@ -2,7 +2,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/models/video_item.dart';
-import '../../core/services/source_health.dart';
 import '../../core/storage/local_library.dart';
 import '../../providers/peertube_provider.dart';
 import '../widgets/info_button.dart';
