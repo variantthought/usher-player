@@ -16,7 +16,9 @@ class VideoItem {
   final String? description;
   final List<String> tags;
   final bool isBookmarked;
-  final bool isPossibleAi;
+
+  /// The creator told the site: true AI, false no AI, null not said.
+  final bool? isAiDeclared;
 
   /// Views when the video was fetched, if the site tells. Not saved.
   final int? viewCount;
@@ -36,7 +38,7 @@ class VideoItem {
     this.description,
     this.tags = const [],
     this.isBookmarked = false,
-    this.isPossibleAi = false,
+    this.isAiDeclared,
     this.viewCount,
   });
 
@@ -75,7 +77,7 @@ class VideoItem {
     String? description,
     List<String>? tags,
     bool? isBookmarked,
-    bool? isPossibleAi,
+    bool? isAiDeclared,
   }) {
     return VideoItem(
       id: id ?? this.id,
@@ -92,7 +94,7 @@ class VideoItem {
       description: description ?? this.description,
       tags: tags ?? this.tags,
       isBookmarked: isBookmarked ?? this.isBookmarked,
-      isPossibleAi: isPossibleAi ?? this.isPossibleAi,
+      isAiDeclared: isAiDeclared ?? this.isAiDeclared,
       viewCount: viewCount,
     );
   }
@@ -113,7 +115,7 @@ class VideoItem {
       'description': description,
       'tags': tags,
       'isBookmarked': isBookmarked,
-      'isPossibleAi': isPossibleAi,
+      'isAiDeclared': isAiDeclared,
     };
   }
 
@@ -148,7 +150,7 @@ class VideoItem {
               .toList() ??
           const [],
       isBookmarked: json['isBookmarked'] as bool? ?? false,
-      isPossibleAi: json['isPossibleAi'] as bool? ?? false,
+      isAiDeclared: json['isAiDeclared'] as bool?,
     );
   }
 
@@ -198,13 +200,6 @@ class VideoItem {
     final description =
         (json['description'] ?? json['truncatedDescription']) as String?;
 
-    final possibleAi = AiContentDetector.isPossibleAiMetadata(
-      title: title,
-      description: description,
-      tags: parsedTags,
-      peerTubeAiFlag: AiContentDetector.hasPeerTubeAiUsage(json),
-    );
-
     return VideoItem(
       id: uuid,
       title: title,
@@ -223,7 +218,7 @@ class VideoItem {
           publishedRaw != null ? DateTime.tryParse(publishedRaw) : null,
       description: description,
       tags: parsedTags,
-      isPossibleAi: possibleAi,
+      isAiDeclared: AiContentDetector.declaration(json),
     );
   }
 
@@ -306,12 +301,6 @@ class VideoItem {
         ? PlayerRouter.buildOdyseeEmbedUrl(claimName, claimId)
         : null;
 
-    final possibleAi = AiContentDetector.isPossibleAiMetadata(
-      title: title,
-      description: description,
-      tags: parsedTags,
-    );
-
     return VideoItem(
       id: claimId.isNotEmpty ? 'odysee_$claimId' : 'odysee_$claimName',
       title: title,
@@ -326,7 +315,6 @@ class VideoItem {
       publishedAt: publishedAt,
       description: description,
       tags: parsedTags,
-      isPossibleAi: possibleAi,
     );
   }
 

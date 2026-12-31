@@ -433,17 +433,17 @@ void _expectNoRepeats(List<VideoItem> feed) {
   expect(feed.map((v) => v.originalUrl).toSet().length, feed.length);
 }
 
+VideoItem video(String title, {List<String> tags = const []}) => VideoItem(
+      id: title,
+      title: title,
+      channelName: 'Someone',
+      source: VideoPlatform.youtube,
+      originalUrl: 'https://videos.example/${title.hashCode}',
+      tags: tags,
+    );
+
 void main() {
   group('12-card Feed cycle', () {
-    VideoItem video(String title, {List<String> tags = const []}) => VideoItem(
-          id: title,
-          title: title,
-          channelName: 'Someone',
-          source: VideoPlatform.youtube,
-          originalUrl: 'https://videos.example/${title.hashCode}',
-          tags: tags,
-        );
-
     test('repeats 2x2 + 4 random interest within and across pages', () async {
       await _withSession(_FakeLibrary(), _FakeWeb(), (session, _) async {
         final feed = <VideoItem>[];
@@ -1225,32 +1225,57 @@ void main() {
       });
     });
 
-    test('a history topic gives 2 cards in 24 hours, then is forgotten',
-        () async {
+    test('a history topic gives the same 2 cards for 3 days of use', () async {
+      var now = DateTime(2027, 1, 1, 10);
       final library = _FakeLibrary()
+        ..clock = (() => now)
         ..boostedTopics = []
         ..history = [video('Iran war explained', tags: ['iran', 'war'])];
-      Future<int> topicCards() async {
-        var count = 0;
+      Future<Set<String>> topicCards() async {
+        final found = <String>{};
         await _withSession(library, _FakeWeb(), (session, _) async {
           for (var page = 0; page < 3; page++) {
             for (final v in await session.nextPage()) {
               final reason = session.reasonFor(v)!;
               if (reason.kind != FeedReasonKind.history) continue;
               expect(reason.detail, 'iran war');
-              library.markHistoryCardShown(reason.sources);
-              count++;
+              final keys = LocalRecommendationService.videoIdentityKeys(v);
+              if (library.noteHistoryCard(keys)) {
+                library.markHistoryCardShown(reason.sources);
+              }
+              found.add(v.originalUrl);
             }
           }
         });
-        return count;
+        return found;
       }
 
-      expect(await topicCards(), 2);
-      expect(await topicCards(), 0, reason: 'after a refresh');
+      void pass(Set<String> urls) {
+        for (final url in urls) {
+          library.markPassed(LocalRecommendationService.videoIdentityKeys(
+            VideoItem(
+              id: url,
+              title: '',
+              channelName: '',
+              source: PlayerRouter.parseUrl(url).platform,
+              originalUrl: url,
+            ),
+          ));
+        }
+      }
+
+      final first = await topicCards();
+      expect(first.length, 2);
+      expect(await topicCards(), first, reason: 'after a refresh');
+      for (var day = 0; day < 3; day++) {
+        expect(await topicCards(), first, reason: 'day $day');
+        pass(first);
+        now = now.add(const Duration(days: 1));
+      }
+      expect(await topicCards(), isEmpty, reason: 'after 3 days');
       library.history = [video('Coral reefs')];
       library.watchedToday = false;
-      expect(await topicCards(), 0, reason: 'a day later');
+      expect(await topicCards(), isEmpty, reason: 'topic no longer open');
     });
 
     test('one topic never takes more than 2 cards a step', () async {
@@ -1850,6 +1875,230 @@ void main() {
           ),
           seenAt.millisecondsSinceEpoch,
         );
+        expect(library.exportToJsonString(), isNot(contains('dQw4w9WgXcQ')));
+      });
+    });
+
+    group('Make Room', () {
+      late DateTime now;
+      setUp(() => now = DateTime(2027, 1, 1, 10));
+
+      Set<String> keysOf(VideoItem v) =>
+          LocalRecommendationService.videoIdentityKeys(v);
+
+      /// Opens a new Feed: every card with the reason it is there.
+      Future<List<({VideoItem video, FeedReasonKind kind})>> open(
+        _FakeLibrary library,
+        _FakeWeb web, {
+        int pages = 1,
+        List<String> block = _fullCycle,
+      }) =>
+          http.runWithClient(() async {
+            library.clock = () => now;
+            final session = LocalRecommendationService(library: library)
+                .startFeedCycle(
+              seenVideoIds: <String>{},
+              lastShownAt: (v) => library.lastShownInFeed(keysOf(v), now: now),
+              randomShownAt: (v) => library.randomSeenAt(keysOf(v), now: now),
+              random: Random(7),
+            );
+            final feed = <VideoItem>[];
+            for (var i = 0; i < pages; i++) {
+              feed.addAll(await session.nextPage());
+            }
+            _expectBlocks(feed, block, blocks: pages * 2);
+            return [
+              for (final v in feed)
+                (video: v, kind: session.reasonFor(v)!.kind),
+            ];
+          }, () => MockClient(web.handle));
+
+      /// The user scrolls through all the cards and chooses none.
+      void passAll(
+        _FakeLibrary library,
+        List<({VideoItem video, FeedReasonKind kind})> feed,
+      ) {
+        for (final (:video, :kind) in feed) {
+          library.markShownInFeed(keysOf(video), now: now);
+          if (kind.daysInPlace == null) {
+            library.markRandomSeen(keysOf(video), now: now);
+          } else {
+            library.markPassed(keysOf(video));
+          }
+        }
+      }
+
+      Set<String> urls(
+        List<({VideoItem video, FeedReasonKind kind})> feed,
+        FeedReasonKind kind,
+      ) =>
+          {
+            for (final c in feed)
+              if (c.kind == kind) c.video.originalUrl,
+          };
+
+      test("JP's days", () {
+        expect(
+          {for (final k in FeedReasonKind.values) k.name: k.daysInPlace},
+          {
+            'favorite': 7,
+            'bookmark': 1,
+            'moreMyKind': 4,
+            'history': 3,
+            'related': 1,
+            'popular': null,
+            'fresh': null,
+          },
+        );
+      });
+
+      test('a favorite keeps its place 7 days, then bookmarks take it',
+          () async {
+        final library = _FakeLibrary()..favoriteChannels = _channels(1);
+        final web = _FakeWeb();
+        final first = urls(await open(library, web), FeedReasonKind.favorite);
+        expect(first.length, 2);
+        for (var day = 1; day <= 7; day++) {
+          final feed = await open(library, web);
+          expect(urls(feed, FeedReasonKind.favorite), first, reason: 'day $day');
+          passAll(library, feed);
+          // Again on the same day: it still counts as one.
+          passAll(library, await open(library, web));
+          now = now.add(const Duration(days: 1));
+        }
+        final after = await open(library, web);
+        expect(urls(after, FeedReasonKind.favorite), isEmpty);
+        expect(after.where((c) => first.contains(c.video.originalUrl)), isEmpty);
+        // YouTube's places go on with the next preference.
+        expect(after.take(2).map((c) => c.kind).toSet(),
+            {FeedReasonKind.moreMyKind});
+      });
+
+      test('the place goes to the next favorite', () async {
+        final library = _FakeLibrary()
+          ..favoriteChannels = _channels(3)
+          ..boostedTopics = [];
+        final web = _FakeWeb();
+        final feed = await open(library, web);
+        final leader = feed.first.video;
+        for (var day = 0; day < 7; day++) {
+          library
+            ..clock = (() => now)
+            ..markPassed(keysOf(leader));
+          now = now.add(const Duration(days: 1));
+        }
+        final after = await open(library, web);
+        expect(after.first.kind, FeedReasonKind.favorite);
+        expect(after.map((c) => c.video.originalUrl),
+            isNot(contains(leader.originalUrl)));
+      });
+
+      test('a new post comes first with its own days', () async {
+        final library = _FakeLibrary()..favoriteChannels = _channels(1);
+        final web = _FakeWeb();
+        for (var day = 0; day < 7; day++) {
+          passAll(library, await open(library, web));
+          now = now.add(const Duration(days: 1));
+        }
+        expect(urls(await open(library, web), FeedReasonKind.favorite), isEmpty);
+        web.newestShorts = 1; // Something new from the channel.
+        final feed = await open(library, web);
+        expect(feed.first.kind, FeedReasonKind.favorite);
+        expect(feed.first.video.title, startsWith('short clip'));
+      });
+
+      test('time away changes nothing', () async {
+        final library = _FakeLibrary()..favoriteChannels = _channels(1);
+        final web = _FakeWeb();
+        final feed = await open(library, web);
+        passAll(library, feed);
+        now = now.add(const Duration(days: 60));
+        expect(urls(await open(library, web), FeedReasonKind.favorite),
+            urls(feed, FeedReasonKind.favorite));
+      });
+
+      test('More My Kind 4 days, bookmarks 1 day', () async {
+        for (final (kind, days) in [
+          (FeedReasonKind.moreMyKind, 4),
+          (FeedReasonKind.bookmark, 1),
+        ]) {
+          now = DateTime(2027, 1, 1, 10);
+          final library = _FakeLibrary()..clock = () => now;
+          final card = video('A card');
+          for (var day = 0; day < days; day++) {
+            expect(library.hasMadeRoom(keysOf(card), kind.daysInPlace), isFalse);
+            library.markPassed(keysOf(card));
+            expect(library.hasMadeRoom(keysOf(card), kind.daysInPlace), isFalse,
+                reason: 'it keeps its place until the end of the day');
+            now = now.add(const Duration(days: 1));
+          }
+          expect(library.hasMadeRoom(keysOf(card), kind.daysInPlace), isTrue);
+        }
+      });
+
+      test('45 days with few videos: the 2x2 + 4 always holds', () async {
+        final library = _FakeLibrary()
+          ..favoriteChannels = _channels(3)
+          ..bookmarks = [video('Red car race', tags: ['red', 'car'])];
+        final web = _FakeWeb();
+        final daysOf = <String, Set<DateTime>>{};
+        for (var day = 0; day < 45; day++) {
+          final feed = await open(library, web, pages: 2);
+          for (final c in feed) {
+            if (c.kind == FeedReasonKind.bookmark) {
+              daysOf.putIfAbsent(c.video.originalUrl, () => {}).add(now);
+            }
+          }
+          passAll(library, feed);
+          now = now.add(const Duration(days: 1));
+        }
+        expect(daysOf, isNotEmpty);
+        expect(daysOf.values.map((d) => d.length).toSet(), {1},
+            reason: 'no bookmark card on a second day');
+      });
+
+      test('a site with nothing else gives the passed videos again', () async {
+        final library = _FakeLibrary()
+          ..disabled = {'twitch', 'peertube', 'odysee', 'archive'}
+          ..boostedTopics = ['jazz'];
+        final web = _FakeWeb(videosPerPage: 3)..youTubeIgnoresPage = true;
+        final all = <String>{};
+        for (var day = 0; day < 8; day++) {
+          final feed = await open(library, web, block: const [
+            'youtube', 'youtube', 'youtube', //
+          ]);
+          all.addAll(feed.map((c) => c.video.originalUrl));
+          passAll(library, feed);
+          now = now.add(const Duration(days: 1));
+        }
+        expect(all, isNotEmpty);
+      });
+
+      test('the clock goes back a day: no day more, no early leave', () {
+        final library = LocalLibrary()..clock = () => now;
+        final keys = keysOf(video('A card'));
+        library.markPassed(keys);
+        now = now.subtract(const Duration(days: 1));
+        expect(library.hasMadeRoom(keys, 1), isFalse);
+        library.markPassed(keys);
+        now = now.add(const Duration(days: 2));
+        expect(library.hasMadeRoom(keys, 1), isTrue);
+        expect(library.hasMadeRoom(keys, 2), isFalse);
+      });
+
+      test('choosing a video starts its days again', () {
+        final library = LocalLibrary()..clock = () => now;
+        final keys = keysOf(video('A card'));
+        library.markPassed(keys);
+        now = now.add(const Duration(days: 1));
+        expect(library.hasMadeRoom(keys, 1), isTrue);
+        library.forgetPassed(keys);
+        expect(library.hasMadeRoom(keys, 1), isFalse);
+      });
+
+      test('not in the backup', () {
+        final library = LocalLibrary()
+          ..markPassed(const {'youtube:dQw4w9WgXcQ'});
         expect(library.exportToJsonString(), isNot(contains('dQw4w9WgXcQ')));
       });
     });

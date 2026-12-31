@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import '../../core/models/video_item.dart';
 import '../../core/services/ai_content_detector.dart';
 import '../../core/services/feed_return.dart';
@@ -11,8 +12,10 @@ import '../../core/storage/library_last_feed.dart';
 import '../../core/storage/secure_vault.dart';
 import '../../providers/peertube_provider.dart';
 import '../../router/player_router.dart';
+import '../widgets/ai_reason.dart';
 import '../widgets/info_button.dart';
 import '../widgets/dont_like_sheet.dart';
+import '../widgets/seen_on_screen.dart';
 import '../widgets/usher_network_thumbnail.dart';
 import '../widgets/web_edition_label.dart';
 import '../widgets/web_full_tab_close_button.dart';
@@ -65,6 +68,10 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   late final AppLifecycleListener _pageListener;
 
   Timer? _feedMemorySaveTimer;
+
+  /// Make Room: preference cards really seen, waiting for the user to scroll
+  /// on. The one he stops at, or opens, is not passed by.
+  final Map<String, VideoItem> _seenCards = {};
   final Set<String> _boostedUrls = <String>{};
   final Set<String> _dismissedUrls = <String>{};
   bool _isLoading = true;
@@ -353,6 +360,13 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         if (_isRandom(card.reason) && _randomSeenAt(card.video) != null) {
           continue;
         }
+        // Neither does a card that has made room for another.
+        if (widget.library.hasMadeRoom(
+          LocalRecommendationService.videoIdentityKeys(card.video),
+          card.reason.kind.daysInPlace,
+        )) {
+          continue;
+        }
         if (survivingUrls.contains(card.video.originalUrl)) {
           cards.add(card.video);
           reasons[card.video.originalUrl] = card.reason;
@@ -523,6 +537,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       _lastFeedConfigSignature = _computeFeedConfigSignature();
       _savedReasons.clear();
       _savedLastFavoriteUrl = null;
+      _seenCards.clear();
       _preparedItems = null;
       _preparedCycle = null;
       _preparedSeenVideoIds = null;
@@ -564,6 +579,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       _selectedPlatform = 'all';
     }
     final generation = ++_loadGeneration;
+    _seenCards.clear();
     // A refresh, chip, search or return cancels any waiting prepared Feed.
     _dropPreparedFeed();
     setState(() {
@@ -988,6 +1004,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   }
 
   Future<void> _toggleBookmark(VideoItem item) async {
+    _handleCardChosen(item);
     final alreadySaved = widget.library.isBookmarked(item.originalUrl);
     if (alreadySaved) {
       await widget.library.removeBookmark(item.originalUrl);
@@ -1124,6 +1141,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   }
 
   Future<void> _handleMoreMyKind(VideoItem item) async {
+    _handleCardChosen(item);
     final topic = _recommendationService.extractTopicPhraseForVideo(item);
     if (topic.isNotEmpty) {
       await widget.library.boostTopics([topic]);
@@ -1234,17 +1252,61 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     if (!widget.library.markShownInFeed(keys, since: _feedStartedAt)) {
       return;
     }
-    final reason = _showingSavedFeed
-        ? _savedReasons[item.originalUrl]
-        : _feedCycle?.reasonFor(item);
+    final reason = _reasonOf(item);
     if (reason != null && _isRandom(reason)) {
       widget.library.markRandomSeen(keys);
     }
-    if (reason != null && reason.sources.isNotEmpty) {
+    if (reason != null &&
+        reason.sources.isNotEmpty &&
+        widget.library.noteHistoryCard(keys)) {
       widget.library.markHistoryCardShown(reason.sources);
     }
+    _saveFeedMemorySoon();
+  }
+
+  void _saveFeedMemorySoon() {
     _feedMemorySaveTimer?.cancel();
     _feedMemorySaveTimer = Timer(const Duration(seconds: 2), _saveFeedMemory);
+  }
+
+  /// Why [item] is in the "All" Feed, or null in any other list.
+  FeedReason? _reasonOf(VideoItem item) => _showingSavedFeed
+      ? _savedReasons[item.originalUrl]
+      : _feedCycle?.reasonFor(item);
+
+  bool _isFeedOnScreen() {
+    final state = WidgetsBinding.instance.lifecycleState;
+    return _isTabVisible &&
+        (state == null || state == AppLifecycleState.resumed);
+  }
+
+  void _handleCardSeen(VideoItem item) {
+    if (_reasonOf(item)?.kind.daysInPlace == null) return;
+    _seenCards[item.originalUrl] = item;
+  }
+
+  /// The user scrolls: he has passed by the cards he saw before.
+  bool _handleUserScroll(UserScrollNotification scroll) {
+    if (scroll.depth != 0 ||
+        scroll.direction == ScrollDirection.idle ||
+        _seenCards.isEmpty) {
+      return false;
+    }
+    for (final item in _seenCards.values) {
+      widget.library
+          .markPassed(LocalRecommendationService.videoIdentityKeys(item));
+    }
+    _seenCards.clear();
+    _saveFeedMemorySoon();
+    return false;
+  }
+
+  /// The user did something with [item], so its days start again.
+  void _handleCardChosen(VideoItem item) {
+    _seenCards.remove(item.originalUrl);
+    widget.library
+        .forgetPassed(LocalRecommendationService.videoIdentityKeys(item));
+    _saveFeedMemorySoon();
   }
 
   /// Whether a card is there by chance, not for a preference of the user.
@@ -1264,6 +1326,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   }
 
   void _handleCardTap(VideoItem item) {
+    _handleCardChosen(item);
     widget.onPlayVideo(item);
   }
 
@@ -1609,7 +1672,9 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                         : RefreshIndicator(
                             color: Colors.amber,
                             onRefresh: () => _loadFeed(),
-                            child: LayoutBuilder(
+                            child: NotificationListener<UserScrollNotification>(
+                              onNotification: _handleUserScroll,
+                              child: LayoutBuilder(
                               builder: (context, constraints) {
                                 final maxWidth = constraints.maxWidth;
                                 final lastFavorite =
@@ -1732,6 +1797,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                                 );
                               },
                             ),
+                            ),
                           ),
           ),
         ],
@@ -1784,19 +1850,17 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     final formatTag = _formatTagStyle(item);
     final durationLabel = _formatDuration(item);
     final relativeTime = _formatRelativePublishedAt(item.publishedAt);
-    final isPossibleAi = AiContentDetector.isPossibleAiItem(item);
+    final aiReason = AiContentDetector.reasonFor(item);
     final isSaved = widget.library.isBookmarked(item.originalUrl);
     final isBoosted = _boostedUrls.contains(item.originalUrl);
     final isFavoriteChannel = widget.library.isFavoriteVideo(item);
     final thumbUrl = item.thumbnailUrl?.trim() ?? '';
     final channelText = item.channelName.trim();
     final reason = _activeSearchQuery.isEmpty
-        ? (_showingSavedFeed
-            ? _savedReasons[item.originalUrl]
-            : _feedCycle?.reasonFor(item))?.text
+        ? _reasonOf(item)?.text
         : null;
 
-    return Card(
+    final card = Card(
       color: const Color(0xFF1A1A1A),
       margin: isGridCard ? EdgeInsets.zero : const EdgeInsets.only(bottom: 12),
       clipBehavior: Clip.antiAlias,
@@ -1985,28 +2049,31 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                                   fontSize: 12,
                                 ),
                               ),
-                            if (isPossibleAi) ...[
+                            if (aiReason != null) ...[
                               const SizedBox(width: 8),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 7,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Colors.amber.withValues(alpha: 0.16),
-                                  borderRadius: BorderRadius.circular(999),
-                                  border: Border.all(
-                                    color: Colors.amber.withValues(alpha: 0.8),
-                                    width: 0.9,
+                              GestureDetector(
+                                onTap: () => showAiReason(context, aiReason),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2,
                                   ),
-                                ),
-                                child: const Text(
-                                  AiContentDetector.badgeLabel,
-                                  style: TextStyle(
-                                    color: Colors.amber,
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w700,
-                                    letterSpacing: 0.2,
+                                  decoration: BoxDecoration(
+                                    color: Colors.amber.withValues(alpha: 0.16),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                      color: Colors.amber.withValues(alpha: 0.8),
+                                      width: 0.9,
+                                    ),
+                                  ),
+                                  child: const Text(
+                                    AiContentDetector.badgeLabel,
+                                    style: TextStyle(
+                                      color: Colors.amber,
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: 0.2,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -2071,6 +2138,13 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
           ],
         ),
       ),
+    );
+    if (_reasonOf(item)?.kind.daysInPlace == null) return card;
+    return SeenOnScreen(
+      key: ValueKey('seen_${item.originalUrl}'),
+      isActive: _isFeedOnScreen,
+      onSeen: () => _handleCardSeen(item),
+      child: card,
     );
   }
 

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:usher_player/core/models/video_item.dart';
 import 'package:usher_player/core/services/pip_controller.dart';
+import 'package:usher_player/core/services/playback_remote.dart';
 import 'package:usher_player/core/services/real_view_tracker.dart';
 import 'package:usher_player/core/services/stall_watch.dart';
 import 'package:usher_player/core/storage/local_library.dart';
@@ -398,7 +399,7 @@ void main() {
     });
   });
 
-  group('Small Window (v1.0.6)', () {
+  group('Small Window (v1.0.5.1)', () {
     const film = 'https://example.com/film.mp4';
     const pip = MethodChannel('com.usherplayer/pip');
     late List<bool> smallWindow;
@@ -534,6 +535,274 @@ void main() {
       watch.report(ad, saysWhenWaiting: true);
       expect(said, [true, false]);
       watch.dispose();
+    });
+  });
+
+  test('Phone: the words that pause YouTube and PeerTube', () {
+    expect(youTubePagePlayJs(play: false), contains("'pauseVideo'"));
+    expect(youTubePagePlayJs(play: true), contains("'playVideo'"));
+    expect(youTubePagePlayJs(play: false), isNot(contains("'playVideo'")));
+    expect(pageVideoPlayJs(play: false), contains('video.pause()'));
+    expect(pageVideoPlayJs(play: true), contains('video.play()'));
+  });
+
+  group('Straight Rows (v0.39)', () {
+    setUp(_mockPathProvider);
+
+    Future<void> open(WidgetTester tester, int width) async {
+      _setSize(tester, width);
+      await tester.pumpWidget(MaterialApp(
+        home: UnifiedPlayerScreen(
+          key: ValueKey(width),
+          initialUrl: 'https://example.com/film.mp4',
+          library: _ResumeLibrary(store: _makeStore({})),
+          isActiveTab: true,
+          onExpandedChanged: (_) {},
+        ),
+      ));
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    Finder buttonWith(Finder child) => find
+        .ancestor(
+          of: child,
+          matching: find.byWidgetPredicate((w) => w is OutlinedButton),
+        )
+        .first;
+
+    testWidgets('Play on the left, the icons against the right edge',
+        (tester) async {
+      for (final width in [320, 360, 411, 480, 850, 1400]) {
+        await open(tester, width);
+        expect(tester.takeException(), isNull, reason: 'width $width');
+        final play = tester.getRect(find.byType(ElevatedButton).first);
+        final fit = tester.getRect(find.byTooltip('Fit mode — switch to Zoom'));
+        final bookmark = tester.getRect(
+          buttonWith(find.byIcon(Icons.bookmark_border)),
+        );
+        expect(play.left, lessThan(20), reason: 'width $width');
+        expect(fit.left, greaterThan(play.right), reason: 'width $width');
+        expect(width - bookmark.right, closeTo(play.left, 1),
+            reason: 'width $width');
+      }
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(minutes: 6));
+    });
+
+    testWidgets('the enlarged bar fits 320 wide with very large text',
+        (tester) async {
+      _setSize(tester, 320);
+      await tester.pumpWidget(MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: const TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: UnifiedPlayerScreen(
+          initialUrl: 'https://example.com/film.mp4',
+          library: _ResumeLibrary(store: _makeStore({})),
+          isActiveTab: true,
+          onExpandedChanged: (_) {},
+        ),
+      ));
+      await tester.pump(const Duration(milliseconds: 500));
+      tester.takeException(); // Only the enlarged bar is looked at here.
+      await tester.tap(find.byTooltip('Expand player'));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(minutes: 6));
+    });
+
+    testWidgets('the second row is always one line, Share on the right',
+        (tester) async {
+      for (final width in [320, 360, 411, 480, 850, 1400]) {
+        await open(tester, width);
+        final centers = {
+          for (final text in ['👍 More My Kind', "👎 Don't Like", '👋 Not Today'])
+            tester.getRect(buttonWith(find.text(text))).center.dy.round(),
+        };
+        final share = tester.getRect(
+          buttonWith(find.byIcon(Icons.share_rounded)),
+        );
+        expect(centers.length, 1, reason: 'width $width');
+        expect(share.center.dy, closeTo(centers.first, 1.5),
+            reason: 'width $width');
+        final today = tester.getRect(buttonWith(find.text('👋 Not Today')));
+        expect(today.right, lessThan(share.left), reason: 'width $width');
+        final bookmark = tester.getRect(
+          buttonWith(find.byIcon(Icons.bookmark_border)),
+        );
+        expect(share.right, closeTo(bookmark.right, 1), reason: 'width $width');
+        expect(
+          find.text('Share'),
+          width >= 480 ? findsOneWidget : findsNothing,
+          reason: 'width $width',
+        );
+      }
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(minutes: 6));
+    });
+  });
+
+  group('Play and Pause (v0.40)', () {
+    const film = 'https://example.com/film.mp4';
+    setUp(_mockPathProvider);
+
+    late List<String> told;
+    final fakePlayer = Object();
+
+    Future<void> settle(WidgetTester tester) async {
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    NativeStreamPlayer player(WidgetTester tester) =>
+        tester.widget<NativeStreamPlayer>(find.byType(NativeStreamPlayer));
+
+    /// Opens a film in a player that obeys the button.
+    Future<void> open(WidgetTester tester, {bool obeys = true}) async {
+      told = [];
+      _setSize(tester, 411);
+      await tester.pumpWidget(MaterialApp(
+        home: UnifiedPlayerScreen(
+          initialUrl: film,
+          library: _ResumeLibrary(store: _makeStore({})),
+          isActiveTab: true,
+          onExpandedChanged: (_) {},
+        ),
+      ));
+      await settle(tester);
+      player(tester).remote!.attach(fakePlayer, (play) {
+        if (!obeys) return false;
+        told.add(play ? 'play' : 'pause');
+        return true;
+      });
+    }
+
+    Future<void> close(WidgetTester tester) async {
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(minutes: 6));
+    }
+
+    Future<void> say(
+      WidgetTester tester,
+      int second, {
+      bool isPlaying = true,
+      bool isWaiting = false,
+    }) async {
+      player(tester).onPlaybackProgress!(PlaybackProgress(
+        isPlaying: isPlaying,
+        isWaiting: isWaiting,
+        position: Duration(seconds: second),
+        duration: const Duration(seconds: 1000),
+      ));
+      await tester.pump();
+    }
+
+    void expectButton(String word) {
+      for (final w in ['Play', 'Pause', 'Load']) {
+        expect(find.text(w), w == word ? findsOneWidget : findsNothing);
+      }
+    }
+
+    testWidgets('Play before, Pause while it runs, Play at the end',
+        (tester) async {
+      await open(tester);
+      expectButton('Play');
+      await say(tester, 1);
+      expectButton('Pause');
+      expect(find.byIcon(Icons.pause_rounded), findsOneWidget);
+      // Paused on the picture itself.
+      await say(tester, 5, isPlaying: false);
+      expectButton('Play');
+      await say(tester, 6);
+      expectButton('Pause');
+      await say(tester, 1000, isPlaying: false);
+      expectButton('Play');
+      expect(told, isEmpty, reason: 'nothing starts by itself');
+      await close(tester);
+    });
+
+    testWidgets('one tap pauses, the next goes on in the same player',
+        (tester) async {
+      await open(tester);
+      final before = tester.element(find.byType(NativeStreamPlayer));
+      await say(tester, 42);
+      await tester.tap(find.byType(ElevatedButton).first);
+      await tester.pump();
+      expectButton('Play');
+      // A message sent before the pause does not bring "Pause" back.
+      await say(tester, 42);
+      expectButton('Play');
+      await say(tester, 42, isPlaying: false);
+      await tester.tap(find.byType(ElevatedButton).first);
+      await tester.pump();
+      expectButton('Pause');
+      expect(told, ['pause', 'play']);
+      expect(tester.element(find.byType(NativeStreamPlayer)), same(before),
+          reason: 'the video is not loaded again');
+      await close(tester);
+    });
+
+    testWidgets('waiting for data does not change the button', (tester) async {
+      await open(tester);
+      await say(tester, 42);
+      await say(tester, 42, isPlaying: false, isWaiting: true);
+      expectButton('Pause');
+      await close(tester);
+    });
+
+    testWidgets('a player that does not obey keeps the button as it was',
+        (tester) async {
+      await open(tester);
+      player(tester).remote!.detach(fakePlayer);
+      await say(tester, 42);
+      expectButton('Play');
+      await close(tester);
+    });
+
+    testWidgets('the enlarged player has the same button', (tester) async {
+      await open(tester);
+      await say(tester, 42);
+      await tester.tap(find.byTooltip('Expand player'));
+      await settle(tester);
+      expectButton('Pause');
+      await close(tester);
+    });
+
+    test('a tap is believed for a second, then the player is', () {
+      var now = DateTime(2027);
+      final state = RunningState(clock: () => now);
+      expect(state.reported(isPlaying: true), isTrue);
+      state.tapped(play: false);
+      expect(state.reported(isPlaying: true), isFalse);
+      expect(state.isRunning, isFalse);
+      now = now.add(const Duration(seconds: 2));
+      expect(state.reported(isPlaying: true), isTrue);
+      expect(state.isRunning, isTrue);
+    });
+
+    test('an older player that closes does not take the button away', () {
+      final remote = PlaybackRemote();
+      final older = Object();
+      remote.attach(older, (_) => true);
+      remote.attach(fakePlayer, (_) => true);
+      remote.detach(older);
+      expect(remote.isAttached, isTrue);
+      remote.detach(fakePlayer);
+      expect(remote.isAttached, isFalse);
+      expect(remote.pause(), isFalse);
+    });
+
+    test("PeerTube's own player is told in its own words", () {
+      expect(jsonDecode(peerTubePlayRequest(play: false))['method'],
+          'peertube::pause');
+      expect(jsonDecode(peerTubePlayRequest(play: true))['method'],
+          'peertube::play');
     });
   });
 }

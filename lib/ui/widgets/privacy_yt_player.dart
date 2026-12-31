@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import '../../core/services/caption_language.dart';
+import '../../core/services/playback_remote.dart';
 import '../../core/services/real_view_tracker.dart';
 import 'android_webview_config.dart';
 import 'playback_restriction_overlay.dart';
@@ -19,6 +20,9 @@ class PrivacyYtPlayer extends StatefulWidget {
   final String? captionLanguage;
   final PlaybackProgressCallback? onPlaybackProgress;
 
+  /// Web build: lets the yellow button pause the video and go on.
+  final PlaybackRemote? remote;
+
   const PrivacyYtPlayer({
     super.key,
     required this.videoId,
@@ -27,6 +31,7 @@ class PrivacyYtPlayer extends StatefulWidget {
     this.captionLanguage,
     this.startAtSeconds = 0,
     this.onPlaybackProgress,
+    this.remote,
   });
 
   final int startAtSeconds;
@@ -84,6 +89,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     super.initState();
     _startAtSeconds = widget.startAtSeconds;
     _lastPosition = Duration(seconds: widget.startAtSeconds);
+    widget.remote?.attach(this, _obeyButton);
     if (kIsWeb) {
       _isChecking = false;
       _requestWebPlayerUpdates();
@@ -138,6 +144,21 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
     _verifyAndLoad(widget.videoId);
   }
 
+  bool _obeyButton(bool play) {
+    if (!mounted || _isRestricted) return false;
+    if (!kIsWeb) {
+      final controller = _controller;
+      if (controller == null) return false;
+      unawaited(
+        controller.runJavaScript(youTubePagePlayJs(play: play)).catchError((_) {}),
+      );
+      return true;
+    }
+    if (!_hasWebAnswer) return false;
+    _sendWebCommand(play ? 'playVideo' : 'pauseVideo', const []);
+    return true;
+  }
+
   /// Resumes or replays the loaded YouTube stream in one tap (or reloads if restricted).
   Future<void> playOrReplay() async {
     if (kIsWeb) {
@@ -164,20 +185,8 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
       await _verifyAndLoad(widget.videoId);
       return;
     }
-    const js = r'''
-      (function() {
-        var frame = document.getElementById('usher-yt-frame');
-        if (!frame || !frame.contentWindow) return;
-        try {
-          frame.contentWindow.postMessage(
-            JSON.stringify({ event: 'command', func: 'playVideo', args: [], id: 1, channel: 'widget' }),
-            'https://www.youtube-nocookie.com'
-          );
-        } catch (e) {}
-      })();
-    ''';
     try {
-      await _controller!.runJavaScript(js);
+      await _controller!.runJavaScript(youTubePagePlayJs(play: true));
     } catch (_) {
       await _verifyAndLoad(widget.videoId);
     }
@@ -680,6 +689,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
 
   @override
   void dispose() {
+    widget.remote?.detach(this);
     _cancelWatchdog();
     if (!kIsWeb) {
       (_cookieManager ?? WebViewCookieManager()).clearCookies();

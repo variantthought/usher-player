@@ -1888,7 +1888,7 @@ class LocalRecommendationService {
       _bestPhrase(extractTopicKeywordsForVideo(item), item).join(' ');
 
   /// The user's topics for the "All" Feed, in the order they are served:
-  /// bookmarks, "👍 More My Kind", then the videos watched in the last 24 hours.
+  /// bookmarks, "👍 More My Kind", then the videos watched lately.
   FeedInterests deriveInterests() {
     final suppression = _collectTasteSuppressionSets();
     final interests = FeedInterests();
@@ -1963,7 +1963,7 @@ class LocalRecommendationService {
 
     addVideos(
       library.history
-          .where((v) => isUsable(v) && library.wasWatchedToday(v))
+          .where((v) => isUsable(v) && library.isHistoryOpen(v))
           .take(15)
           .toList(),
       InterestTier.history,
@@ -2947,10 +2947,6 @@ class LocalRecommendationService {
             publishedAt: createdAt,
             tags: tags,
             source: VideoPlatform.twitch,
-            isPossibleAi: AiContentDetector.isPossibleAiMetadata(
-              title: rawTitle,
-              tags: tags,
-            ),
           ),
         );
       }
@@ -3001,10 +2997,6 @@ class LocalRecommendationService {
           publishedAt: publishedAt,
           tags: tags,
           source: VideoPlatform.twitch,
-          isPossibleAi: AiContentDetector.isPossibleAiMetadata(
-            title: cleanTitle,
-            tags: tags,
-          ),
         );
         if (!library.includeShorts && isShortVideo(vodItem)) continue;
         items.add(vodItem);
@@ -3173,7 +3165,6 @@ class LocalRecommendationService {
     return const [];
   }
 
-
   /// Parses YouTube RSS [xml] for [channelId] into items. Marks Shorts by
   /// their /shorts/ link. Does not filter Shorts and imposes no per-channel
   /// limit, so callers (web API vs phone RSS) apply their own rules.
@@ -3225,11 +3216,6 @@ class LocalRecommendationService {
           ? _unescapeXml(rawThumb)
           : 'https://i.ytimg.com/vi/$videoId/hqdefault.jpg';
 
-      final possibleAi = AiContentDetector.isPossibleAiMetadata(
-        title: title,
-        description: description,
-      );
-
       final rawLinkHref = RegExp(
         r'<link[^>]*href="([^"]+)"',
         caseSensitive: false,
@@ -3252,7 +3238,6 @@ class LocalRecommendationService {
           publishedAt: publishedAt,
           description: description,
           source: VideoPlatform.youtube,
-          isPossibleAi: possibleAi,
           viewCount: _viewCount(
             RegExp(r'<media:statistics views="(\d+)')
                 .firstMatch(block)?.group(1),
@@ -3360,11 +3345,6 @@ class LocalRecommendationService {
           final description = raw['description']?.toString().trim();
           final tags = _parseStringList(raw['keywords']);
           final thumb = _extractInvidiousThumb(raw, videoId);
-          final possibleAi = AiContentDetector.isPossibleAiMetadata(
-            title: title,
-            description: description,
-            tags: tags,
-          );
           final candidate = VideoItem(
             id: 'yt_$videoId',
             title: title,
@@ -3377,7 +3357,6 @@ class LocalRecommendationService {
             description: description,
             tags: tags,
             source: VideoPlatform.youtube,
-            isPossibleAi: possibleAi,
           );
           results.add(candidate);
         }
@@ -3455,18 +3434,11 @@ class LocalRecommendationService {
               ? item.description
               : meta.description;
       final mergedTags = item.tags.isNotEmpty ? item.tags : meta.tags;
-      final mergedAi = item.isPossibleAi ||
-          AiContentDetector.isPossibleAiMetadata(
-            title: item.title,
-            description: mergedDescription,
-            tags: mergedTags,
-          );
 
       return item.copyWith(
         duration: mergedDuration,
         description: mergedDescription,
         tags: mergedTags,
-        isPossibleAi: mergedAi,
       );
     }).toList();
   }
@@ -3834,11 +3806,6 @@ class LocalRecommendationService {
         final duration = _parseFlexibleDuration(_firstString(raw['runtime']));
         final description = _firstString(raw['description']);
         final tags = _parseStringList(raw['subject']);
-        final possibleAi = AiContentDetector.isPossibleAiMetadata(
-          title: title,
-          description: description,
-          tags: tags,
-        );
 
         final candidate = VideoItem(
           id: 'ia_$identifier',
@@ -3853,7 +3820,6 @@ class LocalRecommendationService {
           description: description,
           tags: tags,
           source: VideoPlatform.directStream,
-          isPossibleAi: possibleAi,
         );
         if (!library.includeShorts && isShortVideo(candidate)) continue;
         results.add(candidate);
@@ -4160,10 +4126,6 @@ class LocalRecommendationService {
             )
           : _parseRelativeDateText(raw['uploadedDate']?.toString());
       final description = raw['shortDescription']?.toString().trim();
-      final possibleAi = AiContentDetector.isPossibleAiMetadata(
-        title: title,
-        description: description,
-      );
 
       final isShort = raw['isShort'] == true;
       results.add(
@@ -4180,7 +4142,6 @@ class LocalRecommendationService {
           publishedAt: publishedAt,
           description: description,
           source: VideoPlatform.youtube,
-          isPossibleAi: possibleAi,
           viewCount: _viewCount(raw['views']),
         ),
       );
@@ -4258,11 +4219,6 @@ class LocalRecommendationService {
           : _parseRelativeDateText(raw['publishedText']?.toString());
       final description = raw['description']?.toString().trim();
       final tags = _parseStringList(raw['keywords']);
-      final possibleAi = AiContentDetector.isPossibleAiMetadata(
-        title: title,
-        description: description,
-        tags: tags,
-      );
 
       results.add(
         VideoItem(
@@ -4278,7 +4234,6 @@ class LocalRecommendationService {
           description: description,
           tags: tags,
           source: VideoPlatform.youtube,
-          isPossibleAi: possibleAi,
           viewCount: _viewCount(raw['viewCount']),
         ),
       );
@@ -4508,13 +4463,6 @@ class LocalRecommendationService {
         ? watchUrlRaw
         : 'https://$host/w/$uuid';
 
-    final possibleAi = AiContentDetector.isPossibleAiMetadata(
-      title: title,
-      description: description,
-      tags: tags,
-      peerTubeAiFlag: AiContentDetector.hasPeerTubeAiUsage(raw),
-    );
-
     return VideoItem(
       id: 'pt_${host}_$uuid',
       title: title,
@@ -4528,7 +4476,7 @@ class LocalRecommendationService {
       description: description,
       tags: tags,
       source: VideoPlatform.peertube,
-      isPossibleAi: possibleAi,
+      isAiDeclared: AiContentDetector.declaration(raw),
       viewCount: _viewCount(raw['views']),
     );
   }
@@ -4648,11 +4596,6 @@ class LocalRecommendationService {
         final duration = _parseFlexibleDuration(_firstString(raw['runtime']));
         final description = _firstString(raw['description']);
         final tags = _parseStringList(raw['subject']);
-        final possibleAi = AiContentDetector.isPossibleAiMetadata(
-          title: title,
-          description: description,
-          tags: tags,
-        );
 
         results.add(
           VideoItem(
@@ -4668,7 +4611,6 @@ class LocalRecommendationService {
             description: description,
             tags: tags,
             source: VideoPlatform.directStream,
-            isPossibleAi: possibleAi,
           ),
         );
         if (results.length >= rows) break;
@@ -5156,6 +5098,8 @@ class FeedCycleSession {
 
   static const int _maxTopicAttempts = 12;
   static const int _maxFetchesPerTopic = 3;
+  static const int _maxPassedPages = 2;
+
   /// How far to look for random videos not shown yet. After the first page,
   /// some are read together, and a slow site does not hold the Feed.
   static const int _maxPopularRounds = 10;
@@ -5218,6 +5162,13 @@ class FeedCycleSession {
   final Map<String, List<_TopicTurn>> _turns = {};
   final Set<String> _sitesWithOrder = {};
   final Map<String, int> _historyCards = {};
+
+  /// Of these, the new ones, and what the topic had given before this Feed.
+  final Map<String, int> _newHistoryCards = {};
+  final Map<String, int> _oldHistoryCards = {};
+
+  /// Favorites that had their days, for the end of the random videos.
+  final List<VideoItem> _passedFavorites = [];
 
   /// Site and topic pairs that have nothing.
   final Set<String> _emptyPairs = {};
@@ -5314,6 +5265,9 @@ class FeedCycleSession {
         for (final list in [pool.fresh, pool.shown, pool.mentions]) {
           list.removeWhere(_hasOwnCards);
         }
+      }
+      for (final item in _passedFavorites) {
+        _sendToEnd(_siteOf(item), [item]);
       }
     } else {
       // Learned for a next block. This page does not wait for it.
@@ -5418,12 +5372,23 @@ class FeedCycleSession {
       return bTime.compareTo(aTime);
     }
 
+    // A card passed by for its 7 days makes room for the next favorite. The
+    // channel comes first again with its next post.
+    bool isInPlace(VideoItem item) {
+      if (!_hasMadeRoom(item, FeedReasonKind.favorite)) return true;
+      _passedFavorites.add(item);
+      return false;
+    }
+
     final firsts = [
-      for (final c in open) (item: c.first, isQuiet: c.isQuiet),
+      for (final c in open)
+        if (isInPlace(c.first)) (item: c.first, isQuiet: c.isQuiet),
     ]..sort(compare);
     final seconds = [
       for (final c in open)
-        if (c.second case final second? when isEligible(second)) second,
+        if (c.second case final second?
+            when isEligible(second) && isInPlace(second))
+          second,
     ];
     LocalRecommendationService.sortNewestFirst(seconds);
     final room = max(0, favoritePlaces - firsts.length);
@@ -5438,7 +5403,7 @@ class FeedCycleSession {
     _laterFavorites.addAll(seconds.skip(room));
 
     // Channels the user follows on a connected PeerTube account.
-    final followed = _newItems(subscriptions);
+    final followed = _newItems(subscriptions).where(isInPlace).toList();
     LocalRecommendationService.sortNewestFirst(followed);
     _favorites.addAll(followed);
     _hadFavorites = _favorites.isNotEmpty;
@@ -5465,13 +5430,75 @@ class FeedCycleSession {
       !_isHistoryDone(subject) &&
       subject.queries.any((q) => !_cursor('$site|$q').isDry);
 
-  /// A history topic gives 2 cards in all, also across refreshes.
+  /// A history topic gives 2 cards in a Feed.
   int _historyLeft(FeedSubject subject) =>
+      _cardsPerTopic - (_historyCards[subject.key] ?? 0);
+
+  /// How many of these may be new: 2 in all, also across refreshes. The same 2
+  /// keep their places until they have had their days.
+  int _newHistoryLeft(FeedSubject subject) {
+    final before = _oldHistoryCards.putIfAbsent(
+      subject.key,
+      () => _library.historyCardsShown(subject.sources),
+    );
+    return max(
+      0,
       _cardsPerTopic -
-      max(
-        _historyCards[subject.key] ?? 0,
-        _library.historyCardsShown(subject.sources),
+          max(
+            before + (_newHistoryCards[subject.key] ?? 0),
+            _library.historyCardsShown(subject.sources),
+          ),
+    );
+  }
+
+  static FeedReasonKind _kindOf(InterestTier tier) => switch (tier) {
+        InterestTier.bookmark => FeedReasonKind.bookmark,
+        InterestTier.boosted => FeedReasonKind.moreMyKind,
+        InterestTier.history => FeedReasonKind.history,
+      };
+
+  // ---------------------------------------------------------------- Make Room
+
+  /// Whether the user passed this card by for all the days it has as [kind].
+  bool _hasMadeRoom(VideoItem item, FeedReasonKind kind) =>
+      _library.hasMadeRoom(
+        LocalRecommendationService.videoIdentityKeys(item),
+        kind.daysInPlace,
       );
+
+  /// The videos of [items] that may still have a place as [kind]. The others
+  /// go to the end of the random videos of [site].
+  List<VideoItem> _inPlace(
+    String site,
+    FeedReasonKind kind,
+    List<VideoItem> items,
+  ) {
+    final passed = items.where((v) => _hasMadeRoom(v, kind)).toSet();
+    if (passed.isEmpty) return items;
+    _sendToEnd(site, passed);
+    return items.where((v) => !passed.contains(v)).toList();
+  }
+
+  /// Nothing is lost: these come back when [site] has no other random video.
+  void _sendToEnd(String site, Iterable<VideoItem> items) {
+    final pool = _pool('$site|');
+    final known = {
+      for (final v in pool.shown)
+        ...LocalRecommendationService.videoIdentityKeys(v),
+    };
+    for (final item in items) {
+      final keys = LocalRecommendationService.videoIdentityKeys(item);
+      if (keys.any(known.contains)) continue;
+      known.addAll(keys);
+      pool.shown.add(item);
+    }
+    _sortByLongestAgo(pool.shown);
+  }
+
+  void _sortByLongestAgo(List<VideoItem> items) {
+    final times = {for (final v in items) v: _randomShownAt?.call(v) ?? 0};
+    items.sort((a, b) => times[a]!.compareTo(times[b]!));
+  }
 
   bool _isHistoryDone(FeedSubject subject) =>
       subject.tier == InterestTier.history && _historyLeft(subject) <= 0;
@@ -5547,11 +5574,7 @@ class FeedCycleSession {
         final subject = turn.subject;
         final pool = _pool(_pairKey(site, subject));
         FeedReason reason(VideoItem item) => FeedReason(
-              switch (subject.tier) {
-                InterestTier.bookmark => FeedReasonKind.bookmark,
-                InterestTier.boosted => FeedReasonKind.moreMyKind,
-                InterestTier.history => FeedReasonKind.history,
-              },
+              _kindOf(subject.tier),
               detail: subject.queries.firstWhere(
                 (q) => LocalRecommendationService.holdsAllWords(item, q),
                 orElse: () => subject.key,
@@ -5561,11 +5584,28 @@ class FeedCycleSession {
                   : const {},
             );
         bool isSite(VideoItem v) => _siteOf(v) == site;
-        var taken = _take(pool.fresh, count, cards, reason: reason, where: isSite);
-        taken += _take(pool.shown, count - taken, cards,
-            reason: reason, where: isSite);
-        taken += _take(pool.mentions, count - taken, cards,
-            reason: reason, where: isSite);
+        var taken = 0;
+        var wanted = count;
+        if (subject.tier == InterestTier.history) {
+          // First the cards it gave before, which still have their places.
+          bool isOld(VideoItem v) =>
+              isSite(v) &&
+              _library.wasGiven(LocalRecommendationService.videoIdentityKeys(v));
+          for (final list in [pool.fresh, pool.shown, pool.mentions]) {
+            taken += _take(list, count - taken, cards,
+                reason: reason, where: isOld);
+          }
+          wanted = min(count, taken + _newHistoryLeft(subject));
+        }
+        final old = taken;
+        for (final list in [pool.fresh, pool.shown, pool.mentions]) {
+          taken += _take(list, wanted - taken, cards,
+              reason: reason, where: isSite);
+        }
+        if (subject.tier == InterestTier.history) {
+          _newHistoryCards.update(subject.key, (n) => n + taken - old,
+              ifAbsent: () => taken - old);
+        }
         inBlock.update(subject.key, (n) => n + taken, ifAbsent: () => taken);
         if (subject.tier == InterestTier.history) {
           _historyCards.update(subject.key, (n) => n + taken,
@@ -5606,7 +5646,18 @@ class FeedCycleSession {
     return _topicLoading[key] = page;
   }
 
+  /// Reads the next page too when the user has passed by all of this one.
   Future<bool> _readTopicPage(String site, FeedSubject subject) async {
+    for (var more = _maxPassedPages; more > 0; more--) {
+      final found = await _readOneTopicPage(site, subject);
+      if (found != null) return found;
+    }
+    return await _readOneTopicPage(site, subject) ?? true;
+  }
+
+  /// False when the site has no more, null when the user has passed by every
+  /// video of the page.
+  Future<bool?> _readOneTopicPage(String site, FeedSubject subject) async {
     final pool = _pool(_pairKey(site, subject));
     final open = subject.queries
         .where((q) => !_cursor('$site|$q').isDry)
@@ -5628,8 +5679,18 @@ class FeedCycleSession {
         );
     final about = matching.where(isAbout).toList();
     _learn(subject, about);
-    _store(pool, about);
-    pool.mentions.addAll(matching.where((v) => !isAbout(v)));
+    final kind = _kindOf(subject.tier);
+    final aboutInPlace = _inPlace(site, kind, about);
+    final mentions = _inPlace(
+      site,
+      kind,
+      matching.where((v) => !isAbout(v)).toList(),
+    );
+    _store(pool, aboutInPlace);
+    pool.mentions.addAll(mentions);
+    if (matching.isNotEmpty && aboutInPlace.isEmpty && mentions.isEmpty) {
+      return null;
+    }
     return true;
   }
 
@@ -5872,13 +5933,17 @@ class FeedCycleSession {
     _relatedBusy.add(site);
     try {
       final items = await _fetchPage(site, phrase);
-      final matching = items
-          .where((v) => LocalRecommendationService.holdsAllWords(
-                v,
-                phrase,
-                withDescription: false,
-              ))
-          .toList();
+      final matching = _inPlace(
+        site,
+        FeedReasonKind.related,
+        items
+            .where((v) => LocalRecommendationService.holdsAllWords(
+                  v,
+                  phrase,
+                  withDescription: false,
+                ))
+            .toList(),
+      );
       if (matching.isEmpty) _relatedEmpty.add(key);
       _store(_pool(key), matching);
     } catch (_) {
@@ -5960,8 +6025,7 @@ class FeedCycleSession {
     for (final item in items) {
       (shownAt(item) == null ? pool.fresh : pool.shown).add(item);
     }
-    final times = {for (final v in pool.shown) v: shownAt(v) ?? 0};
-    pool.shown.sort((a, b) => times[a]!.compareTo(times[b]!));
+    _sortByLongestAgo(pool.shown);
   }
 
   void _takePopular(String site, int count, List<VideoItem> cards) {
