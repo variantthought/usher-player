@@ -58,9 +58,6 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   /// False while another tab covers the Feed, which stays built underneath.
   bool _isTabVisible = true;
 
-  /// False while the browser page is hidden/minimized.
-  bool _isPageVisible = true;
-
   /// Tracks time away and signals when the user returns after 30+ minutes.
   final _feedReturn = FeedReturn();
 
@@ -1284,7 +1281,6 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final wasTabVisible = _isTabVisible;
     _isTabVisible = Visibility.of(context);
 
     // Check tab visibility changes in post-frame (never load during build).
