@@ -1,0 +1,395 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:usher_player/core/models/video_item.dart';
+import 'package:usher_player/core/services/feed_balance.dart';
+import 'package:usher_player/core/services/local_recommendation_service.dart';
+import 'package:usher_player/core/storage/local_library.dart';
+import 'package:usher_player/core/storage/library_last_feed.dart';
+import 'package:usher_player/core/storage/secure_vault.dart';
+import 'package:usher_player/router/player_router.dart';
+import 'package:usher_player/ui/screens/subscriptions_feed_screen.dart';
+
+const _invidiousHosts = [
+  'yewtu.be',
+  'invidious.nerdvpn.de',
+  'inv.nadeko.net',
+  'inv.perditum.com',
+  'iv.datura.network',
+];
+
+const _pipedHosts = [
+  'pipedapi.kavin.rocks',
+  'api.piped.private.coffee',
+  'pipedapi.adminforge.de',
+  'pipedapi.drgns.space',
+  'api.piped.projectsegfau.lt',
+];
+
+/// In-memory last-feed store used to inject a saved Feed into the screen.
+class _TrackingStore {
+  String? _json;
+  late final LastFeedStore store;
+
+  _TrackingStore() {
+    store = LastFeedStore(
+      read: () async => _json,
+      write: (String json) async => _json = json,
+      clear: () async => _json = null,
+    );
+  }
+
+  void setJson(String? json) => _json = json;
+}
+
+/// Serialises [data] into the tracking store, using the real
+/// LastFeedStore encoding (schema version, 300-char description cut).
+Future<void> _saveIntoStore(_TrackingStore tracking, LastFeedData data) async {
+  final encoder = LastFeedStore(
+    read: () async => null,
+    write: (String json) async => tracking.setJson(json),
+    clear: () async => tracking.setJson(null),
+  );
+  await encoder.writeLastFeed(data);
+}
+
+/// Library that never touches disk: empty init / saveFeedMemory /
+/// addSourceHealth, taste signals on (a history item), and only YouTube
+/// enabled so the screen's network path is a single site.
+class _TestLibrary extends LocalLibrary {
+  _TestLibrary({LastFeedStore? store}) : super(lastFeedStore: store);
+  @override
+  List<VideoItem> history = [
+    _savedVideo('h0', 'History clip', 'History Chan'),
+  ];
+  @override
+  List<VideoItem> bookmarks = [];
+  @override
+  List<String> boostedTopics = [];
+  @override
+  List<String> dislikedTopics = [];
+  @override
+  List<FavoriteChannel> favoriteChannels = [];
+  @override
+  bool hideWatchedInFeed = false;
+  @override
+  bool includeShorts = true;
+  final Set<String> disabled = {'peertube', 'odysee', 'archive', 'twitch'};
+  @override
+  bool isProviderEnabled(String providerKey) =>
+      !disabled.contains(providerKey.trim().toLowerCase());
+  @override
+  Future<void> init() async {}
+  @override
+  Future<void> saveFeedMemory() async {}
+  @override
+  Future<void> addSourceHealth(List<String> lines) async {}
+}
+
+/// Fakes SecureVault so no real plugin channel is needed.
+class _FakeVault extends SecureVault {
+  _FakeVault() : super(storage: const FlutterSecureStorage());
+  @override
+  Future<List<AuthTokenRecord>> getAllTokens() async => [];
+}
+
+VideoItem _savedVideo(String id, String title, String channel,
+    {String? url}) =>
+    VideoItem(
+      id: id,
+      title: title,
+      channelName: channel,
+      source: VideoPlatform.youtube,
+      originalUrl: url ?? 'https://youtube.com/watch?v=$id',
+      thumbnailUrl: '',
+    );
+
+List<Map<String, dynamic>> _invidiousVideos = [
+  {
+    'videoId': 'n1111111111',
+    'title': 'New clip one',
+    'author': 'New Chan 1',
+    'authorId': 'UCn1111111111',
+    'lengthSeconds': 600,
+    'published': 1700000000,
+    'videoThumbnails': [
+      {'url': 'https://i.ytimg.com/vi/n1111111111/hqdefault.jpg'}
+    ],
+  },
+  {
+    'videoId': 'n2222222222',
+    'title': 'New clip two',
+    'author': 'New Chan 2',
+    'authorId': 'UCn2222222222',
+    'lengthSeconds': 600,
+    'published': 1700000001,
+    'videoThumbnails': [
+      {'url': 'https://i.ytimg.com/vi/n2222222222/hqdefault.jpg'}
+    ],
+  },
+];
+
+List<Map<String, dynamic>> _pipedVideos = [
+  {
+    'url': '/watch?v=p1111111111',
+    'title': 'Piped clip one',
+    'uploaderName': 'Piped Chan 1',
+    'uploaderUrl': '/channel/UCp1111111111',
+    'duration': 'PT10M',
+    'uploaded': 1700000000,
+    'shortDescription': 'desc',
+    'isShort': false,
+    'views': 100,
+  },
+  {
+    'url': '/watch?v=p2222222222',
+    'title': 'Piped clip two',
+    'uploaderName': 'Piped Chan 2',
+    'uploaderUrl': '/channel/UCp2222222222',
+    'duration': 'PT10M',
+    'uploaded': 1700000001,
+    'shortDescription': 'desc',
+    'isShort': false,
+    'views': 100,
+  },
+];
+
+Widget _screen(_TestLibrary library, {int libraryRevision = 0}) {
+  final screen = SubscriptionsFeedScreen(
+    library: library,
+    vault: _FakeVault(),
+    onPlayVideo: (_) {},
+    onLibraryChanged: () {},
+    libraryRevision: libraryRevision,
+  );
+  return MaterialApp(home: screen);
+}
+
+/// Pumps the screen with a MockClient held by a [completer], so the test
+/// decides when the network answers. Never uses pumpAndSettle.
+Future<void> _pumpWithCompleter(
+  WidgetTester tester,
+  Widget screen,
+  Completer<http.Response> completer,
+) async {
+  return http.runWithClient(
+    () async {
+      await tester.pumpWidget(screen);
+      // Pump repeatedly to flush microtasks and the async openFeed chain.
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    },
+    () => MockClient((http.Request request) async => completer.future),
+  );
+}
+
+/// Completes the pending network and pumps so the screen's async chain and
+/// the HTTP timeout timers all drain before the test ends.
+Future<void> _answerAndDrain(
+  WidgetTester tester,
+  Completer<http.Response> completer, {
+  http.Response? response,
+}) async {
+  if (!completer.isCompleted) {
+    completer.complete(response ?? http.Response('[]', 200));
+  }
+  for (var i = 0; i < 10; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('SubscriptionsFeedScreen saved Feed (v0.30)', () {
+    testWidgets(
+      '1. saved cards show, with no wheel, before the network answers',
+      (tester) async {
+        final tracking = _TrackingStore();
+        final v0 = _savedVideo('s0', 'Saved clip 0', 'Saved Chan 0');
+        final v1 = _savedVideo('s1', 'Saved clip 1', 'Saved Chan 1');
+        await _saveIntoStore(tracking, LastFeedData(
+          cards: [
+            LastFeedCard(
+                video: v0,
+                reason: const FeedReason(
+                    FeedReasonKind.favorite, detail: 'Favorite channel')),
+            LastFeedCard(
+                video: v1,
+                reason: const FeedReason(
+                    FeedReasonKind.favorite, detail: 'Favorite channel')),
+          ],
+        ));
+        final library = _TestLibrary(store: tracking.store);
+
+        final completer = Completer<http.Response>();
+        await _pumpWithCompleter(tester, _screen(library), completer);
+
+        // Saved cards show at once, no wheel, before the network answers.
+        expect(find.text('Saved clip 0'), findsOneWidget);
+        expect(find.text('Saved clip 1'), findsOneWidget);
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+        expect(find.text('New posts'), findsNothing);
+
+        // Answer the network so its timeout timers drain before teardown.
+        await _answerAndDrain(tester, completer);
+      },
+    );
+
+    testWidgets(
+      '2. at the top, new cards replace the saved ones',
+      (tester) async {
+        final tracking = _TrackingStore();
+        final v0 = _savedVideo('s0', 'Saved clip 0', 'Saved Chan 0');
+        final v1 = _savedVideo('s1', 'Saved clip 1', 'Saved Chan 1');
+        await _saveIntoStore(tracking, LastFeedData(
+          cards: [
+            LastFeedCard(
+                video: v0,
+                reason: const FeedReason(
+                    FeedReasonKind.favorite, detail: 'Favorite channel')),
+            LastFeedCard(
+                video: v1,
+                reason: const FeedReason(
+                    FeedReasonKind.favorite, detail: 'Favorite channel')),
+          ],
+        ));
+        final library = _TestLibrary(store: tracking.store);
+
+        final completer = Completer<http.Response>();
+        await _pumpWithCompleter(tester, _screen(library), completer);
+
+        // Saved cards still show while the network is pending.
+        expect(find.text('Saved clip 0'), findsOneWidget);
+
+        // The network answers: new cards replace the saved ones.
+        await _answerAndDrain(tester, completer,
+            response: http.Response(
+              jsonEncode(_invidiousVideos),
+              200,
+              headers: {'content-type': 'application/json'},
+            ));
+
+        expect(find.text('Saved clip 0'), findsNothing);
+        expect(find.text('Saved clip 1'), findsNothing);
+        expect(find.text('New clip one'), findsOneWidget);
+        expect(find.text('New clip two'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      '3. after scrolling, saved cards stay, "New posts" shows, a tap swaps',
+      (tester) async {
+        final tracking = _TrackingStore();
+        final cards = <LastFeedCard>[
+          for (var i = 0; i < 8; i++)
+            LastFeedCard(
+              video: _savedVideo('s$i', 'Saved clip $i', 'Saved Chan $i'),
+              reason: const FeedReason(
+                  FeedReasonKind.favorite, detail: 'Favorite channel'),
+            ),
+        ];
+        await _saveIntoStore(tracking, LastFeedData(cards: cards));
+        final library = _TestLibrary(store: tracking.store);
+
+        // Narrow, short window: single-column ListView, only ~1 card visible,
+        // so the feed is clearly scrollable.
+        tester.binding.window.physicalSizeTestValue = const Size(400, 700);
+        tester.binding.window.devicePixelRatioTestValue = 1.0;
+
+        final completer = Completer<http.Response>();
+        await _pumpWithCompleter(tester, _screen(library), completer);
+
+        // Saved cards show at once, clip 0 at the top.
+        expect(find.text('Saved clip 0'), findsOneWidget);
+
+        // Scroll away from the top while the network is pending.
+        final list = find.byType(ListView).first;
+        await tester.drag(list, const Offset(0, -2000));
+        for (var i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+
+        // After dragging, clip 0 should be above the fold (scrolled).
+        expect(find.text('Saved clip 0'), findsNothing);
+
+        // Network answers: saved cards stay (scrolled), "New posts" button shows.
+        await _answerAndDrain(tester, completer,
+            response: http.Response(
+              jsonEncode(_invidiousVideos),
+              200,
+              headers: {'content-type': 'application/json'},
+            ));
+
+        expect(find.text('New posts'), findsOneWidget);
+        expect(find.text('New clip one'), findsNothing);
+
+        // Scroll back to the top: saved cards are still there.
+        await tester.drag(list, const Offset(0, 2000));
+        for (var i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        expect(find.text('Saved clip 0'), findsOneWidget);
+
+        // Tap "New posts": saved cards are replaced and we go to the top.
+        await tester.tap(find.text('New posts'));
+        for (var i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+
+        expect(find.text('Saved clip 0'), findsNothing);
+        expect(find.text('New clip one'), findsOneWidget);
+
+        await _answerAndDrain(tester, completer);
+      },
+    );
+
+    testWidgets(
+      '4. network failure: saved cards stay, no error page',
+      (tester) async {
+        final tracking = _TrackingStore();
+        final v0 = _savedVideo('s0', 'Saved clip 0', 'Saved Chan 0');
+        await _saveIntoStore(tracking, LastFeedData(
+          cards: [
+            LastFeedCard(
+                video: v0,
+                reason: const FeedReason(
+                    FeedReasonKind.favorite, detail: 'Favorite channel')),
+          ],
+        ));
+        final library = _TestLibrary(store: tracking.store);
+
+        final completer = Completer<http.Response>();
+        await _pumpWithCompleter(tester, _screen(library), completer);
+
+        expect(find.text('Saved clip 0'), findsOneWidget);
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+
+        // The network fails.
+        completer.completeError(Exception('network down'));
+        for (var i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+
+        // Saved cards stay, no error page, no wheel.
+        expect(find.text('Saved clip 0'), findsOneWidget);
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+        expect(find.text('Error'), findsNothing);
+
+        await _answerAndDrain(tester, completer);
+      },
+    );
+
+    // Let timers (feed memory save) drain so nothing is left running.
+    testWidgets('drain timers', (tester) async {
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 30));
+    });
+  });
+}
