@@ -223,11 +223,11 @@ class LocalLibrary {
   Future<void>? _initFuture;
 
   /// The saved first page of the last web \"All\" Feed, shown at opening before
-  /// the new Feed is ready. Web only; does nothing outside the web.
+  /// the new Feed is ready. In a file on the phone.
   final LastFeedStore _lastFeedStore;
 
-  /// The saved play position for each video, in seconds. Web only; does nothing
-  /// outside the web.
+  /// The saved play position for each video, in seconds. In a file on the
+  /// phone.
   final LastPositionStore _lastPositionStore;
 
   /// Creates the library. When [lastFeedStore] / [lastPositionStore] are omitted

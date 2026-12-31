@@ -3263,6 +3263,30 @@ class LocalRecommendationService {
     return results;
   }
 
+  /// One of YouTube's own lists for [channel]. Empty when it gives none.
+  Future<List<VideoItem>> _fetchYouTubeRss(
+    Map<String, String> list,
+    FavoriteChannel channel,
+  ) async {
+    try {
+      final res = await http.get(
+        Uri.https('www.youtube.com', '/feeds/videos.xml', list),
+        headers: const {
+          'User-Agent': _browserUserAgent,
+          'Accept': 'application/atom+xml, application/xml, text/xml',
+        },
+      ).timeout(const Duration(seconds: 7));
+      if (res.statusCode != 200) return const [];
+      return _parseYouTubeRssItems(
+        res.body,
+        channel.channelId.trim(),
+        channelName: channel.name,
+      );
+    } catch (_) {
+      return const [];
+    }
+  }
+
   Future<List<VideoItem>> _fetchYouTubeChannelRss(
     FavoriteChannel channel,
   ) async {
@@ -3270,34 +3294,35 @@ class LocalRecommendationService {
     if (channelId.isEmpty) return const [];
 
     try {
-      final rssUri = Uri.https(
-        'www.youtube.com',
-        '/feeds/videos.xml',
-        {'channel_id': channelId},
-      );
-      final res = await http.get(
-        rssUri,
-        headers: const {
-          'User-Agent': _browserUserAgent,
-          'Accept': 'application/atom+xml, application/xml, text/xml',
-        },
-      ).timeout(const Duration(seconds: 7));
-
-      if (res.statusCode == 200 && res.body.contains('<entry>')) {
-        final results = _parseYouTubeRssItems(res.body, channelId, channelName: channel.name);
-        if (results.isNotEmpty) {
-          sortNewestFirst(results);
-          final candidateCount = library.includeShorts ? 4 : 6;
-          final preFiltered = library.includeShorts
-              ? results
-              : results.where((item) => !isShortVideo(item)).toList();
-          final candidates = preFiltered.take(candidateCount).toList();
-          final backfilled =
-              await _backfillYouTubeRssDurations(candidates, channelId);
-          return library.includeShorts
-              ? backfilled
-              : backfilled.where((item) => !isShortVideo(item)).toList();
-        }
+      // Also YouTube's list of normal videos only, as on the web: a channel
+      // with many Shorts has no room for them in its first list. The Shorts
+      // toggle does not change what is asked, only what is shown later.
+      final lists = await Future.wait([
+        _fetchYouTubeRss({'channel_id': channelId}, channel),
+        if (_youTubeChannelIdRegex.hasMatch(channelId))
+          _fetchYouTubeRss(
+            {'playlist_id': 'UULF${channelId.substring(2)}'},
+            channel,
+          ),
+      ]);
+      final byId = <String, VideoItem>{};
+      for (final item in lists.expand((list) => list)) {
+        byId.putIfAbsent(item.id, () => item);
+      }
+      if (byId.isNotEmpty) {
+        final results = byId.values.toList();
+        sortNewestFirst(results);
+        // Lengths are asked one by one, so only for those likely to be shown.
+        final first = [
+          ...results.where((item) => !isShortVideo(item)).take(6),
+          if (library.includeShorts) ...results.where(isShortVideo).take(4),
+        ];
+        final withLength = {
+          for (final item
+              in await _backfillYouTubeRssDurations(first, channelId))
+            item.id: item,
+        };
+        return [for (final item in results) withLength[item.id] ?? item];
       }
     } catch (_) {}
 
@@ -3354,11 +3379,10 @@ class LocalRecommendationService {
             source: VideoPlatform.youtube,
             isPossibleAi: possibleAi,
           );
-          if (!library.includeShorts && isShortVideo(candidate)) continue;
           results.add(candidate);
         }
         sortNewestFirst(results);
-        return results.take(6).toList();
+        return results.take(15).toList();
       } catch (_) {
         return const <VideoItem>[];
       }

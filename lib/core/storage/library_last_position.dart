@@ -8,7 +8,7 @@ const int _maxSavedPositions = 100;
 /// The place (play position in seconds) the user left a video at, keyed by
 /// the video's address. Lives under its own localStorage key
 /// (`usher_last_position_v1`), never inside the library JSON or the JSON
-/// backup. Web only: the io implementation does nothing, and tests can inject
+/// backup. On the phone it is a file. Tests can inject
 /// a fake store through the constructor.
 class LastPositionStore {
   LastPositionStore({
@@ -33,9 +33,18 @@ class LastPositionStore {
   /// [_maxSavedPositions] videos. When a place is saved again, that video is
   /// moved to the end of the list, so the oldest is really the one removed
   /// after 100.
-  Future<void> writePosition(String url, int seconds) async {
+  Future<void> writePosition(String url, int seconds) {
     final key = url.trim();
-    if (key.isEmpty || seconds <= 0) return;
+    if (key.isEmpty || seconds <= 0) return Future<void>.value();
+    return _inTurn(() => _writePosition(key, seconds));
+  }
+
+  /// One change at a time, so that none is lost when two come together.
+  Future<void> _inTurn(Future<void> Function() change) =>
+      _lastChange = _lastChange.then((_) => change()).catchError((_) {});
+  Future<void> _lastChange = Future<void>.value();
+
+  Future<void> _writePosition(String key, int seconds) async {
     final all = Map<String, int>.from(await _read());
     all.remove(key);
     all[key] = seconds;
@@ -51,7 +60,10 @@ class LastPositionStore {
   }
 
   /// Erases the saved position for [url] (video finished or watched to 95%).
-  Future<void> erasePosition(String url) async {
+  Future<void> erasePosition(String url) =>
+      _inTurn(() => _erasePosition(url));
+
+  Future<void> _erasePosition(String url) async {
     final all = Map<String, int>.from(await _read());
     all.remove(url.trim());
     try {
@@ -60,5 +72,5 @@ class LastPositionStore {
   }
 
   /// Erases every saved position (used by clearHistory).
-  Future<void> clearAll() async => _clear();
+  Future<void> clearAll() => _inTurn(_clear);
 }

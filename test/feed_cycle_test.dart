@@ -295,6 +295,15 @@ class _FakeWeb {
     }
     if (host == 'www.youtube.com' && r.url.path.contains('feeds')) {
       if (blocksChannelLists) throw http.ClientException('blocked');
+      final list = q['playlist_id'];
+      if (list != null) {
+        // YouTube's list of normal videos only.
+        final id = 'UC${list.substring(4)}';
+        return http.Response(
+          newestShorts > 0 ? _rssXml(id) : '<feed></feed>',
+          200,
+        );
+      }
       final id = q['channel_id'];
       if (newestShorts > 0) {
         return http.Response(_rssXml('$id', shorts: newestShorts), 200);
@@ -945,6 +954,25 @@ void main() {
       );
     });
   });
+
+    test('phone: 15 new Shorts do not hide the normal videos', () async {
+      for (final shortsOn in [true, false]) {
+        final library = _FakeLibrary()
+          ..includeShorts = shortsOn
+          ..favoriteChannels = _channels(1);
+        final web = _FakeWeb()..newestShorts = 15;
+        await _withSession(library, web, (session, _) async {
+          final cards = await session.nextPage();
+          expect(
+            cards.first.title,
+            shortsOn ? 'short clip 0' : 'favorite clip 0',
+          );
+          if (!shortsOn) {
+            expect(cards.map(_kind), isNot(contains('short')));
+          }
+        });
+      }
+    });
 
     test('phone: 6 new Shorts do not hide the normal videos', () async {
       final library = _FakeLibrary()

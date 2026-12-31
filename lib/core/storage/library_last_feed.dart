@@ -25,8 +25,8 @@ class LastFeedData {
   final String? lastFavoriteUrl;
 }
 
-/// The store for the last web \"All\" Feed. Web only: the io implementation
-/// does nothing, and tests can inject a fake store through the constructor.
+/// The store for the last \"All\" Feed. Kept in the browser on the web and in
+/// a file on the phone. Tests can inject a fake store through the constructor.
 ///
 /// Its data lives under its own localStorage key (`usher_last_feed_v1`), never
 /// inside the library JSON or the JSON backup.
