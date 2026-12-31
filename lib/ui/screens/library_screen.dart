@@ -834,9 +834,9 @@ class _LibraryScreenState extends State<LibraryScreen>
               ),
               _buildProviderSwitchTile(
                 providerKey: 'twitch',
-                title: 'Twitch (Links)',
+                title: 'Twitch',
                 subtitle:
-                    'Paste/share links & show starred Twitch channels in Feed',
+                    'Popular live streams, your starred channels, and links',
               ),
             ],
           ),
@@ -1029,7 +1029,7 @@ class _LibraryScreenState extends State<LibraryScreen>
         const Center(
           child: Text(
             kIsWeb
-                ? 'Usher Web v0.44 (from app v1.0.4.16) • Apache 2.0'
+                ? 'Usher Web v0.45 (from app v1.0.4.16) • Apache 2.0'
                 : 'Usher Free v1.0.4.18 (CC 0.0.3) • Apache 2.0',
             style: TextStyle(
               color: Colors.white38,

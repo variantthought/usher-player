@@ -3200,7 +3200,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                 ),
                 const SizedBox(height: 4),
                 const Text(
-                  'Tap below to enable Twitch (Links) and play this link inside Usher.',
+                  'Tap below to turn Twitch on and play this link inside Usher.',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     color: Colors.white70,

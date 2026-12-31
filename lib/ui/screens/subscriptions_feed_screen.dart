@@ -214,18 +214,12 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     }
   }
 
-  bool get _canShowTwitchInFeed =>
-      widget.library.enabledProviders['twitch'] == true &&
-      widget.library.favoriteChannels.any(
-        (c) => c.platform == VideoPlatform.twitch,
-      );
-
   bool _isPlatformChipVisible(String platformKey) {
     switch (platformKey) {
       case 'all':
         return true;
       case 'twitch':
-        return _canShowTwitchInFeed;
+        return widget.library.isProviderEnabled('twitch');
       case 'youtube':
         return widget.library.isProviderEnabled('youtube');
       case 'peertube':
@@ -1353,7 +1347,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         (_) => _onFeedVisibility(tab: isTabVisible),
       );
     }
-    final showTwitchChip = _canShowTwitchInFeed;
+    final showTwitchChip = widget.library.isProviderEnabled('twitch');
     final showYouTubeChip = widget.library.isProviderEnabled('youtube');
     final showPeerTubeChip = widget.library.isProviderEnabled('peertube');
     final showOdyseeChip = widget.library.isProviderEnabled('odysee');
@@ -1523,7 +1517,9 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                       widget.library.effectiveInteractionCount < 3)))
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 4, 14, 4),
-              child: _isFreshBrowseFeed && _activeSearchQuery.isEmpty
+              child: _isFreshBrowseFeed &&
+                      _activeSearchQuery.isEmpty &&
+                      _selectedPlatform != 'twitch'
                   ? Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 10,
@@ -1587,7 +1583,9 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                                 ? (_feedCycle != null ||
                                         _showingSavedFeed
                                     ? 'Your favorites first, then your topics'
-                                    : 'Suggested from local history: "$_activeTopicLabel"')
+                                    : _selectedPlatform == 'twitch'
+                                        ? 'Your starred channels first, then popular live streams'
+                                        : 'Suggested from local history: "$_activeTopicLabel"')
                                 : 'Results for: $_activeTopicLabel',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -1663,7 +1661,10 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                             child: Padding(
                               padding: const EdgeInsets.all(24),
                               child: Text(
-                                'No results found for $_activeTopicLabel. Try another search term or switch platforms.',
+                                _selectedPlatform == 'twitch' &&
+                                        _activeSearchQuery.isEmpty
+                                    ? 'Nothing from Twitch right now. Please try again in a moment.'
+                                    : 'No results found for $_activeTopicLabel. Try another search term or switch platforms.',
                                 textAlign: TextAlign.center,
                                 style: const TextStyle(color: Colors.white54),
                               ),

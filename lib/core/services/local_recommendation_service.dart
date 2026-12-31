@@ -1128,8 +1128,12 @@ class LocalRecommendationService {
 
     final hasExplicitQuery = query != null && query.trim().isNotEmpty;
     final normalizedFilter = platformFilter.toLowerCase().trim();
-    if (normalizedFilter == 'twitch' && !_shouldFetchFavoriteTwitch) {
-      return const <VideoItem>[];
+    if (normalizedFilter == 'twitch') {
+      if (!library.isProviderEnabled('twitch')) return const <VideoItem>[];
+      if (!hasExplicitQuery) {
+        if (safePage > 1) return const <VideoItem>[];
+        return _fetchTwitchBrowse();
+      }
     }
 
     final isFreshGlobalBrowse = !hasExplicitQuery && !hasLocalTasteSignals;
@@ -1169,6 +1173,24 @@ class LocalRecommendationService {
       connectedPeerTubeHosts: connectedPeerTubeHosts,
       page: safePage,
     );
+  }
+
+  /// Twitch's own tab: the starred channels first, then the most watched live
+  /// streams of the moment, so it is never empty for lack of a star.
+  Future<List<VideoItem>> _fetchTwitchBrowse() async {
+    final (favorites, popular) = await (
+      _guardProvider(() => _fetchFavoriteChannelUploads('twitch')),
+      _guardProvider(_fetchTwitchPopular),
+    ).wait;
+    final disliked = _dislikedFamilies();
+    final seenUrls = <String>{};
+    return [
+      for (final item in filterWatched([...favorites, ...popular], library))
+        if (!library.isBlockedVideo(item) &&
+            !_isLessened(item, disliked) &&
+            seenUrls.add(item.originalUrl))
+          item,
+    ];
   }
 
   Future<List<VideoItem>> _fetchPersonalizedBrowseNextPage({
@@ -1438,12 +1460,19 @@ class LocalRecommendationService {
             body: jsonEncode({'query': query}),
           )
           .timeout(const Duration(seconds: 7));
-      if (res.statusCode != 200) return const [];
+      if (res.statusCode != 200) {
+        health.failed('twitch', SourceHealth.reasonForStatus(res.statusCode));
+        return const [];
+      }
       final decoded = jsonDecode(res.body);
       final data = decoded is Map ? decoded['data'] : null;
       final streams = data is Map ? data['streams'] : null;
       final edges = streams is Map ? streams['edges'] : null;
-      if (edges is! List) return const [];
+      if (edges is! List) {
+        health.failed('twitch', 'unexpected answer');
+        return const [];
+      }
+      health.answered('twitch');
 
       final items = <VideoItem>[];
       for (final edge in edges) {
@@ -1473,7 +1502,8 @@ class LocalRecommendationService {
         );
       }
       return items;
-    } catch (_) {
+    } catch (e) {
+      health.failed('twitch', SourceHealth.reasonFor(e));
       return const [];
     }
   }
@@ -1563,7 +1593,9 @@ class LocalRecommendationService {
         quotedPhrases.isNotEmpty ? stripQuotesForUpstream(query) : query;
 
     final providerFuture = normalizedFilter == 'twitch'
-        ? Future.value(const <VideoItem>[])
+        ? (page == 1
+            ? _guardProvider(_fetchTwitchPopular)
+            : Future.value(const <VideoItem>[]))
         : _searchEnabledProvidersForQuery(
             upstreamQuery: upstreamQuery,
             rawQuery: query,

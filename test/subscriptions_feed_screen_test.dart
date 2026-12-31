@@ -113,6 +113,15 @@ class _LateLibrary extends _TestLibrary {
       gate.isCompleted ? const [_favorite] : const [];
 }
 
+/// The Twitch toggle on.
+class _TwitchLibrary extends _TestLibrary {
+  _TwitchLibrary() {
+    disabled.remove('twitch');
+  }
+  @override
+  Map<String, bool> get enabledProviders => const {'twitch': true};
+}
+
 /// Fakes SecureVault so no real plugin channel is needed.
 class _FakeVault extends SecureVault {
   _FakeVault() : super(storage: const FlutterSecureStorage());
@@ -572,6 +581,155 @@ void main() {
     testWidgets('drain timers', (tester) async {
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(seconds: 30));
+    });
+  });
+
+  group('Twitch Tab (v0.45)', () {
+    const starred = FavoriteChannel(
+      id: 'twitch_mystar',
+      name: 'MyStar',
+      channelId: 'mystar',
+      platform: VideoPlatform.twitch,
+    );
+
+    http.Response twitch(http.Request r) {
+      if (r.url.host != 'gql.twitch.tv') return http.Response('[]', 200);
+      if (r.body.contains('UsherFavoriteTwitchChannel')) {
+        return http.Response(
+          jsonEncode({
+            'data': {
+              'user': {
+                'login': 'mystar',
+                'displayName': 'MyStar',
+                'videos': {
+                  'edges': [
+                    {
+                      'node': {
+                        'id': '77',
+                        'title': 'Star video',
+                        'publishedAt': '2026-12-30T10:00:00Z',
+                        'lengthSeconds': 3600,
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          }),
+          200,
+        );
+      }
+      return http.Response(
+        jsonEncode({
+          'data': {
+            'streams': {
+              'edges': [
+                for (var i = 0; i < 5; i++)
+                  {
+                    'node': {
+                      'title': 'stream $i',
+                      'createdAt': '2026-12-31T0$i:00:00Z',
+                      'viewersCount': 100 - i,
+                      'broadcaster': {'login': 'tw$i', 'displayName': 'TW$i'},
+                    },
+                  },
+              ],
+            },
+          },
+        }),
+        200,
+      );
+    }
+
+    Future<List<String>> tab(
+      _TestLibrary library, {
+      http.Response Function(http.Request)? answer,
+      LocalRecommendationService? service,
+      String? query,
+    }) =>
+        http.runWithClient(
+          () async => [
+            for (final v
+                in await (service ?? LocalRecommendationService(library: library))
+                    .fetchFeed(platformFilter: 'twitch', query: query))
+              v.title,
+          ],
+          () => MockClient((r) async => (answer ?? twitch)(r)),
+        );
+
+    test('no star: the popular live streams, most watched first', () async {
+      final library = _TwitchLibrary();
+      expect(await tab(library), [for (var i = 0; i < 5; i++) 'LIVE: stream $i']);
+    });
+
+    test('with a star: that channel first, then the popular ones', () async {
+      final library = _TwitchLibrary()..favoriteChannels = [starred];
+      final titles = await tab(library);
+      expect(titles.first, 'Star video');
+      expect(titles.skip(1).first, 'LIVE: stream 0');
+      expect(titles.length, 6);
+    });
+
+    test('a search looks in the popular streams too', () async {
+      expect(await tab(_TwitchLibrary(), query: 'tw3'), ['LIVE: stream 3']);
+    });
+
+    test('toggle off: Twitch is not asked', () async {
+      var asked = false;
+      final titles = await tab(_TestLibrary(), answer: (r) {
+        asked = true;
+        return twitch(r);
+      });
+      expect(titles, isEmpty);
+      expect(asked, isFalse);
+    });
+
+    test('Twitch refuses: Usher knows it', () async {
+      final library = _TwitchLibrary();
+      final service = LocalRecommendationService(library: library);
+      expect(
+        await tab(library,
+            service: service, answer: (_) => http.Response('no', 403)),
+        isEmpty,
+      );
+      expect(service.health.failures['twitch'], 'refused (403)');
+    });
+
+    testWidgets('the tab is there with the toggle alone, and is filled',
+        (tester) async {
+      tester.view.physicalSize = const Size(1000, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      Future<void> run(_TestLibrary library, http.Response Function(http.Request) answer,
+          Future<void> Function() body) =>
+          http.runWithClient(() async {
+            await tester.pumpWidget(_screen(library));
+            for (var i = 0; i < 10; i++) {
+              await tester.pump(const Duration(milliseconds: 100));
+            }
+            await body();
+            await tester.pumpWidget(const SizedBox());
+            await tester.pump(const Duration(seconds: 30));
+          }, () => MockClient((r) async => answer(r)));
+      Future<void> tapTab() async {
+        await tester.tap(find.widgetWithText(ChoiceChip, 'Twitch'));
+        for (var i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+      }
+
+      await run(_TestLibrary(), twitch, () async {
+        expect(find.widgetWithText(ChoiceChip, 'Twitch'), findsNothing);
+      });
+      await run(_TwitchLibrary(), twitch, () async {
+        await tapTab();
+        expect(find.text('LIVE: stream 0'), findsOneWidget);
+      });
+      await run(_TwitchLibrary(), (_) => http.Response('no', 403), () async {
+        await tapTab();
+        expect(find.textContaining('Nothing from Twitch'), findsOneWidget);
+        expect(find.textContaining('Twitch did not answer'), findsOneWidget);
+      });
     });
   });
 }

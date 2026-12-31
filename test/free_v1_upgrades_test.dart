@@ -868,16 +868,8 @@ void main() {
       );
     });
 
-    test('fetchFeed skips Twitch queries unless enabledProviders[twitch] is true AND favoriteChannels has a Twitch channel',
-        () async {
-      final library = LocalLibrary();
-      final service = LocalRecommendationService(library: library);
-
-      // Default: twitch disabled, 0 favorites
-      expect(await service.fetchFeed(platformFilter: 'twitch'), isEmpty);
-
-      // Twitch enabled, still 0 Twitch favorites -> skipped
-      await library.setProviderEnabled('twitch', true);
+    test('fetchFeed asks Twitch nothing while its toggle is off', () async {
+      final service = LocalRecommendationService(library: LocalLibrary());
       expect(await service.fetchFeed(platformFilter: 'twitch'), isEmpty);
     });
   });
