@@ -1061,6 +1061,11 @@ void main() {
             cursors.entries.where((e) => e.key.startsWith('$provider|'));
         expect(searches.any((e) => e.value.length > 1), isTrue);
         for (final search in searches) {
+          // Popular videos are read in a random order, each page once.
+          if (search.key.contains('|browse|')) {
+            expect(search.value.toSet().length, search.value.length);
+            continue;
+          }
           expect(
             search.value,
             [
@@ -1689,6 +1694,136 @@ void main() {
             () => MockClient(web.handle),
           );
       expect((await feed()).map(_provider), contains('youtube'));
+    });
+
+    group('No Repeat Cards', () {
+      /// Opens a new Feed as after a restart, and scrolls through [pages].
+      Future<List<VideoItem>> restart(
+        _FakeLibrary library,
+        _FakeWeb web,
+        int visit, {
+        int pages = 1,
+      }) =>
+          http.runWithClient(
+            () async {
+              final now = DateTime(2026, 1, 1).add(Duration(days: visit * 3));
+              final session = LocalRecommendationService(library: library)
+                  .startFeedCycle(
+                seenVideoIds: <String>{},
+                randomShownAt: (v) => library.randomSeenAt(
+                  LocalRecommendationService.videoIdentityKeys(v),
+                  now: now,
+                ),
+                random: Random(visit),
+              );
+              final feed = <VideoItem>[];
+              for (var i = 0; i < pages; i++) {
+                feed.addAll(await session.nextPage());
+              }
+              final random = [
+                for (final v in feed)
+                  if (const {FeedReasonKind.popular, FeedReasonKind.fresh}
+                      .contains(session.reasonFor(v)?.kind))
+                    v,
+              ];
+              for (final v in random) {
+                library.markRandomSeen(
+                  LocalRecommendationService.videoIdentityKeys(v),
+                  now: now,
+                );
+              }
+              _expectBlocks(feed, _fullCycle, blocks: pages * 2);
+              return random;
+            },
+            () => MockClient(web.handle),
+          );
+
+      test('30 restarts in 3 months: no random video comes back', () async {
+        // No preferences: the 2x2 is random too.
+        final library = _FakeLibrary()..boostedTopics = [];
+        final web = _FakeWeb();
+        final all = <VideoItem>[];
+        for (var visit = 0; visit < 30; visit++) {
+          final random = await restart(library, web, visit);
+          expect(random.length, 24, reason: 'visit $visit');
+          all.addAll(random);
+        }
+        _expectNoRepeats(all);
+      });
+
+      test('with preferences: the 4 random do not come back either', () async {
+        final library = _FakeLibrary()..favoriteChannels = _channels(3);
+        final web = _FakeWeb();
+        final all = <VideoItem>[];
+        for (var visit = 0; visit < 20; visit++) {
+          all.addAll(await restart(library, web, visit, pages: 2));
+        }
+        expect(all.length, greaterThanOrEqualTo(20 * 16));
+        _expectNoRepeats(all);
+      });
+
+      test('does not always start at the top of the list', () async {
+        final firstPages = <String>{};
+        for (var visit = 0; visit < 10; visit++) {
+          final web = _FakeWeb();
+          await restart(_FakeLibrary()..boostedTopics = [], web, visit);
+          firstPages.add(
+            web.calls.firstWhere((c) => c.startsWith('peertube|browse|')),
+          );
+        }
+        expect(firstPages.length, greaterThan(1));
+      });
+
+      test('nothing else left: the one seen longest ago comes first', () async {
+        final library = _FakeLibrary()
+          ..boostedTopics = []
+          ..disabled = {'twitch', 'peertube', 'odysee', 'archive'};
+        final web = _FakeWeb(videosPerPage: 12)..youTubeIgnoresPage = true;
+        Future<List<String>> open(int day) => http.runWithClient(
+              () async {
+                final now = DateTime(2026, 1, 1).add(Duration(days: day));
+                final page = await LocalRecommendationService(library: library)
+                    .startFeedCycle(
+                      seenVideoIds: <String>{},
+                      randomShownAt: (v) => library.randomSeenAt(
+                        LocalRecommendationService.videoIdentityKeys(v),
+                        now: now,
+                      ),
+                      random: Random(day),
+                    )
+                    .nextPage();
+                for (final v in page) {
+                  library.markRandomSeen(
+                    LocalRecommendationService.videoIdentityKeys(v),
+                    now: now,
+                  );
+                }
+                return [for (final v in page) v.originalUrl];
+              },
+              () => MockClient(web.handle),
+            );
+        final first = await open(0);
+        final second = await open(1);
+        expect(first.length, 6);
+        expect(second.toSet().intersection(first.toSet()), isEmpty);
+        // All 12 are seen: the 6 of the first day return, not the last 6.
+        expect((await open(2)).toSet(), first.toSet());
+      });
+
+      test('remembered after 30 days, and not in the backup', () {
+        final library = LocalLibrary();
+        const keys = {'url:https://youtu.be/dQw4w9WgXcQ', 'youtube:dQw4w9WgXcQ'};
+        final seenAt = DateTime(2026, 1, 1);
+        library.markRandomSeen(keys, now: seenAt);
+        expect(
+          library.randomSeenAt(
+            const {'url:https://m.youtube.com/x', 'youtube:dQw4w9WgXcQ'},
+            now: seenAt.add(const Duration(days: 200)),
+          ),
+          seenAt.millisecondsSinceEpoch,
+        );
+        expect(library.exportToJsonString(), isNot(contains('dQw4w9WgXcQ')));
+      });
     });
 
     test('forgets a video after 30 days and matches URL variants', () {

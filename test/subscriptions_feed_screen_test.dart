@@ -265,6 +265,44 @@ void main() {
     );
 
     testWidgets(
+      'No Repeat Cards: a random card seen in the last Feed is remembered, '
+      'and is not in it at the next opening',
+      (tester) async {
+        final tracking = _TrackingStore();
+        final data = LastFeedData(
+          cards: [
+            LastFeedCard(
+                video: _savedVideo('s0', 'Saved favorite', 'Saved Chan 0'),
+                reason: const FeedReason(FeedReasonKind.favorite)),
+            LastFeedCard(
+                video: _savedVideo('s1', 'Saved random', 'Saved Chan 1'),
+                reason: const FeedReason(
+                    FeedReasonKind.popular, detail: 'YouTube')),
+          ],
+        );
+        await _saveIntoStore(tracking, data);
+        final library = _TestLibrary(store: tracking.store);
+
+        // First opening: both show. "New posts" is never tapped.
+        final first = Completer<http.Response>();
+        await _pumpWithCompleter(tester, _screen(library), first);
+        expect(find.text('Saved favorite'), findsOneWidget);
+        expect(find.text('Saved random'), findsOneWidget);
+        await _answerAndDrain(tester, first);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(seconds: 3));
+
+        // Next opening: the favorite stays, the random card is gone.
+        await _saveIntoStore(tracking, data);
+        final second = Completer<http.Response>();
+        await _pumpWithCompleter(tester, _screen(library), second);
+        expect(find.text('Saved favorite'), findsOneWidget);
+        expect(find.text('Saved random'), findsNothing);
+        await _answerAndDrain(tester, second);
+      },
+    );
+
+    testWidgets(
       '2. at the top, new cards replace the saved ones',
       (tester) async {
         final tracking = _TrackingStore();

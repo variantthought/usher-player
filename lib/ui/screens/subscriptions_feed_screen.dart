@@ -352,6 +352,10 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       );
       final survivingUrls = surviving.map((v) => v.originalUrl).toSet();
       for (final card in saved.cards) {
+        // A random video the user has already seen does not come back.
+        if (_isRandom(card.reason) && _randomSeenAt(card.video) != null) {
+          continue;
+        }
         if (survivingUrls.contains(card.video.originalUrl)) {
           cards.add(card.video);
           reasons[card.video.originalUrl] = card.reason;
@@ -370,6 +374,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         _savedLastFavoriteUrl = lastFavoriteUrl;
         _activeTopicLabel = _recommendationService.deriveQueryFromHistory();
         _showingSavedFeed = true;
+        _feedStartedAt = DateTime.now();
         _isLoading = false;
         _sourceNotice = null;
         _errorMessage = null;
@@ -426,6 +431,12 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       }
 
       final seenVideoIds = <String>{};
+      // The cards on screen now also count as seen.
+      final onScreen = {
+        for (final v in _items)
+          ...LocalRecommendationService.videoIdentityKeys(v),
+      };
+      final openedAt = DateTime.now().millisecondsSinceEpoch;
       final cycle = _recommendationService.startFeedCycle(
         seenVideoIds: seenVideoIds,
         connectedPeerTubeHosts: connectedHosts,
@@ -434,6 +445,11 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         lastShownAt: (item) => widget.library.lastShownInFeed(
           LocalRecommendationService.videoIdentityKeys(item),
         ),
+        randomShownAt: (item) =>
+            LocalRecommendationService.videoIdentityKeys(item)
+                    .any(onScreen.contains)
+                ? openedAt
+                : _randomSeenAt(item),
       );
       // nextPage() already returns unique, filtered cards. Keep only the
       // dismissed URLs and filter again when the Feed is shown.
@@ -616,6 +632,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
           lastShownAt: (item) => widget.library.lastShownInFeed(
             LocalRecommendationService.videoIdentityKeys(item),
           ),
+          randomShownAt: _randomSeenAt,
         );
         final firstPage = await cycle.nextPage();
         if (!mounted || generation != _loadGeneration) return;
@@ -1211,19 +1228,35 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
 
   /// Remembers a card of the "All" Feed once it is drawn, so videos the user
   /// never scrolled to still count as new later.
+  ///
+  /// The last Feed shown at opening counts too, also when the user never taps
+  /// "New posts".
   void _rememberShown(VideoItem item) {
-    if (_feedCycle == null || !_isTabVisible) return;
+    if (!_isTabVisible || (_feedCycle == null && !_showingSavedFeed)) return;
     final keys = LocalRecommendationService.videoIdentityKeys(item);
     if (!widget.library.markShownInFeed(keys, since: _feedStartedAt)) {
       return;
     }
-    final reason = _feedCycle?.reasonFor(item);
+    final reason = _showingSavedFeed
+        ? _savedReasons[item.originalUrl]
+        : _feedCycle?.reasonFor(item);
+    if (reason != null && _isRandom(reason)) {
+      widget.library.markRandomSeen(keys);
+    }
     if (reason != null && reason.sources.isNotEmpty) {
       widget.library.markHistoryCardShown(reason.sources);
     }
     _feedMemorySaveTimer?.cancel();
     _feedMemorySaveTimer = Timer(const Duration(seconds: 2), _saveFeedMemory);
   }
+
+  /// Whether a card is there by chance, not for a preference of the user.
+  static bool _isRandom(FeedReason reason) =>
+      reason.kind == FeedReasonKind.popular ||
+      reason.kind == FeedReasonKind.fresh;
+
+  int? _randomSeenAt(VideoItem item) => widget.library
+      .randomSeenAt(LocalRecommendationService.videoIdentityKeys(item));
 
   Future<void> _saveFeedMemory() async {
     try {

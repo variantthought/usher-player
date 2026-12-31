@@ -152,6 +152,7 @@ class LocalLibrary {
   static const int _schemaVersion = 5;
   static const int _maxTopicEntries = 50;
   static const int _maxFeedMemoryEntries = 3000;
+  static const int _maxRandomSeenEntries = 5000;
   static const int _maxHealthLines = 100;
 
   /// How long the "All" Feed remembers showing a video. Such a video is not
@@ -201,6 +202,10 @@ class LocalLibrary {
   /// Identity key of each video shown in the "All" Feed, with the time it was
   /// shown (milliseconds since epoch), oldest first.
   final Map<String, int> _feedMemory = {};
+
+  /// Random videos the user has seen in the Feed, by identity key, with the
+  /// time. Unlike [_feedMemory] it does not end after 30 days.
+  final Map<String, int> _randomSeen = {};
 
   /// "Not Today": videos kept out of the Feed on [_notTodayDate] only.
   final Set<String> _notToday = {};
@@ -400,6 +405,7 @@ class LocalLibrary {
       _starterBannerDismissed = false;
       _explicitInteractionCount = 0;
       _feedMemory.clear();
+      _randomSeen.clear();
       _notToday.clear();
       _notFinished = [];
       _playedAt.clear();
@@ -572,6 +578,15 @@ class LocalLibrary {
         }
       }
     }
+
+    // Saved by a version without this memory: what the Feed still knows.
+    _randomSeen
+      ..clear()
+      ..addAll(
+        decoded.containsKey('randomSeen')
+            ? _parseNumbers(decoded['randomSeen'])
+            : _feedMemory,
+      );
   }
 
   Future<void> _persist() async {
@@ -1073,6 +1088,7 @@ class LocalLibrary {
     _playedAt.clear();
     _historyCards.clear();
     _feedMemory.clear();
+    _randomSeen.clear();
     await clearLastFeed();
     await clearLastPosition();
     await _persist();
@@ -1094,6 +1110,29 @@ class LocalLibrary {
       if (last == null || shownAt! > last) last = shownAt;
     }
     return last;
+  }
+
+  /// When the user saw this video as a random one, or any card of the "All"
+  /// Feed in [feedMemoryWindow]. Null when neither.
+  int? randomSeenAt(Set<String> keys, {DateTime? now}) {
+    var last = lastShownInFeed(keys, now: now);
+    for (final key in keys) {
+      final seenAt = _randomSeen[key];
+      if (seenAt != null && (last == null || seenAt > last)) last = seenAt;
+    }
+    return last;
+  }
+
+  /// Remembers that the user saw a random video, so that it does not come
+  /// back. Saved with [saveFeedMemory].
+  void markRandomSeen(Set<String> keys, {DateTime? now}) {
+    final time = (now ?? DateTime.now()).millisecondsSinceEpoch;
+    // A video ID covers all URL variants, so URLs are kept only without one.
+    final ids = keys.where((k) => !k.startsWith('url:')).toList();
+    for (final key in ids.isEmpty ? keys : ids) {
+      _randomSeen.remove(key);
+      _randomSeen[key] = time;
+    }
   }
 
   bool wasShownInFeed(Set<String> keys, {DateTime? now}) =>
@@ -1157,6 +1196,10 @@ class LocalLibrary {
     if (excess > 0) {
       _feedMemory.keys.take(excess).toList().forEach(_feedMemory.remove);
     }
+    final oldRandom = _randomSeen.length - _maxRandomSeenEntries;
+    if (oldRandom > 0) {
+      _randomSeen.keys.take(oldRandom).toList().forEach(_randomSeen.remove);
+    }
     await _persist();
   }
 
@@ -1215,6 +1258,7 @@ class LocalLibrary {
       'blockedChannels': _blockedChannels.map((c) => c.toJson()).toList(),
       if (includeFeedMemory) ...{
         'feedMemory': _feedMemory,
+        'randomSeen': _randomSeen,
         'playedAt': _playedAt,
         'historyCards': _historyCards,
         if (_notToday.isNotEmpty)

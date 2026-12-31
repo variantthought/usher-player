@@ -1262,12 +1262,16 @@ class LocalRecommendationService {
   ///
   /// [lastShownAt] tells when an earlier Feed showed a video, or null. That
   /// never hides a video: it only comes after the ones not shown yet.
+  ///
+  /// [randomShownAt] tells the same for the random videos, which do not come
+  /// back while their site has others. Without it, [lastShownAt] is used.
   FeedCycleSession startFeedCycle({
     required Set<String> seenVideoIds,
     List<String> connectedPeerTubeHosts = const [],
     Future<List<VideoItem>> Function()? fetchExtraTier2,
     bool Function(VideoItem item)? isAllowed,
     int? Function(VideoItem item)? lastShownAt,
+    int? Function(VideoItem item)? randomShownAt,
     Random? random,
   }) {
     _pipedNextPageTokens.clear();
@@ -1280,28 +1284,24 @@ class LocalRecommendationService {
       fetchExtraTier2: fetchExtraTier2,
       isAllowed: isAllowed,
       lastShownAt: lastShownAt,
+      randomShownAt: randomShownAt ?? lastShownAt,
       random: random ?? Random(),
     );
   }
 
-  /// Fetches one page from one provider: its popular videos when [query] is
+  /// Fetches one page from one provider: its newest videos when [query] is
   /// empty, otherwise matches for [query]. [isNew] tells videos already fetched
   /// apart, so YouTube can try other mirrors when a later page only repeats.
-  Future<({List<VideoItem> items, bool isPopular})> _fetchProviderPage(
+  Future<List<VideoItem>> _fetchProviderPage(
     String provider, {
     required String query,
     required int page,
     required List<String> peerTubeHosts,
     required bool Function(VideoItem item) isNew,
   }) async {
-    if (query.isEmpty) {
-      final popular =
-          await _guardProvider(() => _fetchPopularPage(provider, page));
-      if (popular.isNotEmpty) return (items: popular, isPopular: true);
-    }
     const limit = providerPageLimit;
     final isNewOnLaterPage = page > 1 ? isNew : null;
-    final items = await _guardProvider(() {
+    return _guardProvider(() {
       switch (provider) {
         case 'youtube':
           return _youTubeWithRssFallback(
@@ -1340,7 +1340,6 @@ class LocalRecommendationService {
           return Future.value(const <VideoItem>[]);
       }
     });
-    return (items: items, isPopular: false);
   }
 
   /// The user's languages, the phone's or the browser's first choice first.
@@ -1365,46 +1364,44 @@ class LocalRecommendationService {
     'hi': 'hin OR Hindi',
   };
 
-  /// Popular videos of one site, in the user's languages when there are any.
-  Future<List<VideoItem>> _fetchPopularPage(String provider, int page) async {
-    switch (provider) {
-      case 'youtube':
-        return page == 1 ? await _fetchYouTubePopular() : const [];
-      case 'peertube':
-        final own = await _fetchPeerTubePopular(page, _languages());
-        return own.isNotEmpty ? own : await _fetchPeerTubePopular(page, const []);
-      case 'odysee':
-        final own = await _odyseeProvider.fetchPopular(
-          limit: providerPageLimit,
-          page: page,
-          languages: _languages(),
-        );
-        return own.isNotEmpty
-            ? own
-            : await _odyseeProvider.fetchPopular(
-                limit: providerPageLimit,
-                page: page,
-              );
-      case 'archive':
-        final own = await _searchInternetArchive(
-          '',
-          rows: providerPageLimit,
-          page: page,
-          popularIn: _languages(),
-        );
-        return own.isNotEmpty
-            ? own
-            : await _searchInternetArchive(
-                '',
-                rows: providerPageLimit,
-                page: page,
-                popularIn: const [],
-              );
-      case 'twitch':
-        return page == 1 ? await _fetchTwitchPopular() : const [];
-      default:
-        return const [];
-    }
+  /// One page of the popular videos of one site: in the user's languages, or
+  /// with [anyLanguage] the site's general list. YouTube and Twitch have one
+  /// page, without a language.
+  Future<List<VideoItem>> _fetchPopularPage(
+    String provider,
+    int page, {
+    required bool anyLanguage,
+  }) {
+    final languages = anyLanguage ? const <String>[] : _languages();
+    return _guardProvider(() async {
+      switch (provider) {
+        case 'youtube':
+          return page == 1 && !anyLanguage
+              ? await _fetchYouTubePopular()
+              : const [];
+        case 'peertube':
+          return _fetchPeerTubePopular(page, languages);
+        case 'odysee':
+          return _odyseeProvider.fetchPopular(
+            limit: providerPageLimit,
+            page: page,
+            languages: languages,
+          );
+        case 'archive':
+          return _searchInternetArchive(
+            '',
+            rows: providerPageLimit,
+            page: page,
+            popularIn: languages,
+          );
+        case 'twitch':
+          return page == 1 && !anyLanguage
+              ? await _fetchTwitchPopular()
+              : const [];
+        default:
+          return const [];
+      }
+    });
   }
 
   /// The most watched live streams on Twitch, one per channel.
@@ -5046,6 +5043,58 @@ class _FeedCursor {
   }
 }
 
+/// The pages of a site's popular videos still to be read: first those in the
+/// user's languages, then the site's general list. They are read in a random
+/// order, so that a new Feed does not always start at the top of the list.
+class _PopularPages {
+  static const int _pagesInList = 10;
+
+  /// The first pages, the most popular ones, are mixed among themselves.
+  static const int _mixedPages = 5;
+
+  final Random _random;
+
+  /// YouTube and Twitch have one page only, without a language.
+  final bool _hasOnePage;
+
+  bool _isAnyLanguage = false;
+  late List<int> _pages = _newPages();
+
+  _PopularPages(this._random, {required bool hasOnePage})
+      : _hasOnePage = hasOnePage;
+
+  List<int> _newPages() => _hasOnePage
+      ? [1]
+      : [
+          for (var p = 1; p <= _mixedPages; p++) p,
+        ].followedByShuffled(_random, [
+          for (var p = _mixedPages + 1; p <= _pagesInList; p++) p,
+        ]);
+
+  /// Up to [count] pages to read now, or none when both lists are done.
+  List<({int page, bool anyLanguage})> take(int count) {
+    if (_pages.isEmpty && !_isAnyLanguage && !_hasOnePage) {
+      _isAnyLanguage = true;
+      _pages = _newPages();
+    }
+    final taken = _pages.take(count).toList();
+    _pages.removeRange(0, taken.length);
+    return [for (final p in taken) (page: p, anyLanguage: _isAnyLanguage)];
+  }
+
+  /// An empty page is past the end of its list: later ones are empty too.
+  void foundEmpty(({int page, bool anyLanguage}) request) {
+    if (request.anyLanguage != _isAnyLanguage) return;
+    _pages.removeWhere((p) => p > request.page);
+  }
+}
+
+extension on List<int> {
+  /// These in a random order, then [rest] as it is.
+  List<int> followedByShuffled(Random random, List<int> rest) =>
+      [...([...this]..shuffle(random)), ...rest];
+}
+
 /// Videos waiting for a place: new ones, then those an earlier Feed showed.
 class _FeedPool {
   final List<VideoItem> fresh = [];
@@ -5083,7 +5132,11 @@ class FeedCycleSession {
 
   static const int _maxTopicAttempts = 12;
   static const int _maxFetchesPerTopic = 3;
-  static const int _maxPopularRounds = 3;
+  /// How far to look for random videos not shown yet. After the first page,
+  /// some are read together, and a slow site does not hold the Feed.
+  static const int _maxPopularRounds = 10;
+  static const int _popularPagesTogether = 3;
+  static const Duration _popularTime = Duration(seconds: 10);
 
   /// Related subjects: 3 for each of the user's own, 2 cards in a block.
   static const int _maxRelated = 3;
@@ -5125,6 +5178,7 @@ class FeedCycleSession {
   final Future<List<VideoItem>> Function()? _fetchExtraTier2;
   final bool Function(VideoItem item)? _isAllowed;
   final int? Function(VideoItem item)? _lastShownAt;
+  final int? Function(VideoItem item)? _randomShownAt;
   final Random _random;
 
   final List<VideoItem> _favorites = [];
@@ -5159,6 +5213,7 @@ class FeedCycleSession {
   final Map<String, _FeedPool> _pools = {};
   final Map<String, _FeedCursor> _cursors = {};
   final Set<String> _fetchedVideoIds = {};
+  final Map<String, _PopularPages> _popularPages = {};
   final Set<String> _popularUrls = {};
 
   final Map<String, int> _channelCounts = {};
@@ -5174,12 +5229,14 @@ class FeedCycleSession {
     required Future<List<VideoItem>> Function()? fetchExtraTier2,
     required bool Function(VideoItem item)? isAllowed,
     required int? Function(VideoItem item)? lastShownAt,
+    required int? Function(VideoItem item)? randomShownAt,
     required Random random,
   })  : _seenVideoIds = seenVideoIds,
         _peerTubeHosts = peerTubeHosts,
         _fetchExtraTier2 = fetchExtraTier2,
         _isAllowed = isAllowed,
         _lastShownAt = lastShownAt,
+        _randomShownAt = randomShownAt,
         _random = random;
 
   LocalLibrary get _library => _service.library;
@@ -5817,17 +5874,71 @@ class FeedCycleSession {
             final enough = _subjects.isEmpty && _library.favoriteChannels.isEmpty
                 ? _minPopular * 2
                 : _minPopular;
-            for (var i = 0; i < _maxPopularRounds; i++) {
+            final clock = Stopwatch()..start();
+            for (var i = 0;
+                i < _maxPopularRounds && clock.elapsed < _popularTime;
+                i++) {
               final isEligible = _eligibilityCheck();
               if (_cursor('$site|').isDry ||
                   pool.fresh.where((v) => _isUsable(v, isEligible)).length >=
                       enough) {
                 return;
               }
-              _store(pool, await _fetchPage(site, ''), isRandom: true);
+              final pages = _popularPages
+                  .putIfAbsent(
+                    site,
+                    () => _PopularPages(
+                      _random,
+                      hasOnePage: site == 'youtube' || site == 'twitch',
+                    ),
+                  )
+                  .take(i == 0 ? 1 : _popularPagesTogether);
+              // Popular videos are all read: the site's newest ones.
+              if (pages.isEmpty) {
+                _storeRandom(pool, await _fetchPage(site, ''));
+                continue;
+              }
+              await Future.wait([
+                for (final request in pages)
+                  _fetchPopular(site, request).then((v) => _storeRandom(pool, v)),
+              ]);
             }
           }(),
       ]);
+
+  Future<List<VideoItem>> _fetchPopular(
+    String site,
+    ({int page, bool anyLanguage}) request,
+  ) async {
+    final items = await _service._fetchPopularPage(
+      site,
+      request.page,
+      anyLanguage: request.anyLanguage,
+    );
+    if (items.isEmpty) _popularPages[site]!.foundEmpty(request);
+    final fresh = <VideoItem>[];
+    for (final item in items) {
+      final keys = LocalRecommendationService.videoIdentityKeys(item);
+      // Also on a page read before.
+      if (keys.any(_fetchedVideoIds.contains)) continue;
+      _fetchedVideoIds.addAll(keys);
+      _popularUrls.add(item.originalUrl);
+      fresh.add(item);
+    }
+    return _newItems(fresh);
+  }
+
+  /// Random videos, those the user has already seen apart. They come back only
+  /// when the site has nothing else, the one seen longest ago first.
+  void _storeRandom(_FeedPool pool, List<VideoItem> items) {
+    int? shownAt(VideoItem v) => _randomShownAt?.call(v);
+    items.shuffle(_random);
+    for (final item in items) {
+      (shownAt(item) == null ? pool.fresh : pool.shown).add(item);
+    }
+    final times = {for (final v in pool.shown) v: shownAt(v) ?? 0};
+    pool.shown.sort((a, b) => times[a]!.compareTo(times[b]!));
+  }
 
   void _takePopular(String site, int count, List<VideoItem> cards) {
     if (count <= 0) return;
@@ -5849,13 +5960,13 @@ class FeedCycleSession {
   _FeedCursor _cursor(String key) =>
       _cursors.putIfAbsent(key, _FeedCursor.new);
 
-  /// The next page of a site for [query], or of its popular videos when empty.
+  /// The next page of a site for [query], or of its newest videos when empty.
   Future<List<VideoItem>> _fetchPage(String site, String query) async {
     final cursor = _cursor('$site|$query');
     bool isNew(VideoItem item) =>
         !LocalRecommendationService.videoIdentityKeys(item)
             .any(_fetchedVideoIds.contains);
-    final (:items, :isPopular) = await _service._fetchProviderPage(
+    final items = await _service._fetchProviderPage(
       site,
       query: query,
       page: cursor.nextPage,
@@ -5867,18 +5978,13 @@ class FeedCycleSession {
       if (isNew(item)) gotNewItems = true;
       _fetchedVideoIds
           .addAll(LocalRecommendationService.videoIdentityKeys(item));
-      if (isPopular) _popularUrls.add(item.originalUrl);
     }
     cursor.advance(gotItems: items.isNotEmpty, gotNewItems: gotNewItems);
     return _newItems(items);
   }
 
-  void _store(_FeedPool pool, List<VideoItem> items, {bool isRandom = false}) {
-    if (isRandom) {
-      items.shuffle(_random);
-    } else {
-      LocalRecommendationService.sortNewestFirst(items);
-    }
+  void _store(_FeedPool pool, List<VideoItem> items) {
+    LocalRecommendationService.sortNewestFirst(items);
     for (final item in items) {
       final wasShown = _lastShownAt?.call(item) != null;
       (wasShown ? pool.shown : pool.fresh).add(item);
