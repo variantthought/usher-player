@@ -13,6 +13,7 @@ class SourceHealth {
     'peertube': 'PeerTube',
     'odysee': 'Odysee',
     'archive': 'Archive',
+    'twitch': 'Twitch',
   };
 
   final Set<String> _answered = {};
