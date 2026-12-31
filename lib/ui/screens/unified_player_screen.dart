@@ -3656,7 +3656,13 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                           const SizedBox(height: 10),
                           Row(
                             children: [
-                              Expanded(
+                              SizedBox(
+                                width:
+                                    (constraints.maxWidth / 3).clamp(
+                                  0.0,
+                                  160.0,
+                                ),
+                                height: 42,
                                 child: ElevatedButton.icon(
                                   onPressed: _handlePrimaryAction,
                                   icon: Icon(
@@ -3675,9 +3681,9 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                                   style: ElevatedButton.styleFrom(
                                     backgroundColor: Colors.amber,
                                     foregroundColor: Colors.black,
-                                    minimumSize: const Size(0, 46),
+                                    minimumSize: const Size(0, 42),
                                     padding: const EdgeInsets.symmetric(
-                                      vertical: 13,
+                                      vertical: 10,
                                     ),
                                     shape: RoundedRectangleBorder(
                                       borderRadius: BorderRadius.circular(10),
@@ -3824,6 +3830,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                                     ),
                                   ),
                               ],
+                              const Spacer(),
                             ],
                           ),
                           if (widget.library != null && _activeRoute != null) ...[
