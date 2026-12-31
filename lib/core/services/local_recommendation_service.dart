@@ -1193,6 +1193,10 @@ class LocalRecommendationService {
     ];
   }
 
+  /// Uploads of favorites that were late for the first page of a site's tab.
+  /// They come with the next one.
+  List<VideoItem> _lateUploads = [];
+
   Future<List<VideoItem>> _fetchPersonalizedBrowseNextPage({
     required String normalizedFilter,
     required List<String> connectedPeerTubeHosts,
@@ -1225,7 +1229,9 @@ class LocalRecommendationService {
     final groups = [
       for (final group in await Future.wait(futures))
         filterWatched(group, library),
+      filterWatched([..._lateUploads], library),
     ];
+    _lateUploads.clear();
     final disliked = _dislikedFamilies();
     final combined = <VideoItem>[];
     final seenUrls = <String>{};
@@ -1703,7 +1709,9 @@ class LocalRecommendationService {
     final likesQueries = deriveLikesQueries();
     final habitQueries = deriveHabitQueries();
 
-    final tier2Future = _fetchFavoriteChannelUploads(normalizedFilter);
+    final late = _lateUploads = <VideoItem>[];
+    final tier2Future =
+        _fetchFavoriteChannelUploads(normalizedFilter, onLate: late.addAll);
     final extraTier2Future = fetchExtraTier2 != null
         ? _guardProvider(fetchExtraTier2, timeout: const Duration(seconds: 8))
         : Future.value(const <VideoItem>[]);
@@ -1730,13 +1738,28 @@ class LocalRecommendationService {
             limit: providerPageLimit,
           );
 
-    final fetched = await Future.wait<List<VideoItem>>([
+    final tiers = [
       tier2Future,
       extraTier2Future,
       tier3Future,
       tier4Future,
       tier5Future,
-    ]);
+    ];
+    final fetched = List<List<VideoItem>>.filled(tiers.length, const []);
+    for (final (i, tier) in tiers.indexed) {
+      tier.then((items) => fetched[i] = items, onError: (Object _) {});
+    }
+    // The favorites have their own limit; the others do not hold them.
+    var hasFavorites = false;
+    tier2Future.then((_) => hasFavorites = true, onError: (Object _) {
+      hasFavorites = true;
+    });
+    await _waitEnough(
+      Future.wait(tiers),
+      () => hasFavorites && fetched.any((items) => items.isNotEmpty),
+      soon: const Duration(seconds: 4),
+      late: const Duration(seconds: 16),
+    );
     // Filter before the channel caps below, so unwatched videos fill the slots.
     final results = [
       for (final group in fetched) filterWatched(group, library),
@@ -2735,11 +2758,19 @@ class LocalRecommendationService {
   }
 
   Future<List<VideoItem>> _fetchFavoriteChannelUploads(
-    String normalizedFilter,
-  ) async {
+    String normalizedFilter, {
+    void Function(List<VideoItem> uploads)? onLate,
+  }) async {
     final allUploads = <VideoItem>[];
     final seenUrls = <String>{};
-    for (final list in await _fetchFavoriteLists(normalizedFilter)) {
+    final lists = await _fetchFavoriteLists(
+      normalizedFilter,
+      onLate: onLate == null
+          ? null
+          : (late) =>
+              onLate(selectChannelUploadsWithQuietFallback(late.uploads)),
+    );
+    for (final list in lists) {
       for (final item in selectChannelUploadsWithQuietFallback(list.uploads)) {
         if (seenUrls.add(item.originalUrl)) allUploads.add(item);
       }
@@ -2751,34 +2782,40 @@ class LocalRecommendationService {
   /// The Feed cards of each ★ Favorite: its latest upload, then the one with the
   /// most buzz in the last 14 days. A channel with nothing new in that time is
   /// quiet and has only its latest upload.
-  Future<
-      List<
-          ({
-            FavoriteChannel channel,
-            VideoItem first,
-            VideoItem? second,
-            bool isQuiet,
-          })>> _fetchFavoriteCards() async {
-    final cutoff = DateTime.now().toUtc().subtract(recentUploadWindow);
+  /// A favorite that is late comes with [onLate], also when it has nothing.
+  Future<List<_FavoriteCards>> _fetchFavoriteCards({
+    required void Function() isLate,
+    required void Function(_FavoriteCards? cards) onLate,
+  }) async {
+    final lists = await _fetchFavoriteLists(
+      'all',
+      isLate: isLate,
+      onLate: (late) => onLate(_cardsOf(late.channel, late.uploads)),
+    );
     return [
-      for (final (:channel, :uploads) in await _fetchFavoriteLists('all'))
-        if (uploads.isNotEmpty)
-          () {
-            final sorted = [...uploads];
-            sortNewestFirst(sorted);
-            final recent = sorted
-                .where((v) =>
-                    v.publishedAt != null &&
-                    !v.publishedAt!.toUtc().isBefore(cutoff))
-                .toList();
-            return (
-              channel: channel,
-              first: sorted.first,
-              second: mostBuzz(recent.skip(1).toList()),
-              isQuiet: recent.isEmpty,
-            );
-          }(),
+      for (final (:channel, :uploads) in lists)
+        if (_cardsOf(channel, uploads) case final cards?) cards,
     ];
+  }
+
+  static _FavoriteCards? _cardsOf(
+    FavoriteChannel channel,
+    List<VideoItem> uploads,
+  ) {
+    if (uploads.isEmpty) return null;
+    final cutoff = DateTime.now().toUtc().subtract(recentUploadWindow);
+    final sorted = [...uploads];
+    sortNewestFirst(sorted);
+    final recent = sorted
+        .where((v) =>
+            v.publishedAt != null && !v.publishedAt!.toUtc().isBefore(cutoff))
+        .toList();
+    return (
+      channel: channel,
+      first: sorted.first,
+      second: mostBuzz(recent.skip(1).toList()),
+      isQuiet: recent.isEmpty,
+    );
   }
 
   /// The upload of one channel that is watched most for its age. Without view
@@ -2796,7 +2833,12 @@ class LocalRecommendationService {
   }
 
   Future<List<({FavoriteChannel channel, List<VideoItem> uploads})>>
-      _fetchFavoriteLists(String normalizedFilter) async {
+      _fetchFavoriteLists(
+    String normalizedFilter, {
+    void Function()? isLate,
+    void Function(({FavoriteChannel channel, List<VideoItem> uploads}) late)?
+        onLate,
+  }) async {
     final seenTwitchSlugs = <String>{};
     final favorites = <FavoriteChannel>[];
     for (final channel in library.favoriteChannels) {
@@ -2814,8 +2856,8 @@ class LocalRecommendationService {
         : const <FavoriteChannel>[];
     final youTube = _startYouTubeApi(webYouTube);
     final helperSites = _fetchYouTubeUploadsFromHelperSites(webYouTube);
-    final perChannelLists = await Future.wait(
-      favorites.map(
+    final running = [
+      ...favorites.map(
         (c) => needsHelperForYouTubeChannels && _isYouTubeChannel(c)
             ? _guardProvider(
                 () => _fetchYouTubeUploadsForWeb(
@@ -2830,12 +2872,18 @@ class LocalRecommendationService {
                 timeout: const Duration(seconds: 12),
               ),
       ),
-    );
+    ];
+    final answers = List<List<VideoItem>?>.filled(running.length, null);
+    for (final (i, answer) in running.indexed) {
+      answer.then((list) => answers[i] = list);
+    }
 
-    final disliked = _dislikedFamilies();
-    return [
-      for (final (i, list) in perChannelLists.indexed)
-        (
+    ({FavoriteChannel channel, List<VideoItem> uploads}) listOf(
+      int i,
+      List<VideoItem> list,
+    ) {
+      final disliked = _dislikedFamilies();
+      return (
           channel: favorites[i],
           // Watched and "Not Today" videos leave their place to the channel's
           // next.
@@ -2845,7 +2893,43 @@ class LocalRecommendationService {
                   !_isLessened(item, disliked) &&
                   (library.includeShorts || !isShortVideo(item)))
               .toList(),
-        ),
+      );
+    }
+
+    if (onLate == null) {
+      await Future.wait(running);
+    } else {
+      // Enough: 2 favorites with videos on each site that has some, or all the
+      // answers of that site. One slow channel does not hold the others.
+      String siteOf(FavoriteChannel c) =>
+          c.instanceHost == 'archive.org' ? 'archive' : c.platform.name;
+      final sites = favorites.map(siteOf).toSet();
+      await _waitEnough(
+        Future.wait(running),
+        () => sites.every((site) {
+          var found = 0;
+          var isAll = true;
+          for (final (i, channel) in favorites.indexed) {
+            if (siteOf(channel) != site) continue;
+            final answer = answers[i];
+            if (answer == null) isAll = false;
+            if (answer?.isNotEmpty ?? false) found++;
+          }
+          return isAll || found >= 2;
+        }),
+      );
+    }
+    final ready = [...answers];
+    if (onLate != null) {
+      for (final (i, answer) in running.indexed) {
+        if (ready[i] != null) continue;
+        isLate?.call();
+        answer.then((list) => onLate(listOf(i, list)));
+      }
+    }
+    return [
+      for (final (i, list) in ready.indexed)
+        if (list != null) listOf(i, list),
     ];
   }
 
@@ -5119,6 +5203,35 @@ class _TopicTurn {
 /// bookmarks, "More My Kind" and history, then what comes closest to these,
 /// then its popular videos. Each site goes through all of these at its own
 /// pace, and never takes the places of another.
+/// No Long Wait: waits for [all], but no longer than [soon] when what is there
+/// is enough, and never longer than [late]. What is late goes on by itself.
+Future<void> _waitEnough(
+  Future<void> all,
+  bool Function() isEnough, {
+  Duration soon = const Duration(seconds: 3),
+  Duration late = const Duration(seconds: 6),
+}) async {
+  const step = Duration(milliseconds: 250);
+  var isDone = false;
+  final done = all.then<void>(
+    (_) => isDone = true,
+    onError: (Object _) => isDone = true,
+  );
+  await done.timeout(soon, onTimeout: () {});
+  for (var waited = soon;
+      !isDone && waited < late && !isEnough();
+      waited += step) {
+    await done.timeout(step, onTimeout: () {});
+  }
+}
+
+typedef _FavoriteCards = ({
+  FavoriteChannel channel,
+  VideoItem first,
+  VideoItem? second,
+  bool isQuiet,
+});
+
 class FeedCycleSession {
   static const int stepsPerPage = 2;
   static const int _cardsPerSite = 2;
@@ -5188,6 +5301,16 @@ class FeedCycleSession {
   final Set<String> _fetchedFavoriteIds = {};
   bool _hadFavorites = false;
 
+  /// The cards of all favorites that have answered, and how many are late.
+  final List<_FavoriteCards> _favoriteCards = [];
+  List<VideoItem> _subscriptions = const [];
+  int _lateFavorites = 0;
+
+  /// How long a whole page waits for searches on the user's topics.
+  static const Duration _topicWait = Duration(milliseconds: 2500);
+  final Stopwatch _topicClock = Stopwatch();
+  final Map<String, Future<void>> _refilling = {};
+
   List<FeedSubject> _subjects = const [];
 
   /// The topics still to come on each site, in order.
@@ -5256,7 +5379,7 @@ class FeedCycleSession {
   /// The card after which the user has seen all favorites, or null while some
   /// are still to come.
   String? get lastFavoriteUrl {
-    if (!_hadFavorites) return null;
+    if (!_hadFavorites || _lateFavorites > 0) return null;
     final isEligible = _eligibilityCheck();
     final isMore = _favorites
         .followedBy(_laterFavorites)
@@ -5284,6 +5407,9 @@ class FeedCycleSession {
     _relatedClock
       ..stop()
       ..reset();
+    _topicClock
+      ..stop()
+      ..reset();
     if (!_started) {
       _started = true;
       _learnFromBookmarks();
@@ -5292,15 +5418,7 @@ class FeedCycleSession {
         _refillPopular(),
         _learnTags().timeout(_relatedWait, onTimeout: () {}),
       ]);
-      // Read at the same time as the favorites, which were not known yet.
-      for (final pool in _pools.values) {
-        for (final list in [pool.fresh, pool.shown, pool.mentions]) {
-          list.removeWhere(_hasOwnCards);
-        }
-      }
-      for (final item in _passedFavorites) {
-        _sendToEnd(_siteOf(item), [item]);
-      }
+      _leaveToFavorites();
     } else {
       // Learned for a next block. This page does not wait for it.
       unawaited(_learnTags());
@@ -5362,20 +5480,60 @@ class FeedCycleSession {
     }
   }
 
+  /// Loads the favorites. Those that are late take the next favorite places
+  /// when they answer: no channel holds the Feed.
   Future<void> _loadFavorites() async {
     final extra = _fetchExtraTier2;
-    final (channels, subscriptions) = await (
-      _service._fetchFavoriteCards(),
-      extra == null
-          ? Future.value(const <VideoItem>[])
-          : _service._guardProvider(
-              extra,
-              timeout: const Duration(seconds: 8),
-            ),
+    var isStarted = false;
+    final followed = extra == null
+        ? Future.value(const <VideoItem>[])
+        : _service._guardProvider(extra, timeout: const Duration(seconds: 8));
+    final hasFollowed = followed.then((items) {
+      _subscriptions = items;
+      if (isStarted && items.isNotEmpty) _arrangeLateFavorites();
+    });
+    final (cards, _) = await (
+      _service._fetchFavoriteCards(
+        isLate: () => _lateFavorites++,
+        onLate: (cards) {
+          _lateFavorites--;
+          if (cards == null) return;
+          _favoriteCards.add(cards);
+          _arrangeLateFavorites();
+        },
+      ),
+      hasFollowed.timeout(const Duration(seconds: 3), onTimeout: () {}),
     ).wait;
+    _favoriteCards.addAll(cards);
+    isStarted = true;
+    _arrangeFavorites();
+  }
 
+  void _arrangeLateFavorites() {
+    _arrangeFavorites();
+    _leaveToFavorites();
+  }
+
+  /// Videos read before their channel's own cards were known leave the lists.
+  void _leaveToFavorites() {
+    for (final pool in _pools.values) {
+      for (final list in [pool.fresh, pool.shown, pool.mentions]) {
+        list.removeWhere(_hasOwnCards);
+      }
+    }
+    for (final item in _passedFavorites) {
+      _sendToEnd(_siteOf(item), [item]);
+    }
+  }
+
+  /// Puts all the favorites that have answered in their order. Cards already
+  /// shown in this Feed are skipped when they are taken.
+  void _arrangeFavorites() {
+    _favorites.clear();
+    _laterFavorites.clear();
+    _passedFavorites.clear();
     final isEligible = _eligibilityCheck();
-    final open = channels.where((c) => isEligible(c.first)).toList();
+    final open = _favoriteCards.where((c) => isEligible(c.first)).toList();
     for (final c in open) {
       _fetchedFavoriteIds.add(c.channel.id);
     }
@@ -5435,10 +5593,10 @@ class FeedCycleSession {
     _laterFavorites.addAll(seconds.skip(room));
 
     // Channels the user follows on a connected PeerTube account.
-    final followed = _newItems(subscriptions).where(isInPlace).toList();
+    final followed = _newItems(_subscriptions).where(isInPlace).toList();
     LocalRecommendationService.sortNewestFirst(followed);
     _favorites.addAll(followed);
-    _hadFavorites = _favorites.isNotEmpty;
+    _hadFavorites = _hadFavorites || _favorites.isNotEmpty;
   }
 
   // ------------------------------------------------------------------- Topics
@@ -5561,6 +5719,8 @@ class FeedCycleSession {
   Future<void> _takeTopics(List<VideoItem> cards) async {
     final inBlock = <String, int>{};
     final startedNow = <String>{};
+    // Sites whose search is late: their topic waits for a next block.
+    final lateSites = <String>{};
     for (var attempt = 0; attempt < _maxTopicAttempts; attempt++) {
       final jobs = <({String site, _TopicTurn turn, int count})>[];
       final reserved = {...inBlock};
@@ -5580,7 +5740,7 @@ class FeedCycleSession {
           return null;
         }
 
-        if (_room(site, cards) <= 0) continue;
+        if (lateSites.contains(site) || _room(site, cards) <= 0) continue;
         var job = next();
         if (job == null &&
             (_turns[site] ?? const []).isEmpty &&
@@ -5599,9 +5759,18 @@ class FeedCycleSession {
       }
       if (jobs.isEmpty) return;
 
+      final answered = <String>{};
+      final left = _topicWait - _topicClock.elapsed;
+      _topicClock.start();
       await Future.wait([
-        for (final j in jobs) _fetchTopic(j.site, j.turn.subject, j.count),
-      ]);
+        for (final j in jobs)
+          _fetchTopic(j.site, j.turn.subject, j.count)
+              .then((_) => answered.add(j.site)),
+      ]).timeout(
+        left > Duration.zero ? left : Duration.zero,
+        onTimeout: () => const <bool>[],
+      );
+      _topicClock.stop();
       for (final (:site, :turn, :count) in jobs) {
         final subject = turn.subject;
         final pool = _pool(_pairKey(site, subject));
@@ -5644,6 +5813,11 @@ class FeedCycleSession {
               ifAbsent: () => taken);
         }
         turn.left -= taken;
+        if (taken < count && !answered.contains(site)) {
+          lateSites.add(site);
+          if (turn.left <= 0) _turns[site]!.remove(turn);
+          continue;
+        }
         if (taken == 0) _emptyPairs.add(_pairKey(site, subject));
         if (taken < count || turn.left <= 0) _turns[site]!.remove(turn);
       }
@@ -5987,45 +6161,68 @@ class FeedCycleSession {
 
   // ------------------------------------------------------------------ Popular
 
-  Future<void> _refillPopular() => Future.wait([
-        for (final site in _enabledSites)
-          () async {
-            final pool = _pool('$site|');
-            // Without favorites and topics, popular videos fill the 2x2 too.
-            final enough = _subjects.isEmpty && _library.favoriteChannels.isEmpty
-                ? _minPopular * 2
-                : _minPopular;
-            final clock = Stopwatch()..start();
-            for (var i = 0;
-                i < _maxPopularRounds && clock.elapsed < _popularTime;
-                i++) {
-              final isEligible = _eligibilityCheck();
-              if (_cursor('$site|').isDry ||
-                  pool.fresh.where((v) => _isUsable(v, isEligible)).length >=
-                      enough) {
-                return;
-              }
-              final pages = _popularPages
-                  .putIfAbsent(
-                    site,
-                    () => _PopularPages(
-                      _random,
-                      hasOnePage: site == 'youtube' || site == 'twitch',
-                    ),
-                  )
-                  .take(i == 0 ? 1 : _popularPagesTogether);
-              // Popular videos are all read: the site's newest ones.
-              if (pages.isEmpty) {
-                _storeRandom(pool, await _fetchPage(site, ''));
-                continue;
-              }
-              await Future.wait([
-                for (final request in pages)
-                  _fetchPopular(site, request).then((v) => _storeRandom(pool, v)),
-              ]);
-            }
-          }(),
+  /// Reads popular videos of every site. A site that is late goes on by itself,
+  /// for a next block.
+  Future<void> _refillPopular() {
+    for (final site in _enabledSites) {
+      if (_refilling.containsKey(site)) continue;
+      _refilling[site] = _refillSite(site).whenComplete(() {
+        _refilling.remove(site);
+      });
+    }
+    return _waitEnough(
+      Future.wait(_refilling.values.toList()),
+      () {
+        final isEligible = _eligibilityCheck();
+        return _enabledSites.every((site) {
+          if (!_refilling.containsKey(site)) return true;
+          final pool = _pool('$site|');
+          return pool.fresh
+                  .followedBy(pool.shown)
+                  .where((v) => _isUsable(v, isEligible))
+                  .length >=
+              _minPopular;
+        });
+      },
+    );
+  }
+
+  Future<void> _refillSite(String site) async {
+    final pool = _pool('$site|');
+    // Without favorites and topics, popular videos fill the 2x2 too.
+    final enough = _subjects.isEmpty && _library.favoriteChannels.isEmpty
+        ? _minPopular * 2
+        : _minPopular;
+    final clock = Stopwatch()..start();
+    for (var i = 0;
+        i < _maxPopularRounds && clock.elapsed < _popularTime;
+        i++) {
+      final isEligible = _eligibilityCheck();
+      if (_cursor('$site|').isDry ||
+          pool.fresh.where((v) => _isUsable(v, isEligible)).length >=
+              enough) {
+        return;
+      }
+      final pages = _popularPages
+          .putIfAbsent(
+            site,
+            () => _PopularPages(
+              _random,
+              hasOnePage: site == 'youtube' || site == 'twitch',
+            ),
+          )
+          .take(i == 0 ? 1 : _popularPagesTogether);
+      // Popular videos are all read: the site's newest ones.
+      if (pages.isEmpty) {
+        _storeRandom(pool, await _fetchPage(site, ''));
+        continue;
+      }
+      await Future.wait([
+        for (final request in pages)
+          _fetchPopular(site, request).then((v) => _storeRandom(pool, v)),
       ]);
+    }
+  }
 
   Future<List<VideoItem>> _fetchPopular(
     String site,
