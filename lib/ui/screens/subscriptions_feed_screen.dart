@@ -84,13 +84,14 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   /// The reason of each saved card, by original URL.
   Map<String, FeedReason> _savedReasons = {};
   String? _savedLastFavoriteUrl;
-  /// True while the saved cards are on screen (opening only).
+  /// True while the saved cards are on screen: at opening, and after a toggle.
   bool _showingSavedFeed = false;
   /// True while a new Feed is being prepared behind the saved cards.
   bool _preparingNewFeed = false;
   /// The new Feed's first page, waiting to swap in after the user scrolls.
   List<VideoItem>? _preparedItems;
   FeedCycleSession? _preparedCycle;
+  Timer? _refreshBehindTimer;
   /// The cycle's own seen-video set for the prepared new Feed.
   Set<String>? _preparedSeenVideoIds;
   final ScrollController _scrollController = ScrollController();
@@ -162,11 +163,22 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     if (widget.libraryRevision != oldWidget.libraryRevision) {
       final nextSignature = _computeFeedConfigSignature();
       if (nextSignature != _lastFeedConfigSignature) {
+        String sites(String signature) => signature.split('|').first;
+        String favorites(String signature) => signature.split('|favs:').last;
+        String settings(String signature) =>
+            signature.substring(sites(signature).length);
+        final last = _lastFeedConfigSignature;
         _lastFeedConfigSignature = nextSignature;
         if (!_isPlatformChipVisible(_selectedPlatform)) {
           _selectedPlatform = 'all';
+          _loadFeed();
+        } else if (_selectedPlatform != 'all' &&
+            settings(last) == settings(nextSignature)) {
+          // Another site was turned on or off: nothing changes in this tab.
+        } else if (favorites(last) != favorites(nextSignature) ||
+            !_refreshBehind()) {
+          _loadFeed();
         }
-        _loadFeed();
       } else if (!_isPlatformChipVisible(_selectedPlatform)) {
         _selectedPlatform = 'all';
         _loadFeed();
@@ -304,6 +316,50 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     } else {
       _sourceNotice = null;
     }
+  }
+
+  /// Quick Toggle: after a change of settings, the cards that may stay remain
+  /// on screen, without the wheel, and the new Feed is prepared behind them,
+  /// once the user has finished with the toggles. Returns false when there is
+  /// nothing to keep, and the Feed has to be loaded as usual.
+  bool _refreshBehind() {
+    final cycle = _feedCycle;
+    if (_isLoading ||
+        _selectedPlatform != 'all' ||
+        _activeSearchQuery.isNotEmpty ||
+        _searchController.text.trim().isNotEmpty ||
+        (cycle == null && !_showingSavedFeed)) {
+      return false;
+    }
+    final kept = LocalRecommendationService.filterFeedItems(
+      _items,
+      widget.library,
+    );
+    if (kept.isEmpty) return false;
+    if (cycle != null) {
+      _savedReasons = {
+        for (final item in kept)
+          if (cycle.reasonFor(item) case final reason?)
+            item.originalUrl: reason,
+      };
+      _savedLastFavoriteUrl = cycle.lastFavoriteUrl;
+    }
+    // Whatever is still on its way belongs to the old settings.
+    final generation = ++_loadGeneration;
+    _dropPreparedFeed();
+    _items = kept;
+    _feedCycle = null;
+    _showingSavedFeed = true;
+    _isLoadingMore = false;
+    _hasMoreResults = false;
+    _sourceNotice = null;
+    _errorMessage = null;
+    _refreshBehindTimer?.cancel();
+    _refreshBehindTimer = Timer(const Duration(seconds: 1), () {
+      if (!mounted || generation != _loadGeneration) return;
+      _prepareNewFeed();
+    });
+    return true;
   }
 
   /// Cancels a Feed prepared behind the saved cards so it never swaps in.
@@ -1330,6 +1386,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       _feedMemorySaveTimer!.cancel();
       _saveFeedMemory();
     }
+    _refreshBehindTimer?.cancel();
     _pageListener.dispose();
     _scrollController.dispose();
     _searchController.dispose();
