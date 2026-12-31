@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:usher_player/core/models/video_item.dart';
+import 'package:usher_player/core/services/pip_controller.dart';
 import 'package:usher_player/core/services/real_view_tracker.dart';
+import 'package:usher_player/core/services/stall_watch.dart';
 import 'package:usher_player/core/storage/local_library.dart';
 import 'package:usher_player/core/storage/library_last_position.dart';
 import 'package:usher_player/router/player_router.dart';
@@ -393,6 +395,132 @@ void main() {
       await settle(tester);
       expect(positions, isEmpty);
       await close(tester);
+    });
+  });
+
+  group('Small Window (v1.0.6)', () {
+    const film = 'https://example.com/film.mp4';
+    const pip = MethodChannel('com.usherplayer/pip');
+    late List<bool> smallWindow;
+
+    setUp(() {
+      _mockPathProvider();
+      smallWindow = [];
+      pip.setMockMethodCallHandler((call) async {
+        if (call.method == 'setAutoPipEnabled') {
+          smallWindow.add((call.arguments as Map)['enabled'] as bool);
+        }
+        return true;
+      });
+    });
+    tearDown(() {
+      PipController.instance.isInPipMode.value = false;
+      pip.setMockMethodCallHandler(null);
+    });
+
+    NativeStreamPlayer player(WidgetTester tester) =>
+        tester.widget<NativeStreamPlayer>(find.byType(NativeStreamPlayer));
+
+    Future<void> open(WidgetTester tester, {bool isActiveTab = true}) async {
+      _setSize(tester, 411);
+      await tester.pumpWidget(MaterialApp(
+        home: UnifiedPlayerScreen(
+          initialUrl: film,
+          library: _ResumeLibrary(store: _makeStore({})),
+          isActiveTab: isActiveTab,
+          onExpandedChanged: (_) {},
+        ),
+      ));
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    Future<void> close(WidgetTester tester) async {
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(minutes: 6));
+    }
+
+    Future<void> say(WidgetTester tester, int second,
+        {bool isPlaying = true}) async {
+      player(tester).onPlaybackProgress!(PlaybackProgress(
+        isPlaying: isPlaying,
+        position: Duration(seconds: second),
+        duration: const Duration(seconds: 1000),
+      ));
+      await tester.pump();
+    }
+
+    testWidgets('on while a video plays, off when paused or closed',
+        (tester) async {
+      await open(tester);
+      await say(tester, 1);
+      expect(smallWindow.last, isTrue);
+      await say(tester, 2, isPlaying: false);
+      expect(smallWindow.last, isFalse);
+      await say(tester, 3);
+      expect(smallWindow.last, isTrue);
+      await close(tester);
+      expect(smallWindow.last, isFalse);
+    });
+
+    testWidgets('also when the Feed is in front', (tester) async {
+      await open(tester, isActiveTab: false);
+      await say(tester, 1);
+      expect(smallWindow.last, isTrue);
+      await close(tester);
+    });
+
+    testWidgets('the warning after 5 seconds, in the small window too',
+        (tester) async {
+      await open(tester);
+      expect(find.textContaining('taking a while'), findsNothing);
+      await tester.pump(const Duration(seconds: 5));
+      expect(find.textContaining('taking a while'), findsOneWidget);
+      PipController.instance.isInPipMode.value = true;
+      await tester.pump();
+      expect(find.textContaining('is loading'), findsOneWidget);
+      await say(tester, 1);
+      expect(find.textContaining('is loading'), findsNothing);
+      await close(tester);
+    });
+
+    testWidgets('a video that stops to load in the middle', (tester) async {
+      await open(tester);
+      await say(tester, 100);
+      await tester.pump(const Duration(seconds: 3));
+      await say(tester, 103);
+      await tester.pump(const Duration(seconds: 3));
+      await say(tester, 103);
+      expect(find.textContaining('has stopped to load'), findsNothing);
+      await tester.pump(const Duration(seconds: 3));
+      expect(find.textContaining('has stopped to load'), findsOneWidget);
+      await say(tester, 104);
+      expect(find.textContaining('has stopped to load'), findsNothing);
+      // His own pause is not a stop.
+      await say(tester, 105, isPlaying: false);
+      await tester.pump(const Duration(seconds: 20));
+      expect(find.textContaining('has stopped to load'), findsNothing);
+      await close(tester);
+    });
+
+    testWidgets("YouTube says when it waits; its ads are no stop",
+        (tester) async {
+      final said = <bool>[];
+      final watch = StallWatch(said.add);
+      const ad = PlaybackProgress(isPlaying: true);
+      const waits = PlaybackProgress(isPlaying: false, isWaiting: true);
+      watch.report(ad, saysWhenWaiting: true);
+      await tester.pump(const Duration(seconds: 30));
+      expect(said, isEmpty);
+      watch.report(waits, saysWhenWaiting: true);
+      await tester.pump(const Duration(seconds: 3));
+      watch.report(waits, saysWhenWaiting: true);
+      await tester.pump(const Duration(seconds: 2));
+      expect(said, [true]);
+      watch.report(ad, saysWhenWaiting: true);
+      expect(said, [true, false]);
+      watch.dispose();
     });
   });
 }

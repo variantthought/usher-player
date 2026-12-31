@@ -1,11 +1,14 @@
 package com.usherplayer.usher_player
 
+import android.app.KeyguardManager
 import android.app.PictureInPictureParams
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import android.util.Rational
 import android.view.WindowManager
@@ -21,6 +24,9 @@ class MainActivity : FlutterActivity() {
 
     private var pipChannel: MethodChannel? = null
     private var autoPipEnabled: Boolean = false
+
+    /** Usher itself opened something: a share sheet, a page in the browser. */
+    private var openedByUsher: Boolean = false
 
     private fun isPipSupported(): Boolean {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
@@ -49,6 +55,22 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /**
+     * Android 12 and up makes the small window by itself, but not on every phone
+     * for every way out (a notification, the recent apps). Called when Usher
+     * leaves the front, so Usher asks for it too. Not when the phone sleeps or
+     * is locked, nor in split screen, where the video stays visible.
+     */
+    private fun enterPipOnLeaving() {
+        if (!autoPipEnabled || openedByUsher || isFinishing || !isPipSupported()) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        if (isInPictureInPictureMode || isInMultiWindowMode) return
+        val power = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        if (power?.isInteractive == false || keyguard?.isKeyguardLocked == true) return
+        enterPipMode(16, 9)
+    }
+
     private fun enterPipMode(width: Int = 16, height: Int = 9): Boolean {
         if (!isPipSupported()) return false
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
@@ -75,6 +97,7 @@ class MainActivity : FlutterActivity() {
                         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
+                        openedByUsher = true
                         startActivity(intent)
                         result.success(true)
                     } catch (_: Exception) {
@@ -92,6 +115,7 @@ class MainActivity : FlutterActivity() {
                             putExtra(Intent.EXTRA_TEXT, text)
                             putExtra(Intent.EXTRA_SUBJECT, call.argument<String>("subject"))
                         }
+                        openedByUsher = true
                         startActivity(Intent.createChooser(send, null))
                         result.success(true)
                     } catch (_: Exception) {
@@ -106,6 +130,7 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 } else if (call.method == "openAccessibilitySettings") {
                     try {
+                        openedByUsher = true
                         startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                         result.success(true)
                     } catch (_: Exception) {
@@ -136,9 +161,20 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onPause() {
+        enterPipOnLeaving()
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        openedByUsher = false
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (autoPipEnabled &&
+            !openedByUsher &&
             isPipSupported() &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&

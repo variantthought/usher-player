@@ -1030,7 +1030,7 @@ class _LibraryScreenState extends State<LibraryScreen>
           child: Text(
             kIsWeb
                 ? 'Usher Web v0.38 (from app v1.0.4.16) • Apache 2.0'
-                : 'Usher Free v1.0.5 (CC 0.0.3) • Apache 2.0',
+                : 'Usher Free v1.0.6 (CC 0.0.3) • Apache 2.0',
             style: TextStyle(
               color: Colors.white38,
               fontSize: 11.5,

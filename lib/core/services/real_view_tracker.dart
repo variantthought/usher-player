@@ -7,11 +7,15 @@ class PlaybackProgress {
   final Duration? duration;
   final bool isLive;
 
+  /// The player waits for data: neither paused by the user nor playing.
+  final bool isWaiting;
+
   const PlaybackProgress({
     required this.isPlaying,
     this.position,
     this.duration,
     this.isLive = false,
+    this.isWaiting = false,
   });
 
   /// Reads the `progress` payload posted by [mediaProgressHookJs].

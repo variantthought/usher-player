@@ -100,7 +100,13 @@ class _UsherHomeShellState extends State<UsherHomeShell> {
 
   void _onPipModeChanged() {
     if (!mounted) return;
-    setState(() {});
+    setState(() {
+      // The small window holds the video, also when he left from the Feed.
+      if (PipController.instance.isInPipMode.value) {
+        _hasUserNavigated = true;
+        _currentIndex = _playerTabIndex;
+      }
+    });
   }
 
   void _syncSystemUiMode(bool immersive) {

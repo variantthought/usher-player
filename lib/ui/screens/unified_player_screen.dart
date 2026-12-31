@@ -16,6 +16,7 @@ import '../../core/services/real_view_tracker.dart';
 import '../../core/services/screen_awake.dart';
 import '../../core/services/share_link.dart';
 import '../../core/services/source_health.dart' show isHostedWeb;
+import '../../core/services/stall_watch.dart';
 import '../../core/services/web_share.dart';
 import '../../core/storage/local_library.dart';
 import '../../providers/odysee_provider.dart';
@@ -147,9 +148,18 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   Timer? _orientationUnlockTimer;
 
   /// How long a video may take to start before Usher says it is slow.
-  static const Duration _slowStartAfter = Duration(seconds: 10);
+  static const Duration _slowStartAfter = Duration(seconds: kIsWeb ? 10 : 5);
   Timer? _slowStartTimer;
   bool _isSlowStart = false;
+
+  /// The video stopped to load in the middle (phone app only).
+  bool _isStalled = false;
+  late final StallWatch _stallWatch = StallWatch((isStalled) {
+    if (mounted) setState(() => _isStalled = isStalled);
+  });
+
+  /// Started, then paused by the user or ended.
+  bool _isPausedOrEnded = false;
 
   /// Captions are wanted, but none were found for this video.
   bool _areCaptionsMissing = false;
@@ -247,6 +257,12 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       !_isResolving &&
       _restrictionUrl == null &&
       !_isTwitchDisabledForActiveRoute;
+
+  /// Leaving Usher now makes the small window: a video plays or still loads.
+  bool get _wantsSmallWindow => _hasActivePlayback && !_isPausedOrEnded;
+
+  void _syncSmallWindow() =>
+      PipController.instance.setAutoPipEnabled(_wantsSmallWindow);
 
   @override
   void initState() {
@@ -399,7 +415,10 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
               // YouTube has not answered, so it may well be playing.
               (_activeRoute?.platform == VideoPlatform.youtube &&
                   _ytPlayerKey.currentState?.hasWebAnswer != true));
-      if (!isSilentFrame) setState(() => _isSlowStart = true);
+      // Twitch clips never say that they play either.
+      final isClip = _activeRoute?.platform == VideoPlatform.twitch &&
+          _activeRoute?.twitchType == TwitchRouteType.clip;
+      if (!isSilentFrame && !isClip) setState(() => _isSlowStart = true);
     });
   }
 
@@ -412,15 +431,22 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       ArchivePatience.isArchiveUrl(_activeRoute?.originalUrl ?? '');
 
   String get _slowStartMessage {
-    if (_isArchiveFilm) return ArchivePatience.slowNotice;
+    final isInPipMode = PipController.instance.isInPipMode.value;
+    if (_isArchiveFilm && !isInPipMode && !_isStalled) {
+      return ArchivePatience.slowNotice;
+    }
     final route = _activeRoute;
     final site = switch (route?.platform) {
       VideoPlatform.youtube => 'YouTube',
       VideoPlatform.peertube => 'PeerTube',
       VideoPlatform.odysee => 'Odysee',
       VideoPlatform.twitch => 'Twitch',
-      _ => 'This site',
+      _ => _isArchiveFilm ? 'Archive' : 'This site',
     };
+    if (isInPipMode) return '$site is loading.\nPlease wait.';
+    if (_isStalled) {
+      return '$site has stopped to load this video.\nPlease wait.';
+    }
     return '$site is taking a while to start this video.\nPlease wait.';
   }
 
@@ -452,6 +478,21 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
             (progress.position ?? Duration.zero) > Duration.zero)) {
       _hasStartedPlaying = true;
       _endSlowStart();
+    }
+    if (!kIsWeb && mounted && nonce == _loadNonce) {
+      final isYouTube = _activeRoute?.platform == VideoPlatform.youtube;
+      // YouTube's own ads play without a position.
+      if (isYouTube && progress.isPlaying) _endSlowStart();
+      if (_hasStartedPlaying && _activeRoute?.platform != VideoPlatform.twitch) {
+        _stallWatch.report(progress, saysWhenWaiting: isYouTube);
+      }
+      final isPausedOrEnded = _hasStartedPlaying &&
+          !progress.isPlaying &&
+          !progress.isWaiting;
+      if (isPausedOrEnded != _isPausedOrEnded) {
+        _isPausedOrEnded = isPausedOrEnded;
+        _syncSmallWindow();
+      }
     }
 
     // Save the play position while playing, throttled to 10 seconds.
@@ -2282,6 +2323,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
 
     _slowStartTimer?.cancel();
     _hasStartedPlaying = false;
+    _isPausedOrEnded = false;
+    _stallWatch.reset();
     _wasPlaying = false;
     _lastPositionSaveAt = null;
     _lastSavedPosition = null;
@@ -3033,7 +3076,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
               textAlign: TextAlign.center,
               style: const TextStyle(color: Colors.amber, fontSize: 12.5),
             ),
-            if (_isArchiveFilm)
+            if (_isArchiveFilm && !PipController.instance.isInPipMode.value)
               TextButton(
                 onPressed: () => PlaybackRestrictionOverlay.openExternalUrl(
                   context,
@@ -3335,6 +3378,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     _browserFullscreenSub?.cancel();
     _pageListener.dispose();
     _slowStartTimer?.cancel();
+    _stallWatch.dispose();
     _screenAwake.release();
     _orientationUnlockTimer?.cancel();
     PipController.instance.isInPipMode.removeListener(_onPipModeChanged);
@@ -3572,9 +3616,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     final isExpanded = !isStageOnly && _isExpandedStage;
     if (!_isPlaying) _screenAwake.release();
     _syncSystemUiMode(isLandscapeFullscreen && !isInPipMode);
-    PipController.instance.setAutoPipEnabled(
-      widget.isActiveTab && _hasActivePlayback,
-    );
+    _syncSmallWindow();
 
     final currentText = _urlController.text.trim();
     final isLoaded = _activeRoute != null &&
@@ -3689,7 +3731,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                         fit: StackFit.expand,
                         children: [
                           _buildPlayerStage(),
-                          if (_isSlowStart && _isPlaying && !isInPipMode)
+                          if ((_isSlowStart || _isStalled) && _isPlaying)
                             _buildSlowStartNotice(),
                         ],
                       ),

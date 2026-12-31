@@ -65,6 +65,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   bool _isBuffering = false;
   bool _hasStartedPlaying = false;
   bool _isPlayingNow = false;
+  bool _isWaitingNow = false;
   bool _isLive = false;
 
   /// Where the video was, so changing the captions does not restart it.
@@ -287,7 +288,10 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
   void _reportPlayerInfo(dynamic info) {
     if (info is! Map) return;
     final state = int.tryParse(info['playerState']?.toString() ?? '');
-    if (state != null) _isPlayingNow = state == 1;
+    if (state != null) {
+      _isPlayingNow = state == 1;
+      _isWaitingNow = state == 3;
+    }
     final videoData = info['videoData'];
     if (videoData is Map && videoData['isLive'] is bool) {
       _isLive = videoData['isLive'] as bool;
@@ -301,6 +305,7 @@ class PrivacyYtPlayerState extends State<PrivacyYtPlayer> {
         position: position,
         duration: PlaybackProgress.parseSeconds(info['duration']),
         isLive: _isLive,
+        isWaiting: _isWaitingNow,
       ),
     );
   }
