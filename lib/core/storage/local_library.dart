@@ -10,6 +10,7 @@ import 'library_storage_stub.dart'
     if (dart.library.js_interop) 'library_storage_web.dart'
     as platform_storage;
 import 'library_last_feed.dart';
+import 'library_last_position.dart';
 
 class FavoriteChannel {
   final String id;
@@ -220,10 +221,15 @@ class LocalLibrary {
   /// the new Feed is ready. Web only; does nothing outside the web.
   final LastFeedStore _lastFeedStore;
 
-  /// Creates the library. When [lastFeedStore] is omitted a web-only store is
-  /// used; tests can inject a fake store.
-  LocalLibrary({LastFeedStore? lastFeedStore})
-      : _lastFeedStore = lastFeedStore ?? LastFeedStore();
+  /// The saved play position for each video, in seconds. Web only; does nothing
+  /// outside the web.
+  final LastPositionStore _lastPositionStore;
+
+  /// Creates the library. When [lastFeedStore] / [lastPositionStore] are omitted
+  /// web-only stores are used; tests can inject fake stores.
+  LocalLibrary({LastFeedStore? lastFeedStore, LastPositionStore? lastPositionStore})
+      : _lastFeedStore = lastFeedStore ?? LastFeedStore(),
+        _lastPositionStore = lastPositionStore ?? LastPositionStore();
 
   List<VideoItem> get bookmarks => List.unmodifiable(_bookmarks);
   List<VideoItem> get history => List.unmodifiable(_history);
@@ -1068,6 +1074,7 @@ class LocalLibrary {
     _historyCards.clear();
     _feedMemory.clear();
     await clearLastFeed();
+    await clearLastPosition();
     await _persist();
   }
 
@@ -1163,6 +1170,19 @@ class LocalLibrary {
 
   /// Erases the saved feed, used by clearHistory and a backup import.
   Future<void> clearLastFeed() => _lastFeedStore.clearLastFeed();
+
+  /// The saved play position in seconds for [url], or null when none.
+  Future<int?> readPosition(String url) => _lastPositionStore.readPosition(url);
+
+  /// Saves the play position in seconds for [url], keeping at most 100 videos.
+  Future<void> writePosition(String url, int seconds) =>
+      _lastPositionStore.writePosition(url, seconds);
+
+  /// Erases the saved position for [url] (video finished or watched to 95%).
+  Future<void> erasePosition(String url) => _lastPositionStore.erasePosition(url);
+
+  /// Erases every saved position (used by clearHistory and backup import).
+  Future<void> clearLastPosition() => _lastPositionStore.clearAll();
 
   /// The user's backup. Leaves out the Feed's memory of shown videos.
   String exportToJsonString() => _serialize(includeFeedMemory: false);
@@ -1385,6 +1405,7 @@ class LocalLibrary {
     );
 
     await clearLastFeed();
+    await clearLastPosition();
     await _persist();
   }
 }

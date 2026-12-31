@@ -165,6 +165,16 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
   bool _hasStartedPlaying = false;
   ParsedVideoRoute? _historyRoute;
 
+  /// Tracks whether the video was playing on the last progress event,
+  /// to detect pause transitions.
+  bool _wasPlaying = false;
+
+  /// Tracks the last time we saved the play position, to throttle to 10s.
+  DateTime? _lastPositionSaveAt;
+
+  /// The last play position we saved, to avoid duplicate writes.
+  Duration? _lastSavedPosition;
+
   /// BoxFit for the thumbnail and anything that only knows contain/cover:
   /// fit keeps black bars, zoom and fill both cover.
   BoxFit get _videoBoxFit =>
@@ -397,6 +407,12 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
         _screenAwake.videoIsPaused();
       }
     }
+    // Detect pause transition to save the position immediately.
+    if (mounted && nonce == _loadNonce && _wasPlaying && !progress.isPlaying) {
+      _savePlayPosition(progress);
+    }
+    _wasPlaying = progress.isPlaying;
+
     if (mounted &&
         nonce == _loadNonce &&
         progress.isPlaying &&
@@ -405,6 +421,12 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
       _hasStartedPlaying = true;
       _endSlowStart();
     }
+
+    // Save the play position while playing, throttled to 10 seconds.
+    if (mounted && nonce == _loadNonce && progress.isPlaying) {
+      _savePlayPosition(progress);
+    }
+
     if (!mounted || nonce != _loadNonce || _isWatchRecorded) return;
     if (!_viewTracker.addProgress(progress)) {
       // Played for a while but not half: leaving it now means "tried and left".
@@ -418,6 +440,42 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     }
     _isWatchRecorded = true;
     unawaited(_recordRealView());
+  }
+
+  /// Save the play position of the current video.
+  ///
+  /// Not under 1 minute, not for live videos. Erased at 95% or at the end.
+  /// Throttled to at most once every 10 seconds while playing; a pause or the
+  /// page being hidden saves right away (no throttle).
+  void _savePlayPosition(PlaybackProgress progress) {
+    final lib = widget.library;
+    if (lib == null) return;
+    final route = _activeRoute;
+    if (route == null) return;
+    if (progress.isLive) return;
+    final position = progress.position;
+    if (position == null || position < const Duration(minutes: 1)) return;
+    final duration = progress.duration;
+    if (duration != null &&
+        position >=
+            Duration(
+                milliseconds: (duration.inMilliseconds * 0.95).round())) {
+      // At 95% or the end: the place is done, forget it.
+      unawaited(lib.erasePosition(route.originalUrl));
+      return;
+    }
+    // Throttle to once every 10 seconds; never write the same position twice.
+    final now = DateTime.now();
+    if (_lastPositionSaveAt != null &&
+        now.difference(_lastPositionSaveAt!) < const Duration(seconds: 10)) {
+      return;
+    }
+    if (_lastSavedPosition != null && _lastSavedPosition == position) {
+      return;
+    }
+    _lastPositionSaveAt = now;
+    _lastSavedPosition = position;
+    unawaited(lib.writePosition(route.originalUrl, position.inSeconds));
   }
 
   Future<void> _recordRealView({bool isFinished = true}) async {
