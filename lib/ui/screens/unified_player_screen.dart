@@ -3469,7 +3469,35 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     );
   }
 
-  Widget _buildShareButton() {
+  /// With no room for the word, the icon alone, as wide as the bookmark above.
+  Widget _buildShareButton({required bool showLabel}) {
+    final style = OutlinedButton.styleFrom(
+      visualDensity: VisualDensity.compact,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      padding: showLabel
+          ? const EdgeInsets.symmetric(horizontal: 10, vertical: 6)
+          : EdgeInsets.zero,
+      minimumSize: showLabel ? null : const Size(44, 40),
+      side: const BorderSide(color: Colors.white24),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+    );
+    if (!showLabel) {
+      return Tooltip(
+        message: 'Share',
+        child: SizedBox(
+          width: 44,
+          child: OutlinedButton(
+            onPressed: _shareCurrentVideo,
+            style: style,
+            child: const Icon(
+              Icons.share_rounded,
+              color: Colors.amber,
+              size: 17,
+            ),
+          ),
+        ),
+      );
+    }
     return OutlinedButton.icon(
       onPressed: _shareCurrentVideo,
       icon: const Icon(Icons.share_rounded, color: Colors.amber, size: 15),
@@ -3481,13 +3509,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
           fontWeight: FontWeight.w600,
         ),
       ),
-      style: OutlinedButton.styleFrom(
-        visualDensity: VisualDensity.compact,
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        side: const BorderSide(color: Colors.white24),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-      ),
+      style: style,
     );
   }
 
@@ -3736,6 +3758,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                           ),
                         ),
                         const SizedBox(width: 8),
+                        const Spacer(),
                         if (widget.library != null &&
                             constraints.maxWidth >= 400) ...[
                           _buildCaptionsButton(compact: true),
@@ -3744,7 +3767,7 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                         _buildFitFillButton(compact: true),
                         const SizedBox(width: 6),
                         _buildExpandShrinkButton(compact: true),
-                        const Spacer(),
+                        const SizedBox(width: 6),
                         if (widget.library != null) ...[
                           Tooltip(
                             message: isFavoriteChannel
@@ -3901,42 +3924,46 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                           const SizedBox(height: 10),
                           Row(
                             children: [
-                              // Shrinks when the icons need the room.
-                              Flexible(
-                                child: SizedBox(
-                                  width:
-                                      (constraints.maxWidth / 3).clamp(
-                                    0.0,
-                                    160.0,
-                                  ),
-                                  height: 42,
-                                  child: ElevatedButton.icon(
-                                    onPressed: _handlePrimaryAction,
-                                    icon: Icon(
-                                      showPlayLabel
-                                          ? Icons.play_arrow_rounded
-                                          : Icons.download_rounded,
-                                      color: Colors.black,
-                                      size: isLoaded ? 22 : 20,
+                              // Play keeps to the left and the icons to the
+                              // right. Play shrinks when they need the room.
+                              Expanded(
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: SizedBox(
+                                    width:
+                                        (constraints.maxWidth / 3).clamp(
+                                      0.0,
+                                      160.0,
                                     ),
-                                    label: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      child: Text(
-                                        showPlayLabel ? 'Play' : 'Load',
-                                        style: const TextStyle(
-                                          fontWeight: FontWeight.w700,
+                                    height: 42,
+                                    child: ElevatedButton.icon(
+                                      onPressed: _handlePrimaryAction,
+                                      icon: Icon(
+                                        showPlayLabel
+                                            ? Icons.play_arrow_rounded
+                                            : Icons.download_rounded,
+                                        color: Colors.black,
+                                        size: isLoaded ? 22 : 20,
+                                      ),
+                                      label: FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        child: Text(
+                                          showPlayLabel ? 'Play' : 'Load',
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.w700,
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: Colors.amber,
-                                      foregroundColor: Colors.black,
-                                      minimumSize: const Size(0, 42),
-                                      padding: const EdgeInsets.symmetric(
-                                        vertical: 10,
-                                      ),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(10),
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: Colors.amber,
+                                        foregroundColor: Colors.black,
+                                        minimumSize: const Size(0, 42),
+                                        padding: const EdgeInsets.symmetric(
+                                          vertical: 10,
+                                        ),
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.circular(10),
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -4085,96 +4112,117 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
                           ),
                           if (widget.library != null && _activeRoute != null) ...[
                             const SizedBox(height: 10),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 6,
+                            // Always one line: the buttons shrink before one of
+                            // them would fall to the next line.
+                            Row(
                               children: [
-                                OutlinedButton(
-                                  onPressed: _handleMoreMyKindCurrentVideo,
-                                  style: OutlinedButton.styleFrom(
-                                    visualDensity: VisualDensity.compact,
-                                    tapTargetSize:
-                                        MaterialTapTargetSize.shrinkWrap,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 6,
-                                    ),
-                                    backgroundColor: _isBoostedCurrentVideo
-                                        ? Colors.amber.withValues(alpha: 0.16)
-                                        : Colors.transparent,
-                                    side: BorderSide(
-                                      color: _isBoostedCurrentVideo
-                                          ? Colors.amber
-                                          : Colors.white24,
-                                    ),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
-                                  ),
-                                  child: Text(
-                                    '👍 More My Kind',
-                                    style: TextStyle(
-                                      color: _isBoostedCurrentVideo
-                                          ? Colors.amber
-                                          : Colors.white70,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600,
+                                Expanded(
+                                  child: Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      alignment: Alignment.centerLeft,
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          OutlinedButton(
+                                            onPressed: _handleMoreMyKindCurrentVideo,
+                                            style: OutlinedButton.styleFrom(
+                                              visualDensity: VisualDensity.compact,
+                                              tapTargetSize:
+                                                  MaterialTapTargetSize.shrinkWrap,
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 10,
+                                                vertical: 6,
+                                              ),
+                                              backgroundColor: _isBoostedCurrentVideo
+                                                  ? Colors.amber.withValues(alpha: 0.16)
+                                                  : Colors.transparent,
+                                              side: BorderSide(
+                                                color: _isBoostedCurrentVideo
+                                                    ? Colors.amber
+                                                    : Colors.white24,
+                                              ),
+                                              shape: RoundedRectangleBorder(
+                                                borderRadius: BorderRadius.circular(8),
+                                              ),
+                                            ),
+                                            child: Text(
+                                              '👍 More My Kind',
+                                              style: TextStyle(
+                                                color: _isBoostedCurrentVideo
+                                                    ? Colors.amber
+                                                    : Colors.white70,
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          OutlinedButton(
+                                            onPressed: _handleDontLikeCurrentVideo,
+                                            style: OutlinedButton.styleFrom(
+                                              visualDensity: VisualDensity.compact,
+                                              tapTargetSize:
+                                                  MaterialTapTargetSize.shrinkWrap,
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 10,
+                                                vertical: 6,
+                                              ),
+                                              side: const BorderSide(
+                                                color: Colors.white24,
+                                              ),
+                                              shape: RoundedRectangleBorder(
+                                                borderRadius: BorderRadius.circular(8),
+                                              ),
+                                            ),
+                                            child: const Text(
+                                              "👎 Don't Like",
+                                              style: TextStyle(
+                                                color: Colors.white70,
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          OutlinedButton(
+                                            onPressed: _handleNotTodayCurrentVideo,
+                                            style: OutlinedButton.styleFrom(
+                                              visualDensity: VisualDensity.compact,
+                                              tapTargetSize:
+                                                  MaterialTapTargetSize.shrinkWrap,
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 10,
+                                                vertical: 6,
+                                              ),
+                                              side: const BorderSide(
+                                                color: Colors.white24,
+                                              ),
+                                              shape: RoundedRectangleBorder(
+                                                borderRadius: BorderRadius.circular(8),
+                                              ),
+                                            ),
+                                            child: const Text(
+                                              '👋 Not Today',
+                                              style: TextStyle(
+                                                color: Colors.white70,
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                                     ),
                                   ),
                                 ),
-                                OutlinedButton(
-                                  onPressed: _handleDontLikeCurrentVideo,
-                                  style: OutlinedButton.styleFrom(
-                                    visualDensity: VisualDensity.compact,
-                                    tapTargetSize:
-                                        MaterialTapTargetSize.shrinkWrap,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 6,
-                                    ),
-                                    side: const BorderSide(
-                                      color: Colors.white24,
-                                    ),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
+                                if (_shareUrl != null) ...[
+                                  const SizedBox(width: 6),
+                                  _buildShareButton(
+                                    showLabel: showBookmarkLabel,
                                   ),
-                                  child: const Text(
-                                    "👎 Don't Like",
-                                    style: TextStyle(
-                                      color: Colors.white70,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                                OutlinedButton(
-                                  onPressed: _handleNotTodayCurrentVideo,
-                                  style: OutlinedButton.styleFrom(
-                                    visualDensity: VisualDensity.compact,
-                                    tapTargetSize:
-                                        MaterialTapTargetSize.shrinkWrap,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 6,
-                                    ),
-                                    side: const BorderSide(
-                                      color: Colors.white24,
-                                    ),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
-                                  ),
-                                  child: const Text(
-                                    '👋 Not Today',
-                                    style: TextStyle(
-                                      color: Colors.white70,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                                if (_shareUrl != null) _buildShareButton(),
+                                ],
                               ],
                             ),
                           ],

@@ -395,4 +395,80 @@ void main() {
       await close(tester);
     });
   });
+
+  group('Straight Rows (v0.39)', () {
+    setUp(_mockPathProvider);
+
+    Future<void> open(WidgetTester tester, int width) async {
+      _setSize(tester, width);
+      await tester.pumpWidget(MaterialApp(
+        home: UnifiedPlayerScreen(
+          key: ValueKey(width),
+          initialUrl: 'https://example.com/film.mp4',
+          library: _ResumeLibrary(store: _makeStore({})),
+          isActiveTab: true,
+          onExpandedChanged: (_) {},
+        ),
+      ));
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    Finder buttonWith(Finder child) => find
+        .ancestor(
+          of: child,
+          matching: find.byWidgetPredicate((w) => w is OutlinedButton),
+        )
+        .first;
+
+    testWidgets('Play on the left, the icons against the right edge',
+        (tester) async {
+      for (final width in [320, 360, 411, 480, 850, 1400]) {
+        await open(tester, width);
+        expect(tester.takeException(), isNull, reason: 'width $width');
+        final play = tester.getRect(find.byType(ElevatedButton).first);
+        final fit = tester.getRect(find.byTooltip('Fit mode — switch to Zoom'));
+        final bookmark = tester.getRect(
+          buttonWith(find.byIcon(Icons.bookmark_border)),
+        );
+        expect(play.left, lessThan(20), reason: 'width $width');
+        expect(fit.left, greaterThan(play.right), reason: 'width $width');
+        expect(width - bookmark.right, closeTo(play.left, 1),
+            reason: 'width $width');
+      }
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(minutes: 6));
+    });
+
+    testWidgets('the second row is always one line, Share on the right',
+        (tester) async {
+      for (final width in [320, 360, 411, 480, 850, 1400]) {
+        await open(tester, width);
+        final centers = {
+          for (final text in ['👍 More My Kind', "👎 Don't Like", '👋 Not Today'])
+            tester.getRect(buttonWith(find.text(text))).center.dy.round(),
+        };
+        final share = tester.getRect(
+          buttonWith(find.byIcon(Icons.share_rounded)),
+        );
+        expect(centers.length, 1, reason: 'width $width');
+        expect(share.center.dy, closeTo(centers.first, 1.5),
+            reason: 'width $width');
+        final today = tester.getRect(buttonWith(find.text('👋 Not Today')));
+        expect(today.right, lessThan(share.left), reason: 'width $width');
+        final bookmark = tester.getRect(
+          buttonWith(find.byIcon(Icons.bookmark_border)),
+        );
+        expect(share.right, closeTo(bookmark.right, 1), reason: 'width $width');
+        expect(
+          find.text('Share'),
+          width >= 480 ? findsOneWidget : findsNothing,
+          reason: 'width $width',
+        );
+      }
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(minutes: 6));
+    });
+  });
 }
