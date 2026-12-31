@@ -122,7 +122,7 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
 
   String get _fitValue => switch (widget.fit) {
     FitMode.fit => 'contain',
-    FitMode.zoom => 'cover',
+    FitMode.zoom => 'zoom-contain',
     FitMode.fill => 'cover',
   };
 
@@ -292,7 +292,13 @@ class _PrivacyOdyseePlayerState extends State<PrivacyOdyseePlayer> {
       style.id = 'usher-fit-style';
       (doc.head || doc.documentElement).appendChild(style);
     }
-    style.textContent = 'video { object-fit: ' + fit + ' !important; }';
+    var css;
+    if (fit === 'zoom-contain') {
+      css = 'object-fit: contain !important; transform: scale(1.11) !important; transform-origin: center center !important;';
+    } else {
+      css = 'object-fit: ' + fit + ' !important;';
+    }
+    style.textContent = 'video { ' + css + ' }';
   }
   window.usherSetFit = function(value) {
     fit = value;

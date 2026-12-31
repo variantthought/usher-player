@@ -4082,7 +4082,14 @@ class _IsolatedPeerTubeEmbedPlayerState
 
   Future<void> _applyMobileFitStyle() async {
     if (kIsWeb || _controller == null) return;
-    final fitValue = widget.fit == BoxFit.cover ? 'cover' : 'contain';
+    final fitCss = switch (widget.fit) {
+      FitMode.fit =>
+          'object-fit: contain !important; transform: none !important; transform-origin: center center !important;',
+      FitMode.zoom =>
+          'object-fit: contain !important; transform: scale(1.11) !important; transform-origin: center center !important;',
+      FitMode.fill =>
+          'object-fit: cover !important; transform: none !important; transform-origin: center center !important;',
+    };
     final js = '''
       (function() {
         try {
@@ -4092,7 +4099,7 @@ class _IsolatedPeerTubeEmbedPlayerState
             style.id = 'usher-fit-style';
             if (document.head) document.head.appendChild(style);
           }
-          style.textContent = 'html, body { margin: 0 !important; padding: 0 !important; width: 100% !important; height: 100% !important; background: #000000 !important; overflow: hidden !important; } video { object-fit: $fitValue !important; background: #000000 !important; }';
+          style.textContent = 'html, body { margin: 0 !important; padding: 0 !important; width: 100% !important; height: 100% !important; background: #000000 !important; overflow: hidden !important; } video { $fitCss background: #000000 !important; }';
         } catch (_) {}
       })();
     ''';
@@ -4547,7 +4554,14 @@ class _IsolatedArchiveEmbedPlayerState
 
   Future<void> _applyMobileFitStyle() async {
     if (kIsWeb || _controller == null) return;
-    final fitValue = widget.fit == BoxFit.cover ? 'cover' : 'contain';
+    final fitCss = switch (widget.fit) {
+      FitMode.fit =>
+          'object-fit: contain !important; transform: none !important; transform-origin: center center !important;',
+      FitMode.zoom =>
+          'object-fit: contain !important; transform: scale(1.11) !important; transform-origin: center center !important;',
+      FitMode.fill =>
+          'object-fit: cover !important; transform: none !important; transform-origin: center center !important;',
+    };
     final js = '''
       (function() {
         try {
@@ -4557,7 +4571,7 @@ class _IsolatedArchiveEmbedPlayerState
             style.id = 'usher-fit-style';
             if (document.head) document.head.appendChild(style);
           }
-          style.textContent = 'html, body { margin: 0 !important; padding: 0 !important; width: 100% !important; height: 100% !important; background: #000000 !important; overflow: hidden !important; } video { object-fit: $fitValue !important; background: #000000 !important; }';
+          style.textContent = 'html, body { margin: 0 !important; padding: 0 !important; width: 100% !important; height: 100% !important; background: #000000 !important; overflow: hidden !important; } video { $fitCss background: #000000 !important; }';
         } catch (_) {}
       })();
     ''';

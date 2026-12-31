@@ -49,6 +49,32 @@ class NativeStreamPlayer extends StatefulWidget {
   }) =>
       _NativeStreamPlayerState.selectPreferredSubtitleUrl(candidates,
           languageCode: languageCode);
+
+  /// Builds the player widget for [fit]: the plain Chewie player for fit,
+  /// that same player enlarged 1.11 inside a ClipRect for zoom, and the
+  /// cover-mode player alone for fill.
+  @visibleForTesting
+  static Widget fitModePlayer({
+    required FitMode fit,
+    required Widget chewie,
+    required Widget coverModePlayer,
+  }) {
+    final chewiePlayer = ColoredBox(
+      color: const Color(0xFF000000),
+      child: chewie,
+    );
+    return switch (fit) {
+      FitMode.fit => chewiePlayer,
+      FitMode.zoom => ClipRect(
+        child: Transform.scale(
+          scale: 1.11,
+          alignment: Alignment.center,
+          child: chewiePlayer,
+        ),
+      ),
+      FitMode.fill => coverModePlayer,
+    };
+  }
 }
 
 class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
@@ -808,29 +834,14 @@ class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
               _videoController!.value.isInitialized &&
               !_isRestricted)
             Positioned.fill(
-              child: switch (widget.fit) {
-                FitMode.fit => ColoredBox(
-                      color: const Color(0xFF000000),
-                      child: Chewie(
-                        key: ObjectKey(_chewieController),
-                        controller: _chewieController!,
-                      ),
-                    ),
-                FitMode.zoom => ClipRect(
-                  child: Transform.scale(
-                    scale: 1.11,
-                    alignment: Alignment.center,
-                    child: _buildCoverModePlayer(_videoController!),
-                  ),
+              child: NativeStreamPlayer.fitModePlayer(
+                fit: widget.fit,
+                chewie: Chewie(
+                  key: ObjectKey(_chewieController),
+                  controller: _chewieController!,
                 ),
-                FitMode.fill => ClipRect(
-                  child: Transform.scale(
-                    scale: 1.34,
-                    alignment: Alignment.center,
-                    child: _buildCoverModePlayer(_videoController!),
-                  ),
-                ),
-              },
+                coverModePlayer: _buildCoverModePlayer(_videoController!),
+              ),
             )
           else if (!_isRestricted)
             const CircularProgressIndicator(color: Colors.amber),
