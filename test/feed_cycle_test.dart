@@ -2338,6 +2338,70 @@ void main() {
     expect(a.intersection(b), isNotEmpty);
   });
 
+  group('No Old Posts (v0.53)', () {
+    String idOf(int i) => 'UC${'$i'.padLeft(22, 'a')}';
+    VideoItem post(int days, {String host = '', VideoPlatform? site}) =>
+        VideoItem(
+          id: 'p$days',
+          title: 'post',
+          channelName: 'Someone',
+          source: site ?? VideoPlatform.youtube,
+          originalUrl: 'https://videos.example/$days',
+          instanceHost: host.isEmpty ? null : host,
+          publishedAt: DateTime.now().toUtc().subtract(Duration(days: days)),
+        );
+
+    test('1 year for YouTube, PeerTube and Odysee, no limit for Archive', () {
+      for (final site in [
+        VideoPlatform.youtube,
+        VideoPlatform.peertube,
+        VideoPlatform.odysee,
+      ]) {
+        bool isTooOld(int days) =>
+            LocalRecommendationService.isTooOld(post(days, site: site));
+        expect(isTooOld(360), isFalse);
+        expect(isTooOld(370), isTrue);
+      }
+      expect(
+        LocalRecommendationService.isTooOld(post(
+          9000,
+          host: 'archive.org',
+          site: VideoPlatform.directStream,
+        )),
+        isFalse,
+      );
+      expect(LocalRecommendationService.isTooOld(video('no date')), isFalse);
+    });
+
+    test('favorites: new posts, under 3 months, up to 1 year, nothing older',
+        () async {
+      final library = _FakeLibrary()
+        ..boostedTopics = []
+        ..favoriteChannels = _channels(5);
+      final web = _FakeWeb()
+        ..stoppedChannels = {
+          idOf(0): 1000,
+          idOf(1): 200,
+          idOf(2): 60,
+          idOf(4): 370,
+        };
+      await _withSession(library, web, (session, _) async {
+        final feed = [
+          for (var i = 0; i < 4; i++) ...await session.nextPage(),
+        ];
+        _expectBlocks(feed, _fullCycle, blocks: 8);
+        final order = <String>[
+          for (final v in feed)
+            if (session.reasonFor(v)?.kind == FeedReasonKind.favorite)
+              v.channelName,
+        ].toSet().toList();
+        expect(order, [
+          for (final i in [3, 2, 1]) 'Fav ${idOf(i)}',
+        ]);
+      });
+    });
+  });
+
   group('One Long Feed (v0.51)', () {
     Future<void> goesOn(Set<String> disabled, List<String> block) async {
       final library = _FakeLibrary()
@@ -2436,7 +2500,7 @@ void main() {
       final library = _FakeLibrary()..favoriteChannels = _channels(6);
       final web = _FakeWeb()
         ..slowChannels = {idOf(0), idOf(1)}
-        ..stoppedChannels = {for (var i = 2; i < 6; i++) idOf(i): 1000};
+        ..stoppedChannels = {for (var i = 2; i < 6; i++) idOf(i): 200};
       await _withSession(library, web, (session, _) async {
         final first = await session.nextPage();
         _expectBlocks(first, _fullCycle, blocks: 2);
@@ -2452,7 +2516,7 @@ void main() {
       final web = _FakeWeb()
         ..slowChannels = {idOf(0)}
         ..slowTime = const Duration(milliseconds: 6500)
-        ..stoppedChannels = {for (var i = 1; i < 4; i++) idOf(i): 1000};
+        ..stoppedChannels = {for (var i = 1; i < 4; i++) idOf(i): 200};
       await _withSession(library, web, (session, _) async {
         final clock = Stopwatch()..start();
         final first = await session.nextPage();
@@ -2477,7 +2541,7 @@ void main() {
       final web = _FakeWeb()
         ..slowChannels = {idOf(0)}
         ..slowTime = const Duration(seconds: 30)
-        ..stoppedChannels = {idOf(1): 1000, idOf(2): 1000};
+        ..stoppedChannels = {idOf(1): 200, idOf(2): 200};
       await _withSession(library, web, (session, _) async {
         final first = await session.nextPage();
         await Future<void>.delayed(const Duration(seconds: 7));
