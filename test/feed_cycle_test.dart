@@ -2366,6 +2366,59 @@ void main() {
     expect(a.intersection(b), isNotEmpty);
   });
 
+  group('One Long Feed (v0.51)', () {
+    Future<void> goesOn(Set<String> disabled, List<String> block) async {
+      final library = _FakeLibrary()
+        ..favoriteChannels = _channels(6)
+        ..disabled = disabled;
+      late List<VideoItem> last;
+      await _withSession(library, _FakeWeb(), (session, _) async {
+        last = await session.nextPage();
+      });
+      _expectBlocks(last, block, blocks: 2);
+      await _withSession(library, _FakeWeb(), (session, _) async {
+        final page = await session.nextPage();
+        final below = session.continueBelow(page, last);
+        _expectBlocks(below, block, blocks: 2);
+        for (final card in below) {
+          expect(session.reasonFor(card), isNotNull);
+        }
+        final more = await session.nextPage();
+        _expectBlocks(more, block, blocks: 2);
+        _expectNoRepeats([...last, ...below, ...more]);
+      });
+    }
+
+    test('goes on below the last Feed with 2 x 12 cards, nothing twice',
+        () => goesOn({'twitch'}, _fullCycle));
+
+    test('with Twitch on, 2 x 15 cards, and the same with Load More',
+        () => goesOn({}, const [
+              'youtube', 'youtube', 'peertube', 'peertube', //
+              'odysee', 'odysee', 'archive', 'archive', 'twitch', 'twitch',
+              'youtube', 'peertube', 'odysee', 'archive', 'twitch',
+            ]));
+
+    test('spare cards are videos not given yet, and stay in the Feed',
+        () async {
+      final library = _FakeLibrary()..favoriteChannels = _channels(12);
+      await _withSession(library, _FakeWeb(), (session, _) async {
+        final page = await session.nextPage();
+        final spares = session.spareCards();
+        final given = {for (final v in page) v.originalUrl};
+        expect(spares.any((c) => given.contains(c.video.originalUrl)), isFalse);
+        for (final site in _sites) {
+          final ofSite = spares.where((c) => _provider(c.video) == site);
+          expect(ofSite.where((c) => c.reason.kind.isRandom).length,
+              greaterThanOrEqualTo(2), reason: site);
+        }
+        expect(session.spareCards().map((c) => c.video.originalUrl),
+            spares.map((c) => c.video.originalUrl));
+        _expectBlocks(await session.nextPage(), _fullCycle, blocks: 2);
+      });
+    });
+  });
+
   group('No Long Wait (v0.49)', () {
     String idOf(int i) => 'UC${'$i'.padLeft(22, 'a')}';
     bool isFavorite(VideoItem v, int i) => v.channelName == 'Fav ${idOf(i)}';

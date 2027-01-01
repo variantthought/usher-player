@@ -99,8 +99,22 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   static const Duration _tabFeedAge = Duration(minutes: 30);
   DateTime? _loadedAt;
 
-  /// The new list of a site's own tab, ready behind the one on screen.
-  VoidCallback? _pendingNewFeed;
+  /// The new list of a site's own tab, ready behind the one on screen: to show
+  /// it from the top, or to go on with it below.
+  ({VoidCallback show, VoidCallback append})? _pendingNewFeed;
+
+  /// One Long Feed: the user reached the end and tapped Load More before the
+  /// new Feed was ready. It goes on below, and he keeps his place.
+  bool _appendWhenReady = false;
+
+  /// A new list behind did not come. Load More asks for it again.
+  bool _behindFailed = false;
+
+  /// When the new Feed that waits behind was ready.
+  DateTime? _readyAt;
+
+  /// The page and the Feed in the store of the last Feed.
+  (List<VideoItem>, FeedCycleSession)? _lastSaved;
 
   /// The load that works behind the cards on screen, without the wheel.
   int? _behindGeneration;
@@ -283,8 +297,18 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
 
   bool get _canPaginateFeed => _selectedPlatform != 'twitch';
 
+  /// A new Feed waits, or is on its way, behind the cards on screen. Load More
+  /// goes on with it.
+  bool get _hasNewFeedBehind =>
+      _activeSearchQuery.isEmpty &&
+      ((_selectedPlatform == 'all' && _showingSavedFeed) ||
+          _pendingNewFeed != null ||
+          _behindGeneration == _loadGeneration ||
+          _behindFailed);
+
   bool get _showLoadMoreFooter =>
-      _canPaginateFeed && (_hasMoreResults || _isLoadingMore);
+      _hasNewFeedBehind ||
+      (_canPaginateFeed && (_hasMoreResults || _isLoadingMore));
 
   /// Explains missing sources in [_sourceNotice] and keeps a line for each in
   /// the Library's Source Health record. Call inside setState.
@@ -355,8 +379,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     if (cycle != null) {
       _savedReasons = {
         for (final item in kept)
-          if (cycle.reasonFor(item) case final reason?)
-            item.originalUrl: reason,
+          if (_reasonOf(item) case final reason?) item.originalUrl: reason,
       };
       _savedLastFavoriteUrl = cycle.lastFavoriteUrl;
     }
@@ -404,9 +427,23 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
 
   /// The user asked for it: go to the top, so that the new Feed comes in by
   /// itself.
-  Future<void> _refresh() {
+  Future<void> _refresh() async {
     if (_scrollController.hasClients) _scrollController.jumpTo(0);
-    return _renew();
+    final readyAt = _readyAt;
+    if (readyAt != null && _now().difference(readyAt) < _tabFeedAge) {
+      // It is ready already.
+      final pending = _pendingNewFeed;
+      if (pending != null) {
+        _pendingNewFeed = null;
+        pending.show();
+        return;
+      }
+      if (_preparedItems != null && _showingSavedFeed) {
+        _showPreparedFeed();
+        return;
+      }
+    }
+    await _renew();
   }
 
   /// Keeps what this tab shows, for when the user comes back to it.
@@ -433,6 +470,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       preparedItems: _preparedItems,
       preparedCycle: _preparedCycle,
       preparedSeenVideoIds: _preparedSeenVideoIds,
+      readyAt: _readyAt,
       sourceNotice: _sourceNotice,
       offset: _scrollController.hasClients
           ? _scrollController.position.pixels
@@ -452,6 +490,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     ++_loadGeneration;
     _refreshBehindTimer?.cancel();
     _dropPreparedFeed();
+    _behindFailed = false;
     _seenCards.clear();
     _selectedPlatform = platform;
     if (_searchController.text.trim().isNotEmpty) {
@@ -488,6 +527,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         _preparedItems = feed.preparedItems;
         _preparedCycle = feed.preparedCycle;
         _preparedSeenVideoIds = feed.preparedSeenVideoIds;
+        _readyAt = feed.preparedItems == null ? null : feed.readyAt;
         _sourceNotice = feed.sourceNotice;
         _loadedAt = feed.loadedAt;
         _errorMessage = null;
@@ -559,6 +599,20 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     _preparingNewFeed = false;
     _preparedItems = null;
     _preparedCycle = null;
+    _readyAt = null;
+    _appendWhenReady = false;
+  }
+
+  /// The new Feed did not come: the cards on screen stay, and Load More asks
+  /// for it again.
+  void _newFeedFailed() {
+    final wasAsked = _appendWhenReady;
+    _dropPreparedFeed();
+    setState(() {
+      _reportSources(const <VideoItem>[], isSearch: false);
+      _isLoadingMore = false;
+    });
+    if (wasAsked) _showLoadMoreError();
   }
 
   /// Opens the Feed: shows the saved \"All\" Feed at once (without the wheel)
@@ -593,26 +647,42 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     String? lastFavoriteUrl;
     if (saved != null) {
       final surviving = LocalRecommendationService.filterFeedItems(
-        saved.cards.map((c) => c.video).toList(),
+        [
+          for (final c in saved.cards.followedBy(saved.spares)) c.video,
+        ],
         widget.library,
       );
       final survivingUrls = surviving.map((v) => v.originalUrl).toSet();
+      bool mayShow(LastFeedCard card) =>
+          // A random video the user has already seen does not come back.
+          !(_isRandom(card.reason) && _randomSeenAt(card.video) != null) &&
+          // Neither does a card that has made room for another.
+          !widget.library.hasMadeRoom(
+            LocalRecommendationService.videoIdentityKeys(card.video),
+            card.reason.kind.daysInPlace,
+          ) &&
+          survivingUrls.contains(card.video.originalUrl);
+      final inFeed = {for (final c in saved.cards) c.video.originalUrl};
+      final spares = saved.spares
+          .where((c) => mayShow(c) && !inFeed.contains(c.video.originalUrl))
+          .toList();
       for (final card in saved.cards) {
-        // A random video the user has already seen does not come back.
-        if (_isRandom(card.reason) && _randomSeenAt(card.video) != null) {
-          continue;
+        var shown = mayShow(card) ? card : null;
+        if (shown == null) {
+          // Its place goes to another video of the same site, so the Feed
+          // keeps its 2 whole blocks: 24 cards, or 30 with Twitch.
+          final site = LocalRecommendationService.sourceKeyOf(card.video);
+          final same = spares.where((c) =>
+              LocalRecommendationService.sourceKeyOf(c.video) == site);
+          shown = (_isRandom(card.reason)
+                  ? same.where((c) => _isRandom(c.reason))
+                  : same)
+              .firstOrNull;
+          if (shown == null) continue;
+          spares.remove(shown);
         }
-        // Neither does a card that has made room for another.
-        if (widget.library.hasMadeRoom(
-          LocalRecommendationService.videoIdentityKeys(card.video),
-          card.reason.kind.daysInPlace,
-        )) {
-          continue;
-        }
-        if (survivingUrls.contains(card.video.originalUrl)) {
-          cards.add(card.video);
-          reasons[card.video.originalUrl] = card.reason;
-        }
+        cards.add(shown.video);
+        reasons[shown.video.originalUrl] = shown.reason;
       }
       lastFavoriteUrl = saved.lastFavoriteUrl;
       if (lastFavoriteUrl != null &&
@@ -653,6 +723,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       final queryText = _searchController.text.trim();
       if (_selectedPlatform != 'all' || queryText.isNotEmpty) {
         _dropPreparedFeed();
+        if (_isLoadingMore) setState(() => _isLoadingMore = false);
         return;
       }
 
@@ -715,12 +786,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       // New Feed empty: keep the saved cards, show the usual source notice,
       // never the error page. Never save an empty Feed.
       if (firstPage.isEmpty) {
-        _dropPreparedFeed();
-        if (!mounted || generation != _loadGeneration) return;
-        setState(() {
-          _reportSources(const <VideoItem>[], isSearch: false);
-          _preparingNewFeed = false;
-        });
+        _newFeedFailed();
         return;
       }
 
@@ -734,11 +800,14 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       _preparedCycle = cycle;
       _preparedSeenVideoIds = seenVideoIds;
       _preparingNewFeed = false;
+      _readyAt = _now();
 
       // At the top means where the list is right now, not whether the user
-      // ever scrolled (no clients = top). Otherwise keep the saved cards and
-      // show the "New posts" button until it is tapped or cancelled.
-      if (_isFeedAtTop) {
+      // ever scrolled (no clients = top). Otherwise the saved cards stay, and
+      // the new Feed goes on below them with Load More.
+      if (_appendWhenReady) {
+        _appendPreparedFeed();
+      } else if (_isFeedAtTop) {
         _showPreparedFeed();
       } else {
         setState(() {});
@@ -749,17 +818,65 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       if (!mounted || generation != _loadGeneration || !_showingSavedFeed) {
         return;
       }
-      _dropPreparedFeed();
-      setState(() {
-        _reportSources(const <VideoItem>[], isSearch: false);
-        _preparingNewFeed = false;
-      });
+      _newFeedFailed();
     }
   }
 
-  /// Shows the prepared new Feed, in place of the saved cards. Used both when
-  /// the list is at the top and when the user taps "New posts". Filters again
-  /// at this moment and loads as a fresh Feed so Load More keeps working.
+  /// One Long Feed: the new Feed goes on below the cards on screen. Nothing
+  /// above moves, and no video comes twice.
+  void _appendPreparedFeed() {
+    final items = _preparedItems;
+    final cycle = _preparedCycle;
+    if (items == null || cycle == null) return;
+    _seenVideoIds = _preparedSeenVideoIds ?? <String>{};
+    final below = cycle.continueBelow(items, _items);
+    setState(() {
+      _items = [..._items, ...below];
+      _feedCycle = cycle;
+      _loadedAt = _now();
+      _currentPage = 1;
+      _hasMoreResults = cycle.hasMore;
+      _isLoadingMore = false;
+      _isFreshBrowseFeed = false;
+      _lastFeedConfigSignature = _computeFeedConfigSignature();
+      _savedLastFavoriteUrl = null;
+      _dropPreparedFeed();
+      _preparedSeenVideoIds = null;
+      _showingSavedFeed = false;
+      _reportSources(items, isSearch: false);
+    });
+    unawaited(_saveLastFeedPage(items, cycle));
+    if (below.isEmpty) _loadMore();
+  }
+
+  /// Load More while a new Feed waits, or is on its way, behind the cards.
+  void _loadMoreOfNewFeed() {
+    final pending = _pendingNewFeed;
+    if (pending != null) {
+      _pendingNewFeed = null;
+      pending.append();
+      return;
+    }
+    if (_preparedItems != null && _showingSavedFeed) {
+      _appendPreparedFeed();
+      return;
+    }
+    final isOnItsWay =
+        _isWorkingBehind || (_refreshBehindTimer?.isActive ?? false);
+    if (!isOnItsWay && !_showingSavedFeed) {
+      _loadFeed(behind: true, isMore: true);
+      return;
+    }
+    setState(() {
+      _isLoadingMore = true;
+      _appendWhenReady = true;
+    });
+    if (!isOnItsWay) _prepareNewFeed();
+  }
+
+  /// Shows the prepared new Feed, in place of the saved cards, from the top.
+  /// Filters again at this moment and loads as a fresh Feed so Load More keeps
+  /// working.
   void _showPreparedFeed() {
     final items = _preparedItems;
     final cycle = _preparedCycle;
@@ -785,6 +902,8 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       _preparedItems = null;
       _preparedCycle = null;
       _preparedSeenVideoIds = null;
+      _readyAt = null;
+      _isLoadingMore = false;
       _showingSavedFeed = false;
       _preparingNewFeed = false;
       // _reportSources must be called inside setState.
@@ -795,23 +914,17 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     }
   }
 
-  /// Swaps the saved cards for the prepared new Feed and goes to the top.
-  void _showNewPosts() {
-    final pending = _pendingNewFeed;
-    if (pending != null) {
-      _pendingNewFeed = null;
-      pending();
-      return;
-    }
-    _showPreparedFeed();
-  }
-
   /// Saves the first page of the just-ready \"All\" Feed so it can be shown at
   /// the next opening, before the new Feed is ready. Cards are stored in
   /// order with their FeedReason (kind and detail) and lastFavoriteUrl;
   /// descriptions are cut to 300 characters. Full storage is ignored.
   Future<void> _saveLastFeedPage(List<VideoItem> items, FeedCycleSession cycle) async {
+    _lastSaved = (items, cycle);
     await widget.library.writeLastFeed(LastFeedData(
+      spares: [
+        for (final (:video, :reason) in cycle.spareCards())
+          LastFeedCard(video: video, reason: reason),
+      ],
       cards: [
         for (final item in items)
           LastFeedCard(
@@ -825,7 +938,12 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
 
   /// With [behind], the cards on screen stay until the new ones are ready. Not
   /// for the "All" Feed of 12 cards, which has [_refreshBehind].
-  Future<void> _loadFeed({String? explicitQuery, bool behind = false}) async {
+  /// [isMore] when Load More asked for it: it goes on below.
+  Future<void> _loadFeed({
+    String? explicitQuery,
+    bool behind = false,
+    bool isMore = false,
+  }) async {
     if (!mounted) return;
     if (!_isPlatformChipVisible(_selectedPlatform)) {
       _selectedPlatform = 'all';
@@ -849,11 +967,14 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     // A refresh, chip, search or return cancels any waiting prepared Feed.
     _dropPreparedFeed();
     _refreshBehindTimer?.cancel();
+    _behindFailed = false;
+    final hadMore = _hasMoreResults;
     if (isBehind) {
       setState(() {
         _behindGeneration = generation;
         _isLoading = false;
-        _isLoadingMore = false;
+        _isLoadingMore = isMore;
+        _appendWhenReady = isMore;
         _hasMoreResults = false;
         _errorMessage = null;
         _sourceNotice = null;
@@ -1019,12 +1140,41 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       if (!mounted || generation != _loadGeneration) return;
       _lastFeedConfigSignature = _computeFeedConfigSignature();
       if (isBehind && balancedCombined.isEmpty) {
-        setState(() {
-          _behindGeneration = null;
-          _reportSources(balancedCombined, isSearch: false);
-        });
+        _behindListFailed(hadMore: hadMore);
         return;
       }
+      void append() {
+        // A page still on its way belongs to the list that was.
+        ++_loadGeneration;
+        final onScreen = {
+          for (final v in _items)
+            ...LocalRecommendationService.videoIdentityKeys(v),
+        };
+        final below = [
+          for (final v in balancedCombined)
+            if (!_dismissedUrls.contains(v.originalUrl) &&
+                !LocalRecommendationService.videoIdentityKeys(v)
+                    .any(onScreen.contains))
+              v,
+        ];
+        setState(() {
+          _items = [..._items, ...below];
+          _seenVideoIds = {...seenVideoIds, ...onScreen};
+          _feedCycle = null;
+          _activeTopicLabel = topic;
+          _isFreshBrowseFeed = isFreshBrowse;
+          _currentPage = 1;
+          _hasMoreResults = _selectedPlatform != 'twitch';
+          _isLoadingMore = false;
+          _appendWhenReady = false;
+          _behindGeneration = null;
+          _readyAt = null;
+          _loadedAt = _now();
+          _reportSources(balancedCombined, isSearch: false);
+        });
+        if (below.isEmpty) _loadMore();
+      }
+
       void show() {
         // A page still on its way belongs to the list that leaves.
         if (isBehind) ++_loadGeneration;
@@ -1041,6 +1191,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
           _isLoading = false;
           _isLoadingMore = false;
           _behindGeneration = null;
+          _readyAt = null;
           _loadedAt = _now();
           _reportSources(balancedCombined, isSearch: queryText.isNotEmpty);
         });
@@ -1049,10 +1200,13 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         }
       }
 
-      if (isBehind && !_isFeedAtTop) {
+      if (isBehind && _appendWhenReady) {
+        append();
+      } else if (isBehind && !_isFeedAtTop) {
         setState(() {
           _behindGeneration = null;
-          _pendingNewFeed = show;
+          _readyAt = _now();
+          _pendingNewFeed = (show: show, append: append);
         });
       } else {
         show();
@@ -1060,10 +1214,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     } catch (e) {
       if (!mounted || generation != _loadGeneration) return;
       if (isBehind) {
-        setState(() {
-          _behindGeneration = null;
-          _reportSources(const <VideoItem>[], isSearch: false);
-        });
+        _behindListFailed(hadMore: hadMore);
         return;
       }
       setState(() {
@@ -1073,14 +1224,27 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     }
   }
 
+  /// The new list of a tab did not come: its cards stay, with Load More.
+  void _behindListFailed({required bool hadMore}) {
+    final wasAsked = _appendWhenReady;
+    setState(() {
+      _behindGeneration = null;
+      _appendWhenReady = false;
+      _isLoadingMore = false;
+      _hasMoreResults = hadMore;
+      _behindFailed = !hadMore;
+      _reportSources(const <VideoItem>[], isSearch: false);
+    });
+    if (wasAsked) _showLoadMoreError();
+  }
+
   Future<void> _loadMore() async {
-    if (!mounted ||
-        _isLoading ||
-        _isLoadingMore ||
-        !_hasMoreResults ||
-        !_canPaginateFeed) {
+    if (!mounted || _isLoading || _isLoadingMore) return;
+    if (_hasNewFeedBehind) {
+      _loadMoreOfNewFeed();
       return;
     }
+    if (!_hasMoreResults || !_canPaginateFeed) return;
 
     final generation = _loadGeneration;
     final nextPage = _currentPage + 1;
@@ -1099,6 +1263,11 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
           // Said below, like a page without cards.
         }
         if (!mounted) return;
+        final saved = _lastSaved;
+        if (saved != null && identical(saved.$2, cycle)) {
+          // The videos kept for the next opening must be ones not given yet.
+          unawaited(_saveLastFeedPage(saved.$1, cycle));
+        }
         if (!identical(_feedCycle, cycle)) {
           // The user went to another tab meanwhile: it waits for him there.
           final feed = _tabFeeds['all'];
@@ -1287,41 +1456,6 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                   ),
                 ),
               ),
-      ),
-    );
-  }
-
-  Widget _buildNewPostsButton() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 4, 14, 8),
-      child: SizedBox(
-        width: double.infinity,
-        child: OutlinedButton(
-          onPressed: _showNewPosts,
-          style: OutlinedButton.styleFrom(
-            foregroundColor: Colors.amber,
-            side: BorderSide(color: Colors.amber.withValues(alpha: 0.65)),
-            padding: const EdgeInsets.symmetric(vertical: 10),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(999),
-            ),
-          ),
-          child: const Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.refresh, size: 16, color: Colors.amber),
-              SizedBox(width: 8),
-              Text(
-                'New posts',
-                style: TextStyle(
-                  color: Colors.amber,
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-        ),
       ),
     );
   }
@@ -1572,8 +1706,8 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   /// Remembers a card of the "All" Feed once it is drawn, so videos the user
   /// never scrolled to still count as new later.
   ///
-  /// The last Feed shown at opening counts too, also when the user never taps
-  /// "New posts".
+  /// The last Feed shown at opening counts too, also when the user never goes
+  /// on with the new one.
   void _rememberShown(VideoItem item) {
     if (!_isTabVisible || (_feedCycle == null && !_showingSavedFeed)) return;
     final keys = LocalRecommendationService.videoIdentityKeys(item);
@@ -1600,7 +1734,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   /// Why [item] is in the "All" Feed, or null in any other list.
   FeedReason? _reasonOf(VideoItem item) => _showingSavedFeed
       ? _savedReasons[item.originalUrl]
-      : _feedCycle?.reasonFor(item);
+      : _feedCycle?.reasonFor(item) ?? _savedReasons[item.originalUrl];
 
   bool _isFeedOnScreen() {
     final state = WidgetsBinding.instance.lifecycleState;
@@ -1960,10 +2094,6 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                 ),
               ),
             ),
-
-          if (_pendingNewFeed != null ||
-              (_preparedItems != null && _showingSavedFeed))
-            _buildNewPostsButton(),
 
           // A thin line while a new Feed is prepared behind the cards.
           SizedBox(
@@ -2554,6 +2684,7 @@ class _TabFeed {
   final List<VideoItem>? preparedItems;
   final FeedCycleSession? preparedCycle;
   final Set<String>? preparedSeenVideoIds;
+  final DateTime? readyAt;
   final String? sourceNotice;
   final double offset;
   final DateTime? loadedAt;
@@ -2577,6 +2708,7 @@ class _TabFeed {
     required this.preparedItems,
     required this.preparedCycle,
     required this.preparedSeenVideoIds,
+    required this.readyAt,
     required this.sourceNotice,
     required this.offset,
     required this.loadedAt,
