@@ -17,6 +17,7 @@ import '../widgets/ai_reason.dart';
 import '../widgets/info_button.dart';
 import '../widgets/dont_like_sheet.dart';
 import '../widgets/seen_on_screen.dart';
+import '../widgets/two_finger_zoom.dart';
 import '../widgets/usher_network_thumbnail.dart';
 import '../widgets/web_edition_label.dart';
 import '../widgets/web_full_tab_close_button.dart';
@@ -2154,6 +2155,8 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                             onRefresh: _refresh,
                             child: NotificationListener<UserScrollNotification>(
                               onNotification: _handleUserScroll,
+                              child: TwoFingerZoom(
+                              controller: _scrollController,
                               child: LayoutBuilder(
                               builder: (context, constraints) {
                                 final maxWidth = constraints.maxWidth;
@@ -2276,6 +2279,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                                   ),
                                 );
                               },
+                            ),
                             ),
                             ),
                           ),

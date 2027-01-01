@@ -1,0 +1,27 @@
+name: Check (publishes nothing)
+on:
+  push:
+    branches: [ check-v0.54 ]
+permissions:
+  contents: write
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos --no-fatal-warnings
+        continue-on-error: true
+      - run: flutter test
+      - run: flutter build web --no-web-resources-cdn
+      - name: Keep the test build on a branch of its own
+        run: |
+          cd build/web
+          git init -q -b check-v0.54-build
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A && git commit -qm "Test build"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" check-v0.54-build
