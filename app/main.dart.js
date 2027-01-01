@@ -32429,7 +32429,7 @@ ati:function ati(){},
 atj:function atj(){},
 b2f(a,b){return A.dN(a,!1).kQ(A.aXW(!1,new A.ajQ(b),B.aF,null,B.cv,new A.ajR(),t.H))},
 aXr(a){var s=null,r=B.c.aU(a,"- "),q=A.b4y(A.el(A.bff(r?B.c.ce(a,2):a),s,s,s,s,s,s,s,s,s,s),B.mF,s)
-return new A.br(B.Se,r?A.cn(A.c([B.aJW,A.dK(q,1)],t.p),B.aE,B.x,B.G,0):q,s)},
+return new A.br(B.Se,r?A.cn(A.c([B.aJV,A.dK(q,1)],t.p),B.aE,B.x,B.G,0):q,s)},
 bff(a){var s,r,q,p=null,o=a.split("**"),n=A.c([],t.Ne)
 for(s=0;s<o.length;++s){r=o[s]
 q=(s&1)===1?B.aGo:p
@@ -115404,19 +115404,19 @@ p=s?B.o:B.bM
 o=t.p
 p=A.cn(A.c([q,B.rm,A.dK(A.aWI(B.ij,B.aCv,r,new A.aHL(m),s,B.o,new A.aP(p,1,B.y,-1)),1)],o),B.I,B.x,B.G,0)
 s=m.a.c
-i=A.bc(l,A.cU(A.c([B.aIY,B.dP,B.aJh,B.cM,p,B.cM,B.Rq,B.dQ,A.Y3(B.o,B.U,!0,m.gaDB(),B.aJ1,B.aK9,s.Q),A.Y3(B.o,B.U,!0,m.gaDz(),B.aKr,B.aIZ,s.as),A.Y3(B.o,B.U,!0,m.gaDo(),B.aK7,B.aJc,s.at),A.Y3(B.o,B.U,!0,m.gaDq(),B.aKe,B.aJR,s.ch)],o),B.aE,B.x,B.G,B.O),B.q,l,new A.bV(B.dw,l,k,i,l,l,B.W),l,l,B.fO,l)
+i=A.bc(l,A.cU(A.c([B.aIY,B.dP,B.aJh,B.cM,p,B.cM,B.Rq,B.dQ,A.Y3(B.o,B.U,!0,m.gaDB(),B.aJ1,B.aK8,s.Q),A.Y3(B.o,B.U,!0,m.gaDz(),B.aKq,B.aIZ,s.as),A.Y3(B.o,B.U,!0,m.gaDo(),B.aK6,B.aJc,s.at),A.Y3(B.o,B.U,!0,m.gaDq(),B.aKd,B.aJQ,s.ch)],o),B.aE,B.x,B.G,B.O),B.q,l,new A.bV(B.dw,l,k,i,l,l,B.W),l,l,B.fO,l)
 k=A.bt(12)
 s=A.im(B.bM,1)
-k=A.bc(l,A.cU(A.c([B.aJ_,B.dP,B.aKh,B.dQ,m.Ml("youtube","YouTube"),m.Ml("peertube","PeerTube"),m.Mm("odysee",u.W,"Odysee"),m.Ml("archive","Archive"),m.Mm("twitch","Popular live streams, your starred channels, and links","Twitch")],o),B.aE,B.x,B.G,B.O),B.q,l,new A.bV(B.dw,l,s,k,l,l,B.W),l,l,B.fO,l)
+k=A.bc(l,A.cU(A.c([B.aJ_,B.dP,B.aKg,B.dQ,m.Ml("youtube","YouTube"),m.Ml("peertube","PeerTube"),m.Mm("odysee",u.W,"Odysee"),m.Ml("archive","Archive"),m.Mm("twitch","Popular live streams, your starred channels, and links","Twitch")],o),B.aE,B.x,B.G,B.O),B.q,l,new A.bV(B.dw,l,s,k,l,l,B.W),l,l,B.fO,l)
 s=m.ano()
 p=A.bt(12)
 r=A.im(B.bM,1)
-q=A.c([B.aK2,B.dP,B.aJA,B.dO,B.aJ7,B.dQ],o)
+q=A.c([B.aK1,B.dP,B.aJA,B.dO,B.aJ7,B.dQ],o)
 if(h.length===0)q.push(B.aJr)
 else{n=A.P(h).h("S<1,pL>")
 n=A.M(new A.S(h,new A.aHM(m),n),n.h("a1.E"))
 q.push(A.Jm(B.d2,n,6,6))}q.push(B.dO)
-q.push(B.aKq)
+q.push(B.aKp)
 q.push(B.dQ)
 if(g.length===0)q.push(B.aJ8)
 else{n=A.P(g).h("S<1,pL>")
@@ -115426,11 +115426,11 @@ q.push(B.uP)
 q.push(B.cq)
 q.push(B.aJa)
 q.push(B.dQ)
-if(f.length===0)q.push(B.aK_)
+if(f.length===0)q.push(B.aJZ)
 else B.b.K(q,new A.S(f,new A.aHO(m),A.P(f).h("S<1,j>")))
 k=A.c([i,B.dO,k,B.dO,s,B.dO,A.bc(l,A.cU(q,B.aE,B.x,B.G,B.O),B.q,l,new A.bV(B.dw,l,r,p,l,l,B.W),l,l,B.fO,l),B.ro],o)
 k.push(B.ax4)
-k.push(B.OW)
+k.push(B.OY)
 k.push(B.et)
 return A.aXC(k,B.fO)},
 azW(){var s=this.c
@@ -115444,7 +115444,7 @@ L(a){var s=this,r=null,q=A.tP(r,r,r,r,r,r,r,r,r,r,r,r,r,r,r,B.dJ,B.dr),p=t.p,o=A
 n===$&&A.b()
 if(n.d===1&&s.a.c.gaaP().length!==0)o.push(A.eR(r,r,B.UL,r,r,s.gaof(),r,r,"Clear Watch History",r))
 o.push(B.l3)
-q=A.BU(A.c([A.xz(A.cn(o,B.I,B.x,B.aq,0),new A.kT(q)),B.mP],p),B.n,new A.If(B.Zq,n,B.o,B.o,B.ci,new A.aIg(s),r),0,B.mO,B.l,r,B.aJU)
+q=A.BU(A.c([A.xz(A.cn(o,B.I,B.x,B.aq,0),new A.kT(q)),B.mP],p),B.n,new A.If(B.Zq,n,B.o,B.o,B.ci,new A.aIg(s),r),0,B.mO,B.l,r,B.aJT)
 return A.uP(q,B.e5,s.e?B.k7:new A.Ih(n,A.c([s.YH(A.aZ(s.a.c.a,t.u),!1),s.YH(s.a.c.gaaP(),!0),s.ank()],p),r),r,r)}}
 A.aIi.prototype={
 $0(){var s=this.a
@@ -115464,7 +115464,7 @@ $0(){},
 $S:0}
 A.aIb.prototype={
 $1(a){var s=null,r=A.Iw(s,this.a,A.xI(s,new A.hf(4,A.bt(8),B.u),s,s,s,s,s,s,!0,s,s,s,s,s,s,B.e5,!0,s,s,s,s,s,s,s,s,s,s,s,s,s,B.LQ,"Paste exported Usher JSON backup here...",s,s,s,s,s,s,s,s,s,!0,!0,!1,s,s,s,s,s,s,s,s,s,s,s,s,s,s),s,8,!1,s,s,B.aET)
-return A.b0l(A.c([A.mv(B.aJn,new A.aI9(a),s),A.aeR(B.aKi,new A.aIa(a),A.px(s,s,B.o,s,s,s,s,s,s,B.n,s,s,s,s,s,s,s,s,s,s))],t.p),B.ca,r,B.aJV)},
+return A.b0l(A.c([A.mv(B.aJn,new A.aI9(a),s),A.aeR(B.aKh,new A.aIa(a),A.px(s,s,B.o,s,s,s,s,s,s,B.n,s,s,s,s,s,s,s,s,s,s))],t.p),B.ca,r,B.aJU)},
 $S:279}
 A.aI9.prototype={
 $0(){return A.dN(this.a,!1).iv(!1)},
@@ -115594,7 +115594,7 @@ $S:0}
 A.aHO.prototype={
 $1(a){var s=null,r=A.aU(a.b,1,B.at,s,s,B.aEZ,s,s),q=A.c([a.d.b.toUpperCase()],t.s),p=a.e
 if(p!=null&&p.length!==0)q.push(p)
-return A.QA(A.nC(!1,s,!0,s,!0,s,s,s,!0,s,B.UC,s,s,s,s,s,!1,s,s,s,s,A.aU(B.b.aH(q," \u2022 "),s,s,s,s,B.fp,s,s),s,r,A.mv(B.aK5,new A.aHH(this.a,a),s),s),s,B.ij,B.oa,s)},
+return A.QA(A.nC(!1,s,!0,s,!0,s,s,s,!0,s,B.UC,s,s,s,s,s,!1,s,s,s,s,A.aU(B.b.aH(q," \u2022 "),s,s,s,s,B.fp,s,s),s,r,A.mv(B.aK4,new A.aHH(this.a,a),s),s),s,B.ij,B.oa,s)},
 $S:725}
 A.aHH.prototype={
 $0(){return this.a.Gp(this.b)},
@@ -115642,7 +115642,7 @@ l=A.dK(A.aU("Usher Pro Capabilities",o,o,o,o,B.LV,o,o),1)
 r=B.o.cc(0.14)
 q=A.bt(6)
 p=A.im(B.o.cc(0.35),1)
-return A.uP(n,B.e5,A.aXC(A.c([m,B.rp,s,B.rp,A.cn(A.c([l,A.bc(o,A.aU("com.usherplayer.pro",o,o,o,o,B.aFA,o,o),B.q,o,new A.bV(r,o,p,q,o,o,B.W),o,o,B.kI,o)],k),B.I,B.x,B.G,0),B.et,B.aJt,B.cM,B.aMv,B.cq,B.aMw,B.cq,B.aMr,B.cq,B.aMt,B.cq,B.aMs,B.cq,B.aMu,B.rp,this.an5(a),B.dO,B.OX,B.cM],k),B.fP),o,o)},
+return A.uP(n,B.e5,A.aXC(A.c([m,B.rp,s,B.rp,A.cn(A.c([l,A.bc(o,A.aU("com.usherplayer.pro",o,o,o,o,B.aFA,o,o),B.q,o,new A.bV(r,o,p,q,o,o,B.W),o,o,B.kI,o)],k),B.I,B.x,B.G,0),B.et,B.aJt,B.cM,B.aMv,B.cq,B.aMw,B.cq,B.aMr,B.cq,B.aMt,B.cq,B.aMs,B.cq,B.aMu,B.rp,this.an5(a),B.dO,B.OW,B.cM],k),B.fP),o,o)},
 an5(a){var s=null,r=A.bt(12),q=A.im(B.bM,1),p=t.p
 return A.bc(s,A.cU(A.c([B.azT,B.dQ,B.aJB,B.dO,A.cn(A.c([A.dK(A.S2(B.UU,B.aJg,new A.atN(this,a),A.px(s,s,B.o,s,s,s,s,s,s,B.n,s,s,B.v0,s,new A.bT(A.bt(10),B.u),s,s,s,s,s)),1),B.rm,A.FI(B.Vc,B.aJv,new A.atO(this,a),A.hx(s,s,s,s,s,s,s,s,s,s,s,s,B.Sx,s,new A.bT(A.bt(10),B.u),B.k0,s,s,s,s))],p),B.I,B.x,B.G,0)],p),B.aE,B.x,B.G,B.O),B.q,s,new A.bV(B.ca,s,q,r,s,s,B.W),s,s,B.fP,s)}}
 A.atN.prototype={
@@ -115756,7 +115756,7 @@ r=s.f
 r.ab$=q
 r.Y$=0
 s.az()},
-L(a){var s,r,q,p,o,n,m=this,l=null,k=A.BU(l,B.n,l,0,l,B.l,l,B.aKv),j=t.PC
+L(a){var s,r,q,p,o,n,m=this,l=null,k=A.BU(l,B.n,l,0,l,B.l,l,B.aKu),j=t.PC
 j=A.M(new A.S(B.Zh,new A.aNT(m),j),j.h("a1.E"))
 j=A.Jm(B.d2,j,6,8)
 s=A.Iw(!1,m.d,A.xI(l,new A.hf(4,A.bt(8),B.u),l,l,l,l,l,l,!0,l,l,l,l,l,l,B.ca,!0,l,l,l,l,l,l,l,l,l,l,l,l,l,l,l,l,l,l,l,l,l,l,B.mG,"Instance Domain (e.g. peertube.fr)",!0,!0,!1,l,l,l,l,l,l,l,l,l,l,l,l,l,l),B.LD,1,!1,l,l,B.jI)
@@ -115767,7 +115767,7 @@ q=A.Iw(l,m.f,A.xI(l,new A.hf(4,p,B.u),l,l,l,l,l,l,!0,l,l,l,l,l,l,B.ca,!0,l,l,l,l
 p=m.x?l:m.gau5()
 o=A.px(l,l,B.o,l,l,l,l,l,l,B.n,l,l,l,l,new A.bT(A.bt(8),B.u),l,l,l,l,l)
 n=t.p
-o=A.c([B.aJS,B.dQ,B.aJC,B.cM,j,B.dO,s,B.cM,r,B.cM,q,B.ro,A.dl(A.aeR(m.x?B.aCz:B.aJO,p,o),48,l)],n)
+o=A.c([B.aJR,B.dQ,B.aJC,B.cM,j,B.dO,s,B.cM,r,B.cM,q,B.ro,A.dl(A.aeR(m.x?B.aCz:B.aJN,p,o),48,l)],n)
 if(m.z!=null){j=m.Q?B.fc.cc(0.15):B.Fb.cc(0.12)
 s=A.bt(8)
 r=m.z
@@ -115777,7 +115777,7 @@ o.push(B.uP)
 o.push(B.cM)
 o.push(B.aJ2)
 o.push(B.et)
-if(m.w)o.push(B.OY)
+if(m.w)o.push(B.OX)
 else if(J.dS(m.r))o.push(B.ax5)
 else B.b.K(o,J.dT(m.r,new A.aNW(m),t.l7))
 return A.uP(k,B.e5,A.aXC(o,B.fP),l,l)}}
@@ -116496,7 +116496,7 @@ return A.q($async$oU,r)},
 YE(){var s,r=null
 if(this.CW)s=B.azS
 else{s=B.o.cc(0.65)
-s=A.FI(B.Vd,B.aKc,this.gaxH(),A.hx(r,r,B.dw,r,r,r,r,r,r,r,r,r,B.SL,r,new A.bT(A.bt(999),B.u),new A.aP(s,1,B.y,-1),r,r,r,r))}return new A.br(B.SE,A.dt(s,r,r),r)},
+s=A.FI(B.Vd,B.aKb,this.gaxH(),A.hx(r,r,B.dw,r,r,r,r,r,r,r,r,r,B.SL,r,new A.bT(A.bt(999),B.u),new A.aP(s,1,B.y,-1),r,r,r,r))}return new A.br(B.SE,A.dt(s,r,r),r)},
 aDf(a){if(this.ry===a)return
 this.aDZ(a)},
 zJ(a){return this.aF9(a)},
@@ -116547,7 +116547,7 @@ if(a==null)return null
 s=new A.ch(Date.now(),0,!1).fR().fz(a.fR()).a
 if(s<0||B.h.aZ(s,6e7)<1)return"Just now"
 r=B.h.aZ(s,6e7)
-if(r<60)return""+r+"m ago"
+if(r<60)return""+r+" min ago"
 r=B.h.aZ(s,36e8)
 if(r<24)return""+r+"h ago"
 s=B.h.aZ(s,864e8)
@@ -116698,7 +116698,7 @@ if(!i.uS(i.ry)){i.ry="all"
 $.af.p4$.push(new A.aPH(i))}else if(J.rK(i.f,new A.aPI(i)))$.af.p4$.push(new A.aPJ(i))
 f=i.gaBL()
 n=t.p
-m=A.BU(A.c([A.eR(h,h,B.V2,h,h,f,h,h,"Refresh suggestions",h),B.l3,B.mP],n),B.n,h,0,B.mO,B.l,h,B.aJT)
+m=A.BU(A.c([A.eR(h,h,B.V2,h,h,f,h,h,"Refresh suggestions",h),B.l3,B.mP],n),B.n,h,0,B.mO,B.l,h,B.aJS)
 l=i.e
 k=l.a.a.length!==0?A.eR(h,h,B.V8,h,h,new A.aPK(i),h,h,h,h):h
 k=A.cn(A.c([A.dK(A.Iw(h,l,A.xI(h,new A.hf(4,A.bt(10),B.u),h,B.Sn,h,h,h,h,!0,h,h,h,h,h,h,B.ca,!0,h,h,h,h,h,h,h,h,h,h,h,h,h,B.LH,'Search videos (use "quotes" for exact phrase)...',h,h,h,h,h,h,h,h,h,!0,!0,!1,h,B.UH,h,h,h,h,h,h,k,h,h,h,h,h),h,1,!1,new A.aPL(i),new A.aPM(i),B.LS),1),B.bE,A.aeR(B.aJF,new A.aPN(i),A.px(h,h,B.o,h,h,h,h,h,h,B.n,h,h,B.Sy,h,new A.bT(A.bt(10),B.u),h,h,h,h,h))],n),B.I,B.x,B.G,0)
@@ -116771,7 +116771,7 @@ if(a)b.push(new A.hv(1,B.cw,A.aU(g,1,B.at,a5,a5,B.jH,a5,a5),a5))
 if(p!=null)b.push(A.aU(a?" \u2022 "+p:p,1,a5,a5,a5,B.LG,a5,a5))
 if(o!=null){a=B.o.cc(0.16)
 a1=A.bt(999)
-B.b.K(b,A.c([B.bE,A.dM(a5,A.bc(a5,B.aKl,B.q,a5,new A.bV(a,a5,A.im(B.o.cc(0.8),0.9),a1,a5,a5,B.W),a5,a5,B.SX,a5),B.P,!1,a5,a5,a5,a5,a5,a5,a5,a5,a5,a5,a5,a5,a5,a5,a5,a5,a5,new A.aOq(a4,o),a5,a5,a5,a5,a5,a5,!1,B.ar)],a0))}k=A.c([k,B.dP,A.cn(b,B.I,B.x,B.G,0)],a0)
+B.b.K(b,A.c([B.bE,A.dM(a5,A.bc(a5,B.aKk,B.q,a5,new A.bV(a,a5,A.im(B.o.cc(0.8),0.9),a1,a5,a5,B.W),a5,a5,B.SX,a5),B.P,!1,a5,a5,a5,a5,a5,a5,a5,a5,a5,a5,a5,a5,a5,a5,a5,a5,a5,new A.aOq(a4,o),a5,a5,a5,a5,a5,a5,!1,B.ar)],a0))}k=A.c([k,B.dP,A.cn(b,B.I,B.x,B.G,0)],a0)
 if(f!=null)B.b.K(k,A.c([B.Lc,A.aU(f,1,B.at,a5,a5,B.aHV,a5,a5)],a0))
 k=A.dK(A.cU(k,B.aE,B.x,B.G,B.O),1)
 b=m?"Remove bookmark":"Save to Library"
@@ -118972,7 +118972,7 @@ amU(){var s=this.y
 s===$&&A.b()
 return new A.br(B.Su,A.hp(s,new A.aRl(this),null),null)},
 ann(){var s,r=this,q=null,p=A.bt(8),o=A.im(B.o.cc(0.5),1),n=A.c([A.aU(r.gaEf(),q,q,q,q,B.LT,B.bk,q)],t.p)
-if(r.gOz())n.push(A.mv(B.aK3,new A.aRy(r),q))
+if(r.gOz())n.push(A.mv(B.aK2,new A.aRy(r),q))
 s=A.bc(q,A.DS(B.Q,A.cn(n,B.I,B.x,B.aq,0),B.fy),B.q,q,new A.bV(B.Po,q,o,p,q,q,B.W),q,B.Si,B.St,q)
 return new A.dI(B.e_,q,q,r.gOz()?s:new A.f8(!0,s,q),q)},
 anj(){var s,r,q,p,o,n,m,l,k,j,i,h,g,f=this,e=null,d="Content Blocked by Provider",c=f.p2,b=new A.aRx(f,c),a=f.ok
@@ -118983,7 +118983,7 @@ if(s==null)s="This video could not start inside Usher. Tap Open in Browser to wa
 r=f.p1?e:new A.aRp(f)
 return A.nT(a,s,new A.aRq(f),e,r,b)}if(f.id)return A.bc(B.Q,B.nu,B.q,B.n,e,e,e,e,e)
 q=f.Q
-if(q==null)return A.bc(B.Q,B.aKk,B.q,B.n,e,e,e,B.SO,e)
+if(q==null)return A.bc(B.Q,B.aKj,B.q,B.n,e,e,e,B.SO,e)
 if(!f.w){b=f.db
 a=b==null?e:B.c.q(b).length!==0
 if(a===!0){b.toString
@@ -119021,7 +119021,7 @@ s=s===!0}}if(s){a=q.e
 s=q.f
 a.toString
 s.toString
-return new A.G6(a,s,q.b,f.R8,b,new A.dg("odysee_"+A.u(a)+"_"+A.u(s)+"_"+c,t.kK))}if(a===B.bq&&q.c.length!==0){if(f.ga1K())return A.bc(B.Q,A.HE(A.cU(A.c([B.Ve,B.et,B.aKb,B.dP,B.aK6,B.cM,A.S2(B.Uv,B.aKw,new A.aRr(f,q),A.px(e,e,B.o,e,e,e,e,e,e,B.n,e,e,B.v3,e,new A.bT(A.bt(10),B.u),e,e,e,e,e))],t.p),B.I,B.x,B.aq,B.O),e,B.P,B.SM,e,B.am),B.q,B.n,e,1/0,e,e,1/0)
+return new A.G6(a,s,q.b,f.R8,b,new A.dg("odysee_"+A.u(a)+"_"+A.u(s)+"_"+c,t.kK))}if(a===B.bq&&q.c.length!==0){if(f.ga1K())return A.bc(B.Q,A.HE(A.cU(A.c([B.Ve,B.et,B.aKa,B.dP,B.aK5,B.cM,A.S2(B.Uv,B.aKw,new A.aRr(f,q),A.px(e,e,B.o,e,e,e,e,e,e,B.n,e,e,B.v3,e,new A.bT(A.bt(10),B.u),e,e,e,e,e))],t.p),B.I,B.x,B.aq,B.O),e,B.P,B.SM,e,B.am),B.q,B.n,e,1/0,e,e,1/0)
 a=q.r
 s=a==null
 r=s?B.dn:a
@@ -119934,7 +119934,7 @@ a2=q.Q
 if(a2!=null){a2=q.k2?B.o.cc(0.16):B.B
 a5=q.k2?B.o:B.bv
 a5=A.hx(f,f,a2,f,f,f,f,f,f,f,f,f,B.eM,f,new A.bT(A.bt(8),B.u),new A.aP(a5,1,B.y,-1),f,B.dJ,f,B.dr)
-a2=A.c([new A.hv(1,B.cw,new A.dI(B.e0,1,f,A.DS(B.e0,A.cn(A.c([A.k6(A.aU("\ud83d\udc4d More My Kind",f,f,f,f,A.ex(f,f,q.k2?B.o:B.J,f,f,f,f,f,f,f,f,12,f,f,B.bx,f,f,!0,f,f,f,f,f,f,f,f),f,f),q.gaui(),a5),B.bE,A.k6(B.aJX,q.gath(),A.hx(f,f,f,f,f,f,f,f,f,f,f,f,B.eM,f,new A.bT(A.bt(8),B.u),B.k0,f,B.dJ,f,B.dr)),B.bE,A.k6(B.aJx,q.gaux(),A.hx(f,f,f,f,f,f,f,f,f,f,f,f,B.eM,f,new A.bT(A.bt(8),B.u),B.k0,f,B.dJ,f,B.dr))],p),B.I,B.x,B.aq,0),B.fy),f),f)],p)
+a2=A.c([new A.hv(1,B.cw,new A.dI(B.e0,1,f,A.DS(B.e0,A.cn(A.c([A.k6(A.aU("\ud83d\udc4d More My Kind",f,f,f,f,A.ex(f,f,q.k2?B.o:B.J,f,f,f,f,f,f,f,f,12,f,f,B.bx,f,f,!0,f,f,f,f,f,f,f,f),f,f),q.gaui(),a5),B.bE,A.k6(B.aJW,q.gath(),A.hx(f,f,f,f,f,f,f,f,f,f,f,f,B.eM,f,new A.bT(A.bt(8),B.u),B.k0,f,B.dJ,f,B.dr)),B.bE,A.k6(B.aJx,q.gaux(),A.hx(f,f,f,f,f,f,f,f,f,f,f,f,B.eM,f,new A.bT(A.bt(8),B.u),B.k0,f,B.dJ,f,B.dr))],p),B.I,B.x,B.aq,0),B.fy),f),f)],p)
 if(q.gPN()!=null)B.b.K(a2,A.c([B.bE,q.anm(r)],p))
 B.b.K(a,A.c([B.cq,A.cn(a2,B.I,B.x,B.G,0)],p))}o.push(A.dK(A.HE(A.cU(a,B.bD,B.x,B.G,B.O),f,B.P,B.fN,f,B.am),1))}return A.cU(o,B.bD,B.x,B.G,B.O)},
 $S:746}
@@ -120311,7 +120311,7 @@ $S:0}
 A.aVT.prototype={
 $1(a){var s=null,r=this.b
 r=A.aU(this.a?r+"\n\nThis is a guess, not proof. Usher does not look at the picture or the sound.":r,s,s,s,s,B.aIn,s,s)
-return A.b0l(A.c([A.mv(B.aKu,new A.aVS(a),s)],t.p),B.dw,r,B.aJH)},
+return A.b0l(A.c([A.mv(B.aKt,new A.aVS(a),s)],t.p),B.dw,r,B.aJH)},
 $S:279}
 A.aVS.prototype={
 $0(){return A.dN(this.a,!1).fh()},
@@ -120320,7 +120320,7 @@ A.Do.prototype={
 N(){return"DontLikeChoice."+this.b}}
 A.aW_.prototype={
 $1(a){var s=null
-return A.iL(!0,new A.br(B.SD,A.cU(A.c([A.dt(A.bc(s,s,B.q,s,new A.bV(B.bv,s,s,A.bt(999),s,s,B.W),4,B.uZ,s,36),s,s),B.aKd,B.cq,A.he(!1,B.Z,!0,A.bt(12),A.nC(!1,s,s,s,!0,s,s,s,!0,s,B.V6,s,s,s,s,new A.aVX(a),!1,s,s,s,s,B.aJQ,s,B.aJP,s,s),B.bu,B.ij,0,s,s,s,s,s,B.cJ),B.et,A.he(!1,B.Z,!0,A.bt(12),A.nC(!1,s,s,s,!0,s,s,s,!0,s,B.Vf,s,s,s,s,new A.aVY(a),!1,s,s,s,s,A.aU(this.a,2,B.at,s,s,B.mE,s,s),s,B.aJ6,s,s),B.bu,B.ij,0,s,s,s,s,s,B.cJ),B.dQ,A.mv(B.aJN,new A.aVZ(a),s)],t.p),B.bD,B.x,B.aq,B.O),s),!1,B.U,!1)},
+return A.iL(!0,new A.br(B.SD,A.cU(A.c([A.dt(A.bc(s,s,B.q,s,new A.bV(B.bv,s,s,A.bt(999),s,s,B.W),4,B.uZ,s,36),s,s),B.aKc,B.cq,A.he(!1,B.Z,!0,A.bt(12),A.nC(!1,s,s,s,!0,s,s,s,!0,s,B.V6,s,s,s,s,new A.aVX(a),!1,s,s,s,s,B.aJP,s,B.aJO,s,s),B.bu,B.ij,0,s,s,s,s,s,B.cJ),B.et,A.he(!1,B.Z,!0,A.bt(12),A.nC(!1,s,s,s,!0,s,s,s,!0,s,B.Vf,s,s,s,s,new A.aVY(a),!1,s,s,s,s,A.aU(this.a,2,B.at,s,s,B.mE,s,s),s,B.aJ6,s,s),B.bu,B.ij,0,s,s,s,s,s,B.cJ),B.dQ,A.mv(B.aJM,new A.aVZ(a),s)],t.p),B.bD,B.x,B.aq,B.O),s),!1,B.U,!1)},
 $S:751}
 A.aVX.prototype={
 $0(){return A.dN(this.a,!1).iv(B.o7)},
@@ -120981,12 +120981,12 @@ s=A.aU(s,l,l,l,l,B.rD,B.bk,l)
 q=A.aU(m.e,4,B.at,l,l,B.aF8,B.bk,l)
 p=t.p
 o=A.c([],p)
-if(m.w!=null)o.push(A.aeR(B.aK8,new A.at9(m,a),A.px(l,l,B.o,l,l,l,l,l,l,B.n,l,l,B.v2,l,l,l,l,l,l,l)))
+if(m.w!=null)o.push(A.aeR(B.aK7,new A.at9(m,a),A.px(l,l,B.o,l,l,l,l,l,l,B.n,l,l,B.v2,l,l,l,l,l,l,l)))
 o.push(A.FI(B.V0,B.aJf,new A.ata(m,a),A.hx(l,l,l,l,l,l,l,l,l,l,l,l,B.Sj,l,l,B.Ng,l,l,l,l)))
 n=m.f
 if(n!=null)o.push(new A.Ir(!0,n,l,l,l,l,B.q,l,!1,l,!0,l,new A.a6N(B.aJz,B.UF,l,l,l),l))
 n=m.r
-if(n!=null)o.push(A.mv(B.aKt,n,l))
+if(n!=null)o.push(A.mv(B.aKs,n,l))
 return A.bc(B.Q,A.HE(A.cU(A.c([r,B.dQ,s,B.dP,q,B.cq,A.Jm(B.Mc,o,6,8)],p),B.I,B.f_,B.aq,B.O),l,B.P,B.SC,l,B.am),B.q,B.PV,l,1/0,l,l,1/0)}}
 A.at8.prototype={
 $1(a){var s=this.a
@@ -126319,15 +126319,15 @@ B.nu=new A.j6(null,null,null,null,null,B.o,null,null,null,null)
 B.OV=new A.h9(B.Q,null,null,B.nu,null)
 B.e6=new A.K(0.3843137254901961,1,1,1,B.i)
 B.LN=new A.A(!0,B.e6,null,null,null,null,11.5,null,null,0.3,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null)
-B.aJM=new A.aL("Usher Web v0.51 (from app v1.0.4.16) \u2022 Apache 2.0",null,B.LN,null,null,null,null,null,null,null)
-B.OW=new A.h9(B.Q,null,null,B.aJM,null)
 B.aJE=new A.aL("Usher Free v1.0.4.18 (CC 0.0.3) \u2022 com.usherplayer",null,B.LN,null,null,null,null,null,null,null)
-B.OX=new A.h9(B.Q,null,null,B.aJE,null)
+B.OW=new A.h9(B.Q,null,null,B.aJE,null)
 B.tQ=new A.j6(null,null,null,null,null,null,null,null,null,null)
 B.k7=new A.h9(B.Q,null,null,B.tQ,null)
 B.fP=new A.a9(16,16,16,16)
 B.ax6=new A.br(B.fP,B.tQ,null)
-B.OY=new A.h9(B.Q,null,null,B.ax6,null)
+B.OX=new A.h9(B.Q,null,null,B.ax6,null)
+B.aKv=new A.aL("Usher Web v0.52 (from app v1.0.4.16) \u2022 Apache 2.0",null,B.LN,null,null,null,null,null,null,null)
+B.OY=new A.h9(B.Q,null,null,B.aKv,null)
 B.TC=new A.aV(57911,"MaterialIcons",null,!1)
 B.l=new A.K(1,1,1,1,B.i)
 B.V_=new A.bW(B.TC,42,B.l,null,null)
@@ -126874,11 +126874,11 @@ B.oM=new A.tp(!1,!1,!1,!0)
 B.ve=new A.tq(!1,!1,!1,!1)
 B.vf=new A.tq(!1,!1,!1,!0)
 B.aHD=new A.A(!0,B.o,null,null,null,null,11.5,B.aI,null,0.7,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null)
-B.aJZ=new A.aL("USHER PREMIER VISION",null,B.aHD,null,null,null,null,null,null,null)
+B.aJY=new A.aL("USHER PREMIER VISION",null,B.aHD,null,null,null,null,null,null,null)
 B.aCD=new A.cZ(null,2,null,null)
 B.aI4=new A.A(!0,B.l,null,null,null,null,16.5,B.aI,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null)
 B.aJI=new A.aL("Open-Core Architecture",null,B.aI4,null,null,null,null,null,null,null)
-B.Y3=s([B.aJZ,B.aCD,B.aJI],t.p)
+B.Y3=s([B.aJY,B.aCD,B.aJI],t.p)
 B.Qz=new A.po(B.am,B.x,B.G,B.aE,null,B.O,null,0,B.Y3,null)
 B.Ta=new A.lV(1,B.ec,B.Qz,null)
 B.Tb=new A.DO(null,null,null,null,null,null,null,null,null,null,null,null,null)
@@ -130706,15 +130706,15 @@ B.LT=new A.A(!0,B.o,null,null,null,null,12.5,null,null,null,null,null,null,null,
 B.aJj=new A.aL("Your history and preferences are saved in this browser only. Refreshing keeps them. Clearing the browser's data erases them, so export a backup from time to time.",null,B.LT,B.bk,null,null,null,null,null,null)
 B.ax4=new A.br(B.v_,B.aJj,null)
 B.LH=new A.A(!0,B.e6,null,null,null,null,13,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null)
-B.aKs=new A.aL("No PeerTube servers connected yet.",null,B.LH,null,null,null,null,null,null,null)
-B.ax5=new A.br(B.v0,B.aKs,null)
+B.aKr=new A.aL("No PeerTube servers connected yet.",null,B.LH,null,null,null,null,null,null,null)
+B.ax5=new A.br(B.v0,B.aKr,null)
 B.SS=new A.a9(4,4,4,14)
 B.Rs=new A.tg(null,null,B.bv,null)
 B.vg=new A.lV(1,B.ec,B.Rs,null)
 B.Sh=new A.a9(10,0,10,0)
 B.aIi=new A.A(!0,B.J,null,null,null,null,12.5,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null)
-B.aKo=new A.aL("You are up to date with your favorites",null,B.aIi,null,null,null,null,null,null,null)
-B.ax7=new A.br(B.Sh,B.aKo,null)
+B.aKn=new A.aL("You are up to date with your favorites",null,B.aIi,null,null,null,null,null,null,null)
+B.ax7=new A.br(B.Sh,B.aKn,null)
 B.a_7=s([B.vg,B.ax7,B.vg],t.p)
 B.azR=new A.mj(B.aH,B.x,B.G,B.I,null,B.O,null,0,B.a_7,null)
 B.G1=new A.br(B.SS,B.azR,null)
@@ -130831,14 +130831,14 @@ B.aGG=new A.A(!0,B.hd,null,null,null,null,12,null,null,null,null,null,null,null,
 B.aJ5=new A.aL("\u2022",null,B.aGG,null,null,null,null,null,null,null)
 B.jE=new A.va(1)
 B.aGI=new A.A(!0,B.hd,null,null,null,null,11.5,B.bx,null,null,null,null,null,null,null,null,null,B.jE,B.hd,null,null,null,null,null,null,null)
-B.aKm=new A.aL("Why?",null,B.aGI,null,null,null,null,null,null,null)
+B.aKl=new A.aL("Why?",null,B.aGI,null,null,null,null,null,null,null)
 B.aCu=new A.cZ(3,null,null,null)
 B.Uc=new A.aV(983092,"MaterialIcons",null,!0)
 B.Va=new A.bW(B.Uc,13,B.hd,null,null)
-B.Yo=s([B.aJu,B.bE,B.aJ5,B.bE,B.aKm,B.aCu,B.Va],t.p)
+B.Yo=s([B.aJu,B.bE,B.aJ5,B.bE,B.aKl,B.aCu,B.Va],t.p)
 B.azO=new A.mj(B.aH,B.x,B.aq,B.I,null,B.O,null,0,B.Yo,null)
-B.aK1=new A.aL("Premier",null,null,null,null,null,null,null,null,null)
-B.Ye=s([B.vT,B.bE,B.aK1],t.p)
+B.aK0=new A.aL("Premier",null,null,null,null,null,null,null,null,null)
+B.Ye=s([B.vT,B.bE,B.aK0],t.p)
 B.azQ=new A.mj(B.aH,B.x,B.G,B.I,null,B.O,null,0,B.Ye,null)
 B.P1=new A.j6(2.2,null,null,null,null,B.o,null,null,null,null)
 B.aCx=new A.cZ(18,18,B.P1,null)
@@ -131197,15 +131197,15 @@ B.Lb=new A.cZ(12,null,null,null)
 B.aCs=new A.cZ(16,null,null,null)
 B.aCt=new A.cZ(24,null,null,null)
 B.bT=new A.cZ(6,null,null,null)
-B.aKf=new A.aL("Player",null,null,B.bk,null,null,null,null,null,null)
-B.aCv=new A.cZ(1/0,null,B.aKf,null)
+B.aKe=new A.aL("Player",null,null,B.bk,null,null,null,null,null,null)
+B.aCv=new A.cZ(1/0,null,B.aKe,null)
 B.tP=new A.j6(2,null,null,null,null,B.o,null,null,null,null)
 B.aCw=new A.cZ(16,16,B.tP,null)
 B.aCy=new A.cZ(14,14,B.tP,null)
 B.P0=new A.j6(2,null,null,null,null,B.n,null,null,null,null)
 B.aCz=new A.cZ(20,20,B.P0,null)
-B.aJY=new A.aL("Feed",null,null,B.bk,null,null,null,null,null,null)
-B.aCA=new A.cZ(1/0,null,B.aJY,null)
+B.aJX=new A.aL("Feed",null,null,B.bk,null,null,null,null,null,null)
+B.aCA=new A.cZ(1/0,null,B.aJX,null)
 B.cM=new A.cZ(null,12,null,null)
 B.dO=new A.cZ(null,14,null,null)
 B.ro=new A.cZ(null,16,null,null)
@@ -131231,30 +131231,30 @@ B.aCO=new A.le(3,"hide")
 B.aOR=new A.le(4,"remove")
 B.aCP=new A.le(5,"timeout")
 B.aCQ=new A.zc(null,null,null,null,null,null,null,null,null,null,null,null,null,null)
-B.aKp=new A.aL("GitHub repository URL copied to clipboard.",null,null,null,null,null,null,null,null,null)
-B.aCR=new A.fZ(B.aKp,null,null,null,null,null,null,null,null,null,null,null,null,B.c_,!1,null,null,null,B.v,null)
-B.aK0=new A.aL(u.W,null,null,null,null,null,null,null,null,null)
-B.aCS=new A.fZ(B.aK0,null,null,null,null,null,null,null,null,null,null,null,null,B.bw,!1,null,null,null,B.v,null)
-B.aKn=new A.aL("Hidden \u2014 we'll suggest less like this",null,null,null,null,null,null,null,null,null)
-B.Ld=new A.fZ(B.aKn,null,null,null,null,null,null,null,null,null,null,null,null,B.bf,!1,null,null,null,B.v,null)
-B.aK4=new A.aL("Library JSON backup copied to clipboard.",null,null,null,null,null,null,null,null,null)
-B.aCT=new A.fZ(B.aK4,null,null,null,null,null,null,null,null,null,null,null,null,B.c_,!1,null,null,null,B.v,null)
+B.aKo=new A.aL("GitHub repository URL copied to clipboard.",null,null,null,null,null,null,null,null,null)
+B.aCR=new A.fZ(B.aKo,null,null,null,null,null,null,null,null,null,null,null,null,B.c_,!1,null,null,null,B.v,null)
+B.aK_=new A.aL(u.W,null,null,null,null,null,null,null,null,null)
+B.aCS=new A.fZ(B.aK_,null,null,null,null,null,null,null,null,null,null,null,null,B.bw,!1,null,null,null,B.v,null)
+B.aKm=new A.aL("Hidden \u2014 we'll suggest less like this",null,null,null,null,null,null,null,null,null)
+B.Ld=new A.fZ(B.aKm,null,null,null,null,null,null,null,null,null,null,null,null,B.bf,!1,null,null,null,B.v,null)
+B.aK3=new A.aL("Library JSON backup copied to clipboard.",null,null,null,null,null,null,null,null,null)
+B.aCT=new A.fZ(B.aK3,null,null,null,null,null,null,null,null,null,null,null,null,B.c_,!1,null,null,null,B.v,null)
 B.aJo=new A.aL("Could not identify a channel for this video link.",null,null,null,null,null,null,null,null,null)
 B.aCU=new A.fZ(B.aJo,null,null,null,null,null,null,null,null,null,null,null,null,B.d9,!1,null,null,null,B.v,null)
-B.aKa=new A.aL("Link copied. Paste it in a message to share this video.",null,null,null,null,null,null,null,null,null)
-B.aCV=new A.fZ(B.aKa,null,null,null,null,null,null,null,null,null,null,null,null,B.d9,!1,null,null,null,B.v,null)
+B.aK9=new A.aL("Link copied. Paste it in a message to share this video.",null,null,null,null,null,null,null,null,null)
+B.aCV=new A.fZ(B.aK9,null,null,null,null,null,null,null,null,null,null,null,null,B.d9,!1,null,null,null,B.v,null)
 B.aJD=new A.aL("Channel blocked",null,null,null,null,null,null,null,null,null)
 B.Le=new A.fZ(B.aJD,null,null,null,null,null,null,null,null,null,null,null,null,B.bf,!1,null,null,null,B.v,null)
-B.aKj=new A.aL("Source Health copied",null,null,null,null,null,null,null,null,null)
-B.aCW=new A.fZ(B.aKj,null,null,null,null,null,null,null,null,null,null,null,null,B.c_,!1,null,null,null,B.v,null)
+B.aKi=new A.aL("Source Health copied",null,null,null,null,null,null,null,null,null)
+B.aCW=new A.fZ(B.aKi,null,null,null,null,null,null,null,null,null,null,null,null,B.c_,!1,null,null,null,B.v,null)
 B.aJw=new A.aL("Watch history cleared.",null,null,null,null,null,null,null,null,null)
 B.aCX=new A.fZ(B.aJw,null,null,null,null,null,null,null,null,null,null,null,null,B.c_,!1,null,null,null,B.v,null)
 B.aJl=new A.aL("Library backup imported.",null,null,null,null,null,null,null,null,null)
 B.aCY=new A.fZ(B.aJl,null,null,null,null,null,null,null,null,null,null,null,null,B.c_,!1,null,null,null,B.v,null)
 B.aJm=new A.aL("Picture-in-Picture is not available on this device.",null,null,null,null,null,null,null,null,null)
 B.aCZ=new A.fZ(B.aJm,null,null,null,null,null,null,null,null,null,null,null,null,B.bf,!1,null,null,null,B.v,null)
-B.aKg=new A.aL("Could not load more results. Try again.",null,null,null,null,null,null,null,null,null)
-B.mw=new A.fZ(B.aKg,null,null,null,null,null,null,null,null,null,null,null,null,B.bf,!1,null,null,null,B.v,null)
+B.aKf=new A.aL("Could not load more results. Try again.",null,null,null,null,null,null,null,null,null)
+B.mw=new A.fZ(B.aKf,null,null,null,null,null,null,null,null,null,null,null,null,B.bf,!1,null,null,null,B.v,null)
 B.Lf=new A.HV(0,"permissive")
 B.aD_=new A.HV(1,"normal")
 B.aD0=new A.HV(2,"forced")
@@ -131723,49 +131723,49 @@ B.aJK=new A.aL("Share",null,B.rB,null,null,null,null,null,null,null)
 B.aFj=new A.A(!0,B.n,null,null,null,null,11,B.eP,null,0.3,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null)
 B.aJL=new A.aL("\u2605 Favorite",null,B.aFj,null,null,null,null,null,null,null)
 B.aEN=new A.A(!0,B.c9,null,null,null,null,13.5,B.bx,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null)
-B.aJN=new A.aL("Cancel",null,B.aEN,null,null,null,null,null,null,null)
-B.aJO=new A.aL("Connect Server",null,B.LK,null,null,null,null,null,null,null)
-B.aJP=new A.aL("Less Like This",null,B.LM,null,null,null,null,null,null,null)
-B.aJQ=new A.aL("Hide this video and suggest fewer like it",null,B.mE,null,null,null,null,null,null,null)
-B.aJR=new A.aL("Auto-Seed Buzz Topics (Cold Start)",null,B.jJ,null,null,null,null,null,null,null)
-B.aJS=new A.aL("Connect a Federated PeerTube Account",null,B.LV,null,null,null,null,null,null,null)
-B.aJT=new A.aL("Discover & Feed",null,null,null,null,null,null,null,null,null)
-B.aJU=new A.aL("Local Library",null,null,null,null,null,null,null,null,null)
-B.aJV=new A.aL("Import Library JSON",null,B.jI,null,null,null,null,null,null,null)
-B.aJW=new A.aL("\u2022  ",null,B.mF,null,null,null,null,null,null,null)
-B.aJX=new A.aL("\ud83d\udc4e Don't Like",null,B.rB,null,null,null,null,null,null,null)
-B.aK_=new A.aL("No blocked channels.",null,B.rz,null,null,null,null,null,null,null)
+B.aJM=new A.aL("Cancel",null,B.aEN,null,null,null,null,null,null,null)
+B.aJN=new A.aL("Connect Server",null,B.LK,null,null,null,null,null,null,null)
+B.aJO=new A.aL("Less Like This",null,B.LM,null,null,null,null,null,null,null)
+B.aJP=new A.aL("Hide this video and suggest fewer like it",null,B.mE,null,null,null,null,null,null,null)
+B.aJQ=new A.aL("Auto-Seed Buzz Topics (Cold Start)",null,B.jJ,null,null,null,null,null,null,null)
+B.aJR=new A.aL("Connect a Federated PeerTube Account",null,B.LV,null,null,null,null,null,null,null)
+B.aJS=new A.aL("Discover & Feed",null,null,null,null,null,null,null,null,null)
+B.aJT=new A.aL("Local Library",null,null,null,null,null,null,null,null,null)
+B.aJU=new A.aL("Import Library JSON",null,B.jI,null,null,null,null,null,null,null)
+B.aJV=new A.aL("\u2022  ",null,B.mF,null,null,null,null,null,null,null)
+B.aJW=new A.aL("\ud83d\udc4e Don't Like",null,B.rB,null,null,null,null,null,null,null)
+B.aJZ=new A.aL("No blocked channels.",null,B.rz,null,null,null,null,null,null,null)
 B.LW=new A.aL("Not today. It may come back another day.",null,null,null,null,null,null,null,null,null)
-B.aK2=new A.aL("Taste & Blocked Channels",null,B.mH,null,null,null,null,null,null,null)
+B.aK1=new A.aL("Taste & Blocked Channels",null,B.mH,null,null,null,null,null,null,null)
 B.aGg=new A.A(!0,B.l,null,null,null,null,12.5,null,null,null,null,null,null,null,null,null,null,B.jE,null,null,null,null,null,null,null,null)
-B.aK3=new A.aL("Open in Browser",null,B.aGg,null,null,null,null,null,null,null)
+B.aK2=new A.aL("Open in Browser",null,B.aGg,null,null,null,null,null,null,null)
 B.aG6=new A.A(!0,B.o,null,null,null,null,null,B.aI,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null)
-B.aK5=new A.aL("Unblock",null,B.aG6,null,null,null,null,null,null,null)
+B.aK4=new A.aL("Unblock",null,B.aG6,null,null,null,null,null,null,null)
 B.aDZ=new A.A(!0,B.J,null,null,null,null,12,null,null,null,null,null,1.35,null,null,null,null,null,null,null,null,null,null,null,null,null)
-B.aK6=new A.aL("Tap below to turn Twitch on and play this link inside Usher.",null,B.aDZ,B.bk,null,null,null,null,null,null)
-B.aK7=new A.aL("Pre-load captions in your device language when available (YouTube, Internet Archive, PeerTube & direct streams).",null,B.fp,null,null,null,null,null,null,null)
+B.aK5=new A.aL("Tap below to turn Twitch on and play this link inside Usher.",null,B.aDZ,B.bk,null,null,null,null,null,null)
+B.aK6=new A.aL("Pre-load captions in your device language when available (YouTube, Internet Archive, PeerTube & direct streams).",null,B.fp,null,null,null,null,null,null,null)
 B.aIw=new A.A(!0,null,null,null,null,null,12,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null)
-B.aK8=new A.aL("Keep waiting",null,B.aIw,null,null,null,null,null,null,null)
-B.aK9=new A.aL("Include Shorts (\u2264 60s)",null,B.jJ,null,null,null,null,null,null,null)
-B.aKb=new A.aL("Twitch is turned off in Library > Preferences",null,B.rD,B.bk,null,null,null,null,null,null)
+B.aK7=new A.aL("Keep waiting",null,B.aIw,null,null,null,null,null,null,null)
+B.aK8=new A.aL("Include Shorts (\u2264 60s)",null,B.jJ,null,null,null,null,null,null,null)
+B.aKa=new A.aL("Twitch is turned off in Library > Preferences",null,B.rD,B.bk,null,null,null,null,null,null)
 B.aFS=new A.A(!0,B.o,null,null,null,null,13.5,B.bx,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null)
-B.aKc=new A.aL("Load More",null,B.aFS,null,null,null,null,null,null,null)
+B.aKb=new A.aL("Load More",null,B.aFS,null,null,null,null,null,null,null)
 B.aHQ=new A.A(!0,B.l,null,null,null,null,15.5,B.aI,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null)
-B.aKd=new A.aL("\ud83d\udc4e Don't Like",null,B.aHQ,null,null,null,null,null,null,null)
-B.aKe=new A.aL("Use public RSS news keywords to seed an empty Feed; turn off for local preset topics.",null,B.fp,null,null,null,null,null,null,null)
-B.aKh=new A.aL("Enable or disable supported video providers.",null,B.jH,null,null,null,null,null,null,null)
-B.aKi=new A.aL("Merge Backup",null,null,null,null,null,null,null,null,null)
+B.aKc=new A.aL("\ud83d\udc4e Don't Like",null,B.aHQ,null,null,null,null,null,null,null)
+B.aKd=new A.aL("Use public RSS news keywords to seed an empty Feed; turn off for local preset topics.",null,B.fp,null,null,null,null,null,null,null)
+B.aKg=new A.aL("Enable or disable supported video providers.",null,B.jH,null,null,null,null,null,null,null)
+B.aKh=new A.aL("Merge Backup",null,null,null,null,null,null,null,null,null)
 B.aEQ=new A.A(!0,B.J,null,null,null,null,13.5,null,null,null,null,null,1.35,null,null,null,null,null,null,null,null,null,null,null,null,null)
-B.aKk=new A.aL("Paste any YouTube, PeerTube, Odysee, Twitch, Internet Archive, or direct stream URL below.",null,B.aEQ,B.hD,null,null,null,null,null,null)
+B.aKj=new A.aL("Paste any YouTube, PeerTube, Odysee, Twitch, Internet Archive, or direct stream URL below.",null,B.aEQ,B.hD,null,null,null,null,null,null)
 B.aH2=new A.A(!0,B.o,null,null,null,null,10.5,B.aI,null,0.2,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null)
-B.aKl=new A.aL("\u26a0 Possible AI content",null,B.aH2,null,null,null,null,null,null,null)
+B.aKk=new A.aL("\u26a0 Possible AI content",null,B.aH2,null,null,null,null,null,null,null)
 B.aF4=new A.A(!0,B.J,null,null,null,null,13,B.aI,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null)
-B.aKq=new A.aL("Disliked Topics",null,B.aF4,null,null,null,null,null,null,null)
-B.aKr=new A.aL('Hide videos in your History from Feed. A video joins History after you play half of it (30s for live). One you left after more than a minute is hidden too, and marked "not finished".',null,B.fp,null,null,null,null,null,null,null)
-B.aKt=new A.aL("Dismiss",null,B.fp,null,null,null,null,null,null,null)
+B.aKp=new A.aL("Disliked Topics",null,B.aF4,null,null,null,null,null,null,null)
+B.aKq=new A.aL('Hide videos in your History from Feed. A video joins History after you play half of it (30s for live). One you left after more than a minute is hidden too, and marked "not finished".',null,B.fp,null,null,null,null,null,null,null)
+B.aKs=new A.aL("Dismiss",null,B.fp,null,null,null,null,null,null,null)
 B.aHo=new A.A(!0,B.o,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null)
-B.aKu=new A.aL("OK",null,B.aHo,null,null,null,null,null,null,null)
-B.aKv=new A.aL("PeerTube Servers",null,null,null,null,null,null,null,null,null)
+B.aKt=new A.aL("OK",null,B.aHo,null,null,null,null,null,null,null)
+B.aKu=new A.aL("PeerTube Servers",null,null,null,null,null,null,null,null,null)
 B.aKw=new A.aL("Turn Twitch On",null,B.hE,null,null,null,null,null,null,null)
 B.aOU=new A.aAo(0,"system")
 B.auw=new A.f(0.056,0.024)
