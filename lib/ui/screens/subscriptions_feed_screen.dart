@@ -661,7 +661,8 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
             LocalRecommendationService.videoIdentityKeys(card.video),
             card.reason.kind.daysInPlace,
           ) &&
-          survivingUrls.contains(card.video.originalUrl);
+          survivingUrls.contains(card.video.originalUrl) &&
+          !LocalRecommendationService.isTooOld(card.video);
       final inFeed = {for (final c in saved.cards) c.video.originalUrl};
       final spares = saved.spares
           .where((c) => mayShow(c) && !inFeed.contains(c.video.originalUrl))

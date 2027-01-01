@@ -18,6 +18,29 @@ class LocalRecommendationService {
   static const int quietChannelUploadLimit = 1;
   static const Duration recentUploadWindow = Duration(days: 14);
 
+  /// No Old Posts, the same for every user: posts under 3 months come first,
+  /// then those up to 1 year, and nothing older. Not for Archive, where old
+  /// films are the point, and never for a search.
+  static const Duration freshPostWindow = Duration(days: 90);
+  static const Duration oldestPost = Duration(days: 365);
+  static const Set<String> _sitesWithoutOldPosts = {
+    'youtube',
+    'peertube',
+    'odysee',
+  };
+
+  /// Whether the Feed leaves [item] out for its age. A post without a date
+  /// stays.
+  static bool isTooOld(VideoItem item, {DateTime? now}) =>
+      _isOlderThan(oldestPost, item, now);
+
+  static bool _isOlderThan(Duration age, VideoItem item, [DateTime? now]) {
+    final at = item.publishedAt;
+    return at != null &&
+        _sitesWithoutOldPosts.contains(sourceKeyOf(item)) &&
+        (now ?? DateTime.now()).toUtc().difference(at.toUtc()) > age;
+  }
+
   static const String _browserUserAgent =
       'Mozilla/5.0 (Linux; Android 13; SM-N986B) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
@@ -1246,6 +1269,7 @@ class LocalRecommendationService {
       }
     }
 
+    combined.removeWhere(isTooOld);
     sortNewestFirst(combined);
     final capped = capPerChannelItems(
       combined,
@@ -1808,6 +1832,8 @@ class LocalRecommendationService {
       ...favoriteUploads,
       ...discoveryCandidates,
     ];
+    // Old posts only when there is nothing else, so that a tab is not empty.
+    if (!combined.every(isTooOld)) combined.removeWhere(isTooOld);
     final capped = capPerChannelItems(
       combined,
       library.favoriteChannels,
@@ -5338,6 +5364,11 @@ class FeedCycleSession {
   /// Favorites that had their days, for the end of the random videos.
   final List<VideoItem> _passedFavorites = [];
 
+  /// Searches, as `site|query`, of which all posts up to 1 year old are read.
+  /// PeerTube and Odysee answer newest first: after an old post come only older
+  /// ones, so nothing more is asked.
+  final Set<String> _readToOldest = {};
+
   /// Site and topic pairs that have nothing.
   final Set<String> _emptyPairs = {};
 
@@ -5546,10 +5577,18 @@ class FeedCycleSession {
     _laterFavorites.clear();
     _passedFavorites.clear();
     final isEligible = _eligibilityCheck();
-    final open = _favoriteCards.where((c) => isEligible(c.first)).toList();
-    for (final c in open) {
+    final answered = _favoriteCards.where((c) => isEligible(c.first)).toList();
+    for (final c in answered) {
       _fetchedFavoriteIds.add(c.channel.id);
     }
+    // No Old Posts: a channel comes back with its next post.
+    final open = answered
+        .where((c) => !LocalRecommendationService.isTooOld(c.first))
+        .toList();
+    bool isOlder(VideoItem v) => LocalRecommendationService._isOlderThan(
+          LocalRecommendationService.freshPostWindow,
+          v,
+        );
     // Quiet channels last. Active channels sort by newest post first,
     // regardless of whether they were shown before, so a favorite's new
     // post stays first until watched. Quiet channels keep today's order:
@@ -5565,7 +5604,9 @@ class FeedCycleSession {
         final bTime = b.item.publishedAt?.millisecondsSinceEpoch ?? 0;
         return bTime.compareTo(aTime);
       }
-      // Both quiet: not shown yet first, then newest first.
+      // Both quiet: under 3 months first, then not shown yet, then newest.
+      final aOlder = isOlder(a.item);
+      if (aOlder != isOlder(b.item)) return aOlder ? 1 : -1;
       final aShown = _lastShownAt?.call(a.item) ?? 0;
       final bShown = _lastShownAt?.call(b.item) ?? 0;
       final byShown = aShown.compareTo(bShown);
@@ -5615,7 +5656,9 @@ class FeedCycleSession {
     _laterFavorites.addAll(seconds.skip(room));
 
     // Channels the user follows on a connected PeerTube account.
-    final followed = _newItems(_subscriptions).where(isInPlace).toList();
+    final followed = _newItems(_subscriptions)
+        .where((v) => !LocalRecommendationService.isTooOld(v) && isInPlace(v))
+        .toList();
     LocalRecommendationService.sortNewestFirst(followed);
     _favorites.addAll(followed);
     _hadFavorites = _hadFavorites || _favorites.isNotEmpty;
@@ -5821,7 +5864,15 @@ class FeedCycleSession {
           wanted = min(count, taken + _newHistoryLeft(subject));
         }
         final old = taken;
-        for (final list in [pool.fresh, pool.shown, pool.mentions]) {
+        // When the subject has no new video under 1 year left, the place goes
+        // to another one, not to videos shown before.
+        final isReadToOldest = subject.tier != InterestTier.history &&
+            subject.queries.every((q) => _readToOldest.contains('$site|$q'));
+        for (final list in [
+          pool.fresh,
+          if (!isReadToOldest) pool.shown,
+          pool.mentions,
+        ]) {
           taken += _take(list, wanted - taken, cards,
               reason: reason, where: isSite);
         }
@@ -5874,7 +5925,8 @@ class FeedCycleSession {
     return _topicLoading[key] = page;
   }
 
-  /// Reads the next page too when the user has passed by all of this one.
+  /// Reads the next page too when the user has passed by all of this one, or
+  /// when all of it is too old.
   Future<bool> _readTopicPage(String site, FeedSubject subject) async {
     for (var more = _maxPassedPages; more > 0; more--) {
       final found = await _readOneTopicPage(site, subject);
@@ -5884,20 +5936,27 @@ class FeedCycleSession {
   }
 
   /// False when the site has no more, null when the user has passed by every
-  /// video of the page.
+  /// video of the page, or when they are too old.
   Future<bool?> _readOneTopicPage(String site, FeedSubject subject) async {
     final pool = _pool(_pairKey(site, subject));
     final open = subject.queries
-        .where((q) => !_cursor('$site|$q').isDry)
+        .where((q) =>
+            !_cursor('$site|$q').isDry && !_readToOldest.contains('$site|$q'))
         .toList()
       ..sort((a, b) =>
           _cursor('$site|$a').misses.compareTo(_cursor('$site|$b').misses));
     if (open.isEmpty) return false;
     final query = open.first;
     final items = await _fetchPage(site, query);
-    final matching = items
+    if ((site == 'peertube' || site == 'odysee') &&
+        items.any(LocalRecommendationService.isTooOld)) {
+      _readToOldest.add('$site|$query');
+    }
+    final found = items
         .where((v) => LocalRecommendationService.holdsAllWords(v, query))
         .toList();
+    final matching =
+        found.where((v) => !LocalRecommendationService.isTooOld(v)).toList();
     // A video that names the topic in its title or tags is about it; one that
     // only mentions it in the description comes after.
     bool isAbout(VideoItem v) => LocalRecommendationService.holdsAllWords(
@@ -5915,8 +5974,9 @@ class FeedCycleSession {
       matching.where((v) => !isAbout(v)).toList(),
     );
     _store(pool, aboutInPlace);
+    LocalRecommendationService.sortNewestFirst(mentions);
     pool.mentions.addAll(mentions);
-    if (matching.isNotEmpty && aboutInPlace.isEmpty && mentions.isEmpty) {
+    if (found.isNotEmpty && aboutInPlace.isEmpty && mentions.isEmpty) {
       return null;
     }
     return true;
@@ -6165,7 +6225,9 @@ class FeedCycleSession {
         site,
         FeedReasonKind.related,
         items
-            .where((v) => LocalRecommendationService.holdsAllWords(
+            .where((v) =>
+                !LocalRecommendationService.isTooOld(v) &&
+                LocalRecommendationService.holdsAllWords(
                   v,
                   phrase,
                   withDescription: false,
