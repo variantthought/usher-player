@@ -55,6 +55,9 @@ enum FeedReasonKind {
   popular,
   fresh;
 
+  /// A popular video, not one of the user's preferences.
+  bool get isRandom => this == popular || this == fresh;
+
   /// "Make Room", JP's rule of 2026-12-31: how many days a card that the user
   /// passes by keeps its place. Only days on which he passed it count. Null for
   /// random cards, which have their own rule (No Repeat Cards).

@@ -292,7 +292,7 @@ void main() {
         await _saveIntoStore(tracking, data);
         final library = _TestLibrary(store: tracking.store);
 
-        // First opening: both show. "New posts" is never tapped.
+        // First opening: both show.
         final first = Completer<http.Response>();
         await _pumpWithCompleter(tester, _screen(library), first);
         expect(find.text('Saved favorite'), findsOneWidget);
@@ -396,7 +396,7 @@ void main() {
     );
 
     testWidgets(
-      '3. after scrolling, saved cards stay, "New posts" shows, a tap swaps',
+      '3. after scrolling, saved cards stay, and refresh shows the new Feed',
       (tester) async {
         final tracking = _TrackingStore();
         final cards = <LastFeedCard>[
@@ -431,7 +431,7 @@ void main() {
         // After dragging, clip 0 should be above the fold (scrolled).
         expect(find.text('Saved clip 0'), findsNothing);
 
-        // Network answers: saved cards stay (scrolled), "New posts" button shows.
+        // Network answers: saved cards stay (scrolled).
         await _answerAndDrain(tester, completer,
             response: http.Response(
               jsonEncode(_invidiousVideos),
@@ -439,7 +439,7 @@ void main() {
               headers: {'content-type': 'application/json'},
             ));
 
-        expect(find.text('New posts'), findsOneWidget);
+        expect(find.text('New posts'), findsNothing);
         expect(find.text('New clip one'), findsNothing);
 
         // Scroll back to the top: saved cards are still there.
@@ -449,8 +449,8 @@ void main() {
         }
         expect(find.text('Saved clip 0'), findsOneWidget);
 
-        // Tap "New posts": saved cards are replaced and we go to the top.
-        await tester.tap(find.text('New posts'));
+        // Refresh: the new Feed is ready, and is there from the top.
+        await tester.tap(find.byTooltip('Refresh suggestions'));
         for (var i = 0; i < 10; i++) {
           await tester.pump(const Duration(milliseconds: 100));
         }
@@ -581,6 +581,142 @@ void main() {
     testWidgets('drain timers', (tester) async {
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(seconds: 30));
+    });
+  });
+
+  group('One Long Feed (v0.51)', () {
+    Future<void> run(
+      WidgetTester tester,
+      LastFeedData data,
+      Future<void> Function(
+        _TestLibrary library,
+        Completer<http.Response> gate,
+        Future<void> Function([int tenths]) wait,
+      ) body, {
+      double height = 700,
+    }) async {
+      tester.view.physicalSize = Size(400, height);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final tracking = _TrackingStore();
+      await _saveIntoStore(tracking, data);
+      final library = _TestLibrary(store: tracking.store);
+      final gate = Completer<http.Response>();
+      await http.runWithClient(() async {
+        Future<void> wait([int tenths = 10]) async {
+          for (var i = 0; i < tenths; i++) {
+            await tester.pump(const Duration(milliseconds: 100));
+          }
+        }
+
+        await tester.pumpWidget(_screen(library));
+        await wait();
+        await body(library, gate, wait);
+        if (!gate.isCompleted) gate.complete(http.Response('[]', 200));
+        await wait(300);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(seconds: 60));
+      }, () => MockClient((_) => gate.future));
+    }
+
+    LastFeedData saved(int count) => LastFeedData(cards: [
+          for (var i = 0; i < count; i++)
+            LastFeedCard(
+              video: _savedVideo('s$i', 'Saved clip $i', 'Saved Chan $i'),
+              reason: const FeedReason(FeedReasonKind.favorite),
+            ),
+        ]);
+    http.Response videos() => http.Response(
+          jsonEncode(_invidiousVideos),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+    final loadMore = find.text('Load More');
+
+    testWidgets('Load More is at the end of the last Feed; the new one goes on '
+        'below it, and the cards above stay', (tester) async {
+      await run(tester, saved(4), (library, gate, wait) async {
+        final list = find.byType(ListView).first;
+        await tester.drag(list, const Offset(0, -5000));
+        gate.complete(videos());
+        await wait(80);
+        // He is at the end: nothing changes by itself.
+        expect(loadMore, findsOneWidget);
+        expect(find.text('New clip one'), findsNothing);
+        expect(find.text('New posts'), findsNothing);
+        final y = tester.getTopLeft(find.text('Saved clip 3')).dy;
+
+        await tester.tap(loadMore);
+        await tester.pump();
+        expect(tester.getTopLeft(find.text('Saved clip 3')).dy, closeTo(y, 1));
+        await tester.drag(list, const Offset(0, -300));
+        await tester.pump();
+        expect(find.textContaining('New clip'), findsWidgets);
+        expect(
+          tester.getTopLeft(find.textContaining('New clip').first).dy,
+          greaterThan(tester.getTopLeft(find.text('Saved clip 3')).dy),
+        );
+        await tester.drag(list, const Offset(0, 9000));
+        await tester.pump();
+        expect(find.text('Saved clip 0'), findsOneWidget);
+      }, height: 900);
+    });
+
+    testWidgets('tapped before the new Feed is ready: a small wheel, then it '
+        'goes on below', (tester) async {
+      await run(tester, saved(2), (library, gate, wait) async {
+        await tester.tap(loadMore);
+        await tester.pump();
+        expect(find.text('Loading more results...'), findsOneWidget);
+        expect(find.text('Saved clip 0'), findsOneWidget);
+        gate.complete(videos());
+        await wait(80);
+        expect(find.text('Saved clip 0'), findsOneWidget);
+        expect(find.text('New clip one'), findsOneWidget);
+      }, height: 1900);
+    });
+
+    testWidgets('the new Feed does not come: Load More stays', (tester) async {
+      await run(tester, saved(2), (library, gate, wait) async {
+        await tester.tap(loadMore);
+        gate.complete(http.Response('[]', 200));
+        await wait(400);
+        expect(find.text('Saved clip 0'), findsOneWidget);
+        expect(find.text('Loading more results...'), findsNothing);
+        expect(loadMore, findsOneWidget);
+      }, height: 1900);
+    });
+
+    testWidgets('a card that may not come back leaves its place to another',
+        (tester) async {
+      LastFeedCard random(String id) => LastFeedCard(
+            video: _savedVideo(id, 'Random $id', 'Chan $id'),
+            reason: const FeedReason(FeedReasonKind.popular, detail: 'YouTube'),
+          );
+      final data = LastFeedData(
+        cards: [saved(1).cards.first, random('r1'), random('r2')],
+        spares: [random('r3'), random('r4')],
+      );
+      final tracking = _TrackingStore();
+      await _saveIntoStore(tracking, data);
+      final library = _TestLibrary(store: tracking.store);
+      library.markRandomSeen(
+        LocalRecommendationService.videoIdentityKeys(random('r1').video),
+      );
+      tester.view.physicalSize = const Size(400, 1900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final completer = Completer<http.Response>();
+      await _pumpWithCompleter(tester, _screen(library), completer);
+      expect(find.text('Random r1'), findsNothing);
+      expect(
+        tester.getTopLeft(find.text('Random r3')).dy,
+        lessThan(tester.getTopLeft(find.text('Random r2')).dy),
+      );
+      expect(find.text('Random r4'), findsNothing);
+      await _answerAndDrain(tester, completer);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 60));
     });
   });
 
