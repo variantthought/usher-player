@@ -6257,15 +6257,86 @@ class FeedCycleSession {
 
   void _takePopular(String site, int count, List<VideoItem> cards) {
     if (count <= 0) return;
-    FeedReason reason(VideoItem item) => FeedReason(
-          _popularUrls.contains(item.originalUrl)
-              ? FeedReasonKind.popular
-              : FeedReasonKind.fresh,
-          detail: _siteNames[site]!,
-        );
+    FeedReason reason(VideoItem item) => _popularReason(site, item);
     final pool = _pool('$site|');
     final taken = _take(pool.fresh, count, cards, reason: reason);
     _take(pool.shown, count - taken, cards, reason: reason);
+  }
+
+  FeedReason _popularReason(String site, VideoItem item) => FeedReason(
+        _popularUrls.contains(item.originalUrl)
+            ? FeedReasonKind.popular
+            : FeedReasonKind.fresh,
+        detail: _siteNames[site]!,
+      );
+
+  // ---------------------------------------------------------- One Long Feed
+
+  static const int _spareFavorites = 4;
+  static const int _sparePopular = 8;
+
+  /// Videos already read and not given yet. At the next opening they take the
+  /// places of cards that left the last Feed, so that its blocks stay whole.
+  List<({VideoItem video, FeedReason reason})> spareCards() {
+    final isEligible = _eligibilityCheck();
+    bool isFree(VideoItem v) =>
+        _isUsable(v, isEligible) && !_isCopyFromOtherSite(v);
+    return [
+      for (final site in _enabledSites) ...[
+        for (final v in _favorites
+            .followedBy(_laterFavorites)
+            .where((v) => _siteOf(v) == site && isFree(v))
+            .take(_spareFavorites))
+          (video: v, reason: const FeedReason(FeedReasonKind.favorite)),
+        for (final v in _pool('$site|').fresh.where(isFree).take(_sparePopular))
+          (video: v, reason: _popularReason(site, v)),
+      ],
+    ];
+  }
+
+  /// [page], the first one of this Feed, to go on below the cards [onScreen].
+  /// A video that is there already leaves its place to another of its site.
+  List<VideoItem> continueBelow(
+    List<VideoItem> page,
+    List<VideoItem> onScreen,
+  ) {
+    Set<String> keys(VideoItem v) =>
+        LocalRecommendationService.videoIdentityKeys(v);
+    final shown = {for (final v in onScreen) ...keys(v)};
+    final given = {for (final v in page) ...keys(v)};
+    _seenVideoIds.addAll(shown);
+    for (final v in onScreen) {
+      if (keys(v).any(given.contains)) continue;
+      for (final key in LocalRecommendationService._normalizedChannelKeys(
+        v,
+        _library.favoriteChannels,
+      )) {
+        _channelCounts[key] = (_channelCounts[key] ?? 0) + 1;
+      }
+    }
+    final isEligible = _eligibilityCheck();
+    final cards = <VideoItem>[];
+    for (final v in page) {
+      if (isEligible(v) && !keys(v).any(shown.contains)) {
+        cards.add(v);
+        continue;
+      }
+      final site = _siteOf(v);
+      var taken = 0;
+      if (!(reasonFor(v)?.kind.isRandom ?? true)) {
+        for (final queue in [_favorites, _laterFavorites]) {
+          taken += _take(
+            queue,
+            1 - taken,
+            cards,
+            reason: (_) => const FeedReason(FeedReasonKind.favorite),
+            where: (v) => _siteOf(v) == site,
+          );
+        }
+      }
+      _takePopular(site, 1 - taken, cards);
+    }
+    return cards;
   }
 
   // ------------------------------------------------------------------- Shared

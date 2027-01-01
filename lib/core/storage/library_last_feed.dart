@@ -20,8 +20,15 @@ class LastFeedCard {
 /// The saved first page of the last web \"All\" Feed, shown at opening before
 /// the new Feed is ready.
 class LastFeedData {
-  const LastFeedData({required this.cards, this.lastFavoriteUrl});
+  const LastFeedData({
+    required this.cards,
+    this.spares = const [],
+    this.lastFavoriteUrl,
+  });
   final List<LastFeedCard> cards;
+
+  /// For the places of cards that may not come back.
+  final List<LastFeedCard> spares;
   final String? lastFavoriteUrl;
 }
 
@@ -50,23 +57,9 @@ class LastFeedStore {
     try {
       final decoded = jsonDecode(raw) as Map<String, dynamic>;
       if (decoded['schemaVersion'] != _lastFeedSchemaVersion) return null;
-      final cards = <LastFeedCard>[];
-      for (final rawCard in decoded['cards'] as List<dynamic>? ?? const []) {
-        if (rawCard is! Map) continue;
-        final video = VideoItem.fromJson(
-          Map<String, dynamic>.from(rawCard['video'] as Map? ?? const {}),
-        );
-        final reasonRaw = rawCard['reason'] as Map?;
-        final kindName = reasonRaw?['kind'] as String?;
-        final detail = reasonRaw?['detail'] as String? ?? '';
-        final kind = FeedReasonKind.values.firstWhere(
-          (e) => e.name == kindName,
-          orElse: () => FeedReasonKind.fresh,
-        );
-        cards.add(LastFeedCard(video: video, reason: FeedReason(kind, detail: detail)));
-      }
       return LastFeedData(
-        cards: cards,
+        cards: _parseCards(decoded['cards']),
+        spares: _parseCards(decoded['spares']),
         lastFavoriteUrl: decoded['lastFavoriteUrl'] as String?,
       );
     } catch (_) {
@@ -75,12 +68,29 @@ class LastFeedStore {
     }
   }
 
-  /// Saves the first page of the \"All\" Feed. Full storage is ignored.
-  Future<void> writeLastFeed(LastFeedData data) async {
-    final payload = <String, dynamic>{
-      'schemaVersion': _lastFeedSchemaVersion,
-      'cards': [
-        for (final card in data.cards)
+  List<LastFeedCard> _parseCards(Object? raw) {
+    final cards = <LastFeedCard>[];
+    for (final rawCard in raw as List<dynamic>? ?? const []) {
+      if (rawCard is! Map) continue;
+      final video = VideoItem.fromJson(
+        Map<String, dynamic>.from(rawCard['video'] as Map? ?? const {}),
+      );
+      final reasonRaw = rawCard['reason'] as Map?;
+      final kindName = reasonRaw?['kind'] as String?;
+      final detail = reasonRaw?['detail'] as String? ?? '';
+      final kind = FeedReasonKind.values.firstWhere(
+        (e) => e.name == kindName,
+        orElse: () => FeedReasonKind.fresh,
+      );
+      cards.add(
+        LastFeedCard(video: video, reason: FeedReason(kind, detail: detail)),
+      );
+    }
+    return cards;
+  }
+
+  List<Map<String, dynamic>> _cardsToJson(List<LastFeedCard> cards) => [
+        for (final card in cards)
           <String, dynamic>{
             'video': _trimDescription(card.video.toJson()),
             'reason': <String, dynamic>{
@@ -88,7 +98,14 @@ class LastFeedStore {
               'detail': card.reason.detail,
             },
           },
-      ],
+      ];
+
+  /// Saves the first page of the \"All\" Feed. Full storage is ignored.
+  Future<void> writeLastFeed(LastFeedData data) async {
+    final payload = <String, dynamic>{
+      'schemaVersion': _lastFeedSchemaVersion,
+      'cards': _cardsToJson(data.cards),
+      if (data.spares.isNotEmpty) 'spares': _cardsToJson(data.spares),
       'lastFavoriteUrl': data.lastFavoriteUrl,
     };
     try {
