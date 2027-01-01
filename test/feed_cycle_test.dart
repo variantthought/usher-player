@@ -119,6 +119,9 @@ class _FakeWeb {
   /// Milliseconds to delay helper /feed/unauthenticated responses.
   int helpersSlowMs = 0;
 
+  /// Channels that stopped posting, with the days since their last post.
+  Map<String, int> stoppedChannels = {};
+
   /// Per-channel first-hours offset for RSS published dates.
   Map<String, int> channelFirstHours = {};
 
@@ -317,7 +320,7 @@ class _FakeWeb {
             '<entry><yt:videoId>${_youTubeId('fav-$id-$i')}</yt:videoId>'
                 '<title>favorite clip $i</title>'
                 '<author><name>Fav $id</name></author>'
-                '<published>${now.subtract(Duration(hours: i + 1)).toIso8601String()}</published>'
+                '<published>${now.subtract(Duration(days: stoppedChannels[id] ?? 0, hours: i + 1)).toIso8601String()}</published>'
                 '</entry>',
         ].join()}</feed>',
         200,
@@ -2372,6 +2375,63 @@ void main() {
         final first = await session.nextPage();
         _expectBlocks(first, _fullCycle, blocks: 2);
         expect(session.reasonFor(first.first)?.kind, FeedReasonKind.favorite);
+      });
+    });
+
+    test('old posts do not take the places of favorites that are late',
+        () async {
+      final library = _FakeLibrary()..favoriteChannels = _channels(6);
+      final web = _FakeWeb()
+        ..slowChannels = {idOf(0), idOf(1)}
+        ..stoppedChannels = {for (var i = 2; i < 6; i++) idOf(i): 1000};
+      await _withSession(library, web, (session, _) async {
+        final first = await session.nextPage();
+        _expectBlocks(first, _fullCycle, blocks: 2);
+        for (final card in first.take(2)) {
+          expect(isFavorite(card, 0) || isFavorite(card, 1), isTrue);
+        }
+      });
+    });
+
+    test('old posts wait for a favorite that is much too late, then come after',
+        () async {
+      final library = _FakeLibrary()..favoriteChannels = _channels(4);
+      final web = _FakeWeb()
+        ..slowChannels = {idOf(0)}
+        ..slowTime = const Duration(milliseconds: 6500)
+        ..stoppedChannels = {for (var i = 1; i < 4; i++) idOf(i): 1000};
+      await _withSession(library, web, (session, _) async {
+        final clock = Stopwatch()..start();
+        final first = await session.nextPage();
+        expect(clock.elapsed, lessThan(const Duration(seconds: 7)));
+        _expectBlocks(first, _fullCycle, blocks: 2);
+        bool isOld(VideoItem v) => [1, 2, 3].any((i) => isFavorite(v, i));
+        expect(first.any(isOld), isFalse);
+
+        await Future<void>.delayed(const Duration(seconds: 2));
+        final next = [...await session.nextPage(), ...await session.nextPage()];
+        _expectBlocks(next, _fullCycle, blocks: 4);
+        final firstNew = next.indexWhere((v) => isFavorite(v, 0));
+        expect(firstNew, 0);
+        expect(next.where(isOld).length, 3);
+        _expectNoRepeats([...first, ...next]);
+      });
+    });
+
+    test('old posts are not lost when the late favorite has nothing',
+        () async {
+      final library = _FakeLibrary()..favoriteChannels = _channels(3);
+      final web = _FakeWeb()
+        ..slowChannels = {idOf(0)}
+        ..slowTime = const Duration(seconds: 30)
+        ..stoppedChannels = {idOf(1): 1000, idOf(2): 1000};
+      await _withSession(library, web, (session, _) async {
+        final first = await session.nextPage();
+        await Future<void>.delayed(const Duration(seconds: 7));
+        final next = [...await session.nextPage(), ...await session.nextPage()];
+        _expectBlocks([...first, ...next], _fullCycle, blocks: 6);
+        expect(next.where((v) => isFavorite(v, 1)), isNotEmpty);
+        expect(next.where((v) => isFavorite(v, 2)), isNotEmpty);
       });
     });
 

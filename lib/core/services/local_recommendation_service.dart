@@ -2784,19 +2784,25 @@ class LocalRecommendationService {
   /// quiet and has only its latest upload.
   /// A favorite that is late comes with [onLate], also when it has nothing.
   Future<List<_FavoriteCards>> _fetchFavoriteCards({
-    required void Function() isLate,
-    required void Function(_FavoriteCards? cards) onLate,
+    required void Function(FavoriteChannel channel) isLate,
+    required void Function(FavoriteChannel channel, _FavoriteCards? cards)
+        onLate,
   }) async {
     final lists = await _fetchFavoriteLists(
       'all',
       isLate: isLate,
-      onLate: (late) => onLate(_cardsOf(late.channel, late.uploads)),
+      onLate: (late) =>
+          onLate(late.channel, _cardsOf(late.channel, late.uploads)),
     );
     return [
       for (final (:channel, :uploads) in lists)
         if (_cardsOf(channel, uploads) case final cards?) cards,
     ];
   }
+
+  /// The site whose places a favorite takes.
+  static String _siteOfFavorite(FavoriteChannel c) =>
+      c.instanceHost == 'archive.org' ? 'archive' : c.platform.name;
 
   static _FavoriteCards? _cardsOf(
     FavoriteChannel channel,
@@ -2835,7 +2841,7 @@ class LocalRecommendationService {
   Future<List<({FavoriteChannel channel, List<VideoItem> uploads})>>
       _fetchFavoriteLists(
     String normalizedFilter, {
-    void Function()? isLate,
+    void Function(FavoriteChannel channel)? isLate,
     void Function(({FavoriteChannel channel, List<VideoItem> uploads}) late)?
         onLate,
   }) async {
@@ -2899,21 +2905,28 @@ class LocalRecommendationService {
     if (onLate == null) {
       await Future.wait(running);
     } else {
-      // Enough: 2 favorites with videos on each site that has some, or all the
-      // answers of that site. One slow channel does not hold the others.
-      String siteOf(FavoriteChannel c) =>
-          c.instanceHost == 'archive.org' ? 'archive' : c.platform.name;
-      final sites = favorites.map(siteOf).toSet();
+      // Enough: 2 favorites with new posts on each site that has some, or all
+      // the answers of that site. One slow channel does not hold the others,
+      // and old posts do not take the first places from the late ones.
+      final sites = favorites.map(_siteOfFavorite).toSet();
+      final cutoff = DateTime.now().toUtc().subtract(recentUploadWindow);
+      bool hasNewPost(String site, List<VideoItem>? uploads) =>
+          uploads != null &&
+          uploads.any((v) =>
+              site == 'archive' ||
+              site == 'twitch' ||
+              v.publishedAt == null ||
+              !v.publishedAt!.toUtc().isBefore(cutoff));
       await _waitEnough(
         Future.wait(running),
         () => sites.every((site) {
           var found = 0;
           var isAll = true;
           for (final (i, channel) in favorites.indexed) {
-            if (siteOf(channel) != site) continue;
+            if (_siteOfFavorite(channel) != site) continue;
             final answer = answers[i];
             if (answer == null) isAll = false;
-            if (answer?.isNotEmpty ?? false) found++;
+            if (hasNewPost(site, answer)) found++;
           }
           return isAll || found >= 2;
         }),
@@ -2923,7 +2936,7 @@ class LocalRecommendationService {
     if (onLate != null) {
       for (final (i, answer) in running.indexed) {
         if (ready[i] != null) continue;
-        isLate?.call();
+        isLate?.call(favorites[i]);
         answer.then((list) => onLate(listOf(i, list)));
       }
     }
@@ -5277,10 +5290,10 @@ class FeedCycleSession {
   final Set<String> _fetchedFavoriteIds = {};
   bool _hadFavorites = false;
 
-  /// The cards of all favorites that have answered, and how many are late.
+  /// The cards of all favorites that have answered, and those that are late.
   final List<_FavoriteCards> _favoriteCards = [];
   List<VideoItem> _subscriptions = const [];
-  int _lateFavorites = 0;
+  final List<FavoriteChannel> _lateFavorites = [];
 
   /// How long a whole page waits for searches on the user's topics.
   static const Duration _topicWait = Duration(milliseconds: 2500);
@@ -5355,7 +5368,7 @@ class FeedCycleSession {
   /// The card after which the user has seen all favorites, or null while some
   /// are still to come.
   String? get lastFavoriteUrl {
-    if (!_hadFavorites || _lateFavorites > 0) return null;
+    if (!_hadFavorites || _lateFavorites.isNotEmpty) return null;
     final isEligible = _eligibilityCheck();
     final isMore = _favorites
         .followedBy(_laterFavorites)
@@ -5470,11 +5483,11 @@ class FeedCycleSession {
     });
     final (cards, _) = await (
       _service._fetchFavoriteCards(
-        isLate: () => _lateFavorites++,
-        onLate: (cards) {
-          _lateFavorites--;
-          if (cards == null) return;
-          _favoriteCards.add(cards);
+        isLate: _lateFavorites.add,
+        onLate: (channel, cards) {
+          _lateFavorites.remove(channel);
+          if (cards != null) _favoriteCards.add(cards);
+          // Also without videos: old posts may have waited for this answer.
           _arrangeLateFavorites();
         },
       ),
@@ -5561,7 +5574,16 @@ class FeedCycleSession {
     final quietAt = firsts.indexWhere((f) => f.isQuiet);
     final split = quietAt < 0 ? firsts.length : quietAt;
     final active = firsts.sublist(0, split);
-    final quiet = firsts.sublist(split);
+    // Late Favorites: while favorites of a site are late, its old posts wait,
+    // so that new posts always come before them. On Archive, old is normal.
+    final lateSites = {
+      for (final c in _lateFavorites)
+        LocalRecommendationService._siteOfFavorite(c),
+    }..remove('archive');
+    final quiet = firsts
+        .sublist(split)
+        .where((f) => !lateSites.contains(_siteOf(f.item)))
+        .toList();
     _favorites
       ..addAll(active.map((f) => f.item))
       ..addAll(seconds.take(room))
