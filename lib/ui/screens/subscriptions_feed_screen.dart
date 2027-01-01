@@ -1594,7 +1594,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     if (publishedAt == null) return null;
     final diff = DateTime.now().toUtc().difference(publishedAt.toUtc());
     if (diff.isNegative || diff.inMinutes < 1) return 'Just now';
-    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+    if (diff.inMinutes < 60) return '${diff.inMinutes} min ago';
     if (diff.inHours < 24) return '${diff.inHours}h ago';
     if (diff.inDays < 7) return '${diff.inDays}d ago';
     if (diff.inDays < 30) return '${(diff.inDays / 7).floor()}w ago';
