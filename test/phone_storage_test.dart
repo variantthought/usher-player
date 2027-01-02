@@ -4,7 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:usher_player/core/models/video_item.dart';
 import 'package:usher_player/router/player_router.dart';
-import 'package:usher_player/core/services/feed_balance.dart';
+import 'package:usher_player/core/services/feed_reason.dart';
 import 'package:usher_player/core/storage/library_last_feed.dart';
 import 'package:usher_player/core/storage/library_last_position.dart';
 import 'package:usher_player/core/storage/library_last_position_io.dart'
@@ -53,7 +53,7 @@ void main() {
     File('${folder.path}/usher_last_position.json').writeAsStringSync('{"a');
     File('${folder.path}/usher_last_feed.json').writeAsStringSync('{"a');
     expect(await LastPositionStore().readPosition(page), isNull);
-    expect(await LastFeedStore().readLastFeed(), isNull);
+    expect(await LastFeedStore().readLastFeed(), isEmpty);
     await LastPositionStore().writePosition(page, 30);
     phone.forgetPlacesInMemory();
     expect(await LastPositionStore().readPosition(page), 30);
@@ -68,13 +68,13 @@ void main() {
       originalUrl: page,
       thumbnailUrl: '',
     );
-    await LastFeedStore().writeLastFeed(const LastFeedData(cards: [
-      LastFeedCard(video: video, reason: FeedReason(FeedReasonKind.popular)),
-    ]));
+    await LastFeedStore().writeLastFeed(const [
+      FeedCard(video, FeedReason(FeedReasonKind.popular)),
+    ]);
     final saved = await LastFeedStore().readLastFeed();
-    expect(saved!.cards.single.video.title, 'Saved clip');
-    expect(saved.cards.single.reason.kind, FeedReasonKind.popular);
+    expect(saved.single.video.title, 'Saved clip');
+    expect(saved.single.reason.kind, FeedReasonKind.popular);
     await LastFeedStore().clearLastFeed();
-    expect(await LastFeedStore().readLastFeed(), isNull);
+    expect(await LastFeedStore().readLastFeed(), isEmpty);
   });
 }

@@ -18,22 +18,22 @@ jobs:
         with:
           channel: 'stable'
       - run: flutter pub get
-      - run: flutter build apk --debug --build-name=1.0.5.14
+      - run: flutter build apk --debug --build-name=1.0.5.15
       - name: Same signature as the installed versions, or phones refuse the update
         run: |
           "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs build/app/outputs/flutter-apk/app-debug.apk | tee certs.txt
           grep -q '39b0ace60ab3416a77f50258ba38b3f035f1a7f06132736479ec3f3fa4d2916a' certs.txt
-      - run: cp build/app/outputs/flutter-apk/app-debug.apk build/app/outputs/flutter-apk/usher-v1.0.5.14.apk
+      - run: cp build/app/outputs/flutter-apk/app-debug.apk build/app/outputs/flutter-apk/usher-v1.0.5.15.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: INSTALL-ME-usher-v1.0.5.14
-          path: build/app/outputs/flutter-apk/usher-v1.0.5.14.apk
+          name: INSTALL-ME-usher-v1.0.5.15
+          path: build/app/outputs/flutter-apk/usher-v1.0.5.15.apk
       - name: Public download, for people without a GitHub account
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: v1.0.5.14
+          TAG: v1.0.5.15
         run: |
-          cp build/app/outputs/flutter-apk/usher-v1.0.5.14.apk usher.apk
+          cp build/app/outputs/flutter-apk/usher-v1.0.5.15.apk usher.apk
           gh release create "$TAG" usher.apk --target "$GITHUB_SHA" --title "Usher $TAG" --notes "Usher for Android. Installs over the older version." ||
             gh release upload "$TAG" usher.apk --clobber
       - run: flutter build web --no-web-resources-cdn --csp

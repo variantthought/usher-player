@@ -2002,23 +2002,25 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
 
     final topic = LocalRecommendationService(library: lib)
         .extractTopicPhraseForVideo(item);
-    if (topic.isNotEmpty) {
-      await lib.boostTopics([topic]);
-    }
+    final messenger = ScaffoldMessenger.of(context);
+    if (topic.isNotEmpty) await lib.boostTopics([topic]);
     if (!mounted) return;
-    setState(() => _isBoostedCurrentVideo = true);
-    widget.onLibraryChanged?.call();
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          topic.isNotEmpty
-              ? 'More My Kind: $topic'
-              : 'Saved taste preference for future Feed refreshes',
+    if (topic.isNotEmpty) {
+      setState(() => _isBoostedCurrentVideo = true);
+      widget.onLibraryChanged?.call();
+    }
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            topic.isNotEmpty
+                ? 'More My Kind: $topic'
+                : 'No clear subject in this title. To follow the channel, use its ★',
+          ),
+          duration: const Duration(seconds: 2),
         ),
-        duration: const Duration(seconds: 2),
-      ),
-    );
+      );
   }
 
   Future<void> _handleDontLikeCurrentVideo() async {
@@ -2121,8 +2123,8 @@ class _UnifiedPlayerScreenState extends State<UnifiedPlayerScreen>
     );
     // The Feed may know the video by another address than the Player.
     final keys = {
-      ...LocalRecommendationService.videoIdentityKeys(current),
-      if (seed != null) ...LocalRecommendationService.videoIdentityKeys(seed),
+      ...LocalLibrary.identityKeys(current),
+      if (seed != null) ...LocalLibrary.identityKeys(seed),
     };
     _closeVideo();
     try {

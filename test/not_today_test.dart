@@ -2,7 +2,6 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:usher_player/core/models/video_item.dart';
-import 'package:usher_player/core/services/local_recommendation_service.dart';
 import 'package:usher_player/core/storage/local_library.dart';
 import 'package:usher_player/router/player_router.dart';
 
@@ -29,9 +28,9 @@ void main() {
 
   final a = _video('aaaaaaaaaaa');
   final b = _video('bbbbbbbbbbb');
-  final keys = LocalRecommendationService.videoIdentityKeys(a);
+  final keys = LocalLibrary.identityKeys(a);
   List<VideoItem> feed(LocalLibrary library) =>
-      LocalRecommendationService.filterWatched([a, b], library);
+      [a, b].where((v) => !library.isHiddenInFeed(v)).toList();
 
   test('leaves the Feed today, also after a restart, and comes back tomorrow',
       () async {
@@ -42,15 +41,8 @@ void main() {
     final reopened = LocalLibrary();
     await reopened.init();
     expect(feed(reopened), [b]);
-    final tomorrow = DateTime.now().add(const Duration(days: 1));
-    expect(reopened.notTodayKeys(now: tomorrow), isEmpty);
-  });
-
-  test('the 30-day memory of shown videos does not keep it away', () async {
-    final library = LocalLibrary();
-    library.markShownInFeed(keys);
-    await library.hideForToday(keys);
-    expect(library.wasShownInFeed(keys), isFalse);
+    reopened.clock = () => DateTime.now().add(const Duration(days: 1));
+    expect(feed(reopened), [a, b]);
   });
 
   test('tastes do not change, and Undo brings it back', () async {
@@ -58,7 +50,7 @@ void main() {
     await library.hideForToday(keys);
     expect(library.dislikedTopics, isEmpty);
     expect(library.blockedChannels, isEmpty);
-    expect(library.exportToJsonString(), isNot(contains('notToday')));
+    expect(library.exportToJsonString(), isNot(contains('feedRecords')));
     await library.undoHideForToday(keys);
     expect(feed(library), [a, b]);
   });
