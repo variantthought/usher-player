@@ -9,6 +9,8 @@ import 'library_storage_stub.dart'
     if (dart.library.io) 'library_storage_io.dart'
     if (dart.library.js_interop) 'library_storage_web.dart'
     as platform_storage;
+import '../services/feed_reason.dart';
+import 'feed_records.dart';
 import 'library_last_feed.dart';
 import 'library_last_position.dart';
 
@@ -151,17 +153,8 @@ class LocalLibrary {
   /// From version 5, Odysee is on by default on the web too.
   static const int _schemaVersion = 5;
   static const int _maxTopicEntries = 50;
-  static const int _maxFeedMemoryEntries = 3000;
-  static const int _maxRandomSeenEntries = 5000;
 
-  /// The same 3 days as [FeedReasonKind.history] gives its cards.
-  static const int _historyDays = 3;
-  static const int _maxFeedDays = 10;
   static const int _maxHealthLines = 100;
-
-  /// How long the "All" Feed remembers showing a video. Such a video is not
-  /// hidden, it only comes after the ones not shown yet.
-  static const Duration feedMemoryWindow = Duration(days: 30);
 
   static const String startTabFeed = 'feed';
   static const String startTabPlayer = 'player';
@@ -203,28 +196,11 @@ class LocalLibrary {
   bool _starterBannerDismissed = false;
   int _explicitInteractionCount = 0;
 
-  /// Identity key of each video shown in the "All" Feed, with the time it was
-  /// shown (milliseconds since epoch), oldest first.
-  final Map<String, int> _feedMemory = {};
+  /// What the Feed remembers of each video, watched subject and channel.
+  final FeedRecords records = FeedRecords();
 
-  /// Random videos the user has seen in the Feed, by identity key, with the
-  /// time. Unlike [_feedMemory] it does not end after 30 days.
-  final Map<String, int> _randomSeen = {};
-
-  /// Cards of the user's preferences that he passed by: the number of days he
-  /// did, and the last of these days.
-  final Map<String, List<int>> _passed = {};
-
-  /// The last days on which the user went through the Feed.
-  final List<int> _feedDays = [];
-
-  /// Today. Tests set another one.
-  @visibleForTesting
+  /// The time now. Tests set another one.
   DateTime Function() clock = DateTime.now;
-
-  /// "Not Today": videos kept out of the Feed on [_notTodayDate] only.
-  final Set<String> _notToday = {};
-  String _notTodayDate = '';
 
   /// Videos the user tried and left: played for more than a minute, but less
   /// than half. Newest first.
@@ -233,12 +209,9 @@ class LocalLibrary {
   /// When a video was last watched or tried, by address (milliseconds).
   final Map<String, int> _playedAt = {};
 
-  /// Feed cards already shown for the topic of a watched video, by address.
-  final Map<String, int> _historyCards = {};
   Future<void>? _initFuture;
 
-  /// The saved first page of the last web \"All\" Feed, shown at opening before
-  /// the new Feed is ready. Web only; does nothing outside the web.
+  /// The cards that wait for the next opening of the Feed.
   final LastFeedStore _lastFeedStore;
 
   /// The saved play position for each video, in seconds. Web only; does nothing
@@ -288,6 +261,14 @@ class LocalLibrary {
         ? _explicitInteractionCount
         : derived;
   }
+
+  /// Whether anything is known of what the user likes.
+  bool get hasTaste =>
+      history.isNotEmpty ||
+      bookmarks.isNotEmpty ||
+      favoriteChannels.isNotEmpty ||
+      boostedTopics.isNotEmpty ||
+      effectiveInteractionCount >= 3;
 
   Future<void> setAutoCaptionsEnabled(bool enabled) async {
     await init();
@@ -419,14 +400,9 @@ class LocalLibrary {
       _buzzSeedEnabled = true;
       _starterBannerDismissed = false;
       _explicitInteractionCount = 0;
-      _feedMemory.clear();
-      _randomSeen.clear();
-      _passed.clear();
-      _feedDays.clear();
-      _notToday.clear();
+      records.clear();
       _notFinished = [];
       _playedAt.clear();
-      _historyCards.clear();
     }
   }
 
@@ -565,15 +541,6 @@ class LocalLibrary {
         ? rawInteractionCount.toInt().clamp(0, 1000000)
         : 0;
 
-    _notToday.clear();
-    final rawNotToday = decoded['notToday'];
-    if (rawNotToday is Map && rawNotToday['videos'] is List) {
-      _notTodayDate = rawNotToday['date']?.toString() ?? '';
-      _notToday.addAll(
-        (rawNotToday['videos'] as List).map((key) => key.toString()),
-      );
-    }
-
     _notFinished = [
       for (final raw in decoded['notFinished'] as List<dynamic>? ?? const [])
         VideoItem.fromJson(raw as Map<String, dynamic>),
@@ -581,47 +548,26 @@ class LocalLibrary {
     _playedAt
       ..clear()
       ..addAll(_parseNumbers(decoded['playedAt']));
-    _historyCards
-      ..clear()
-      ..addAll(_parseNumbers(decoded['historyCards']));
 
-    _feedMemory.clear();
-    final rawFeedMemory = decoded['feedMemory'];
-    if (rawFeedMemory is Map) {
-      for (final entry in rawFeedMemory.entries) {
-        final shownAt = entry.value;
-        if (shownAt is num) {
-          _feedMemory[entry.key.toString()] = shownAt.toInt();
-        }
-      }
+    if (decoded['feedRecords'] case final Map saved) {
+      records.read(saved);
+    } else {
+      // Saved by a version before the new Feed.
+      records
+        ..clear()
+        ..readOld(
+          passed: decoded['passed'],
+          randomSeen: decoded['randomSeen'],
+          shown: decoded['feedMemory'],
+        );
+      _markWatched();
     }
+  }
 
-    // Saved by a version without this memory: what the Feed still knows.
-    _randomSeen
-      ..clear()
-      ..addAll(
-        decoded.containsKey('randomSeen')
-            ? _parseNumbers(decoded['randomSeen'])
-            : _feedMemory,
-      );
-
-    _passed.clear();
-    final rawPassed = decoded['passed'];
-    if (rawPassed is Map) {
-      for (final MapEntry(:key, :value) in rawPassed.entries) {
-        if (value case [final num days, final num last]) {
-          _passed[key.toString()] = [days.toInt(), last.toInt()];
-        }
-      }
+  void _markWatched() {
+    for (final item in _history.followedBy(_notFinished)) {
+      records.watched(watchKeysFor(item));
     }
-    final rawDays = decoded['feedDays'];
-    _feedDays
-      ..clear()
-      ..addAll([
-        if (rawDays is List)
-          for (final day in rawDays)
-            if (day is num) day.toInt(),
-      ]);
   }
 
   Future<void> _persist() async {
@@ -742,7 +688,7 @@ class LocalLibrary {
     final hasName = channelName != null && channelName.trim().isNotEmpty;
     if (!hasId && !hasName) return false;
 
-    return _favoriteChannels.any(
+    return favoriteChannels.any(
       (c) => _matchesChannel(
         c,
         platform: platform,
@@ -760,6 +706,22 @@ class LocalLibrary {
       channelName: item.channelName,
       instanceHost: item.instanceHost,
     );
+  }
+
+  /// The ★ Favorite that [item] is from, or null.
+  FavoriteChannel? favoriteOf(VideoItem item) {
+    for (final channel in favoriteChannels) {
+      if (_matchesChannel(
+        channel,
+        platform: item.source,
+        channelId: item.channelId,
+        channelName: item.channelName,
+        instanceHost: item.instanceHost,
+      )) {
+        return channel;
+      }
+    }
+    return null;
   }
 
   Future<bool> toggleFavoriteChannel(FavoriteChannel channel) async {
@@ -1027,13 +989,6 @@ class LocalLibrary {
     return keys;
   }
 
-  /// Identity keys of every watched video in [history], and of those the user
-  /// tried and left.
-  Set<String> get watchedKeys => {
-        for (final item in history.followedBy(_notFinished))
-          ...watchKeysFor(item),
-      };
-
   bool isNotFinished(VideoItem item) => _notFinished
       .any((v) => v.originalUrl.trim() == item.originalUrl.trim());
 
@@ -1059,41 +1014,16 @@ class LocalLibrary {
     return age < const Duration(hours: 24).inMilliseconds;
   }
 
-  /// Whether the topic of a watched video may still bring cards: for 24 hours,
-  /// then until the user has gone through the Feed on [_historyDays] other
-  /// days. Days without Usher do not count.
-  bool isHistoryOpen(VideoItem item) {
-    if (wasWatchedToday(item, now: clock())) return true;
-    final at = _playedAt[item.originalUrl.trim()];
-    if (at == null || _feedDays.isEmpty) return false;
-    final watched = _dayOf(DateTime.fromMillisecondsSinceEpoch(at));
-    if (watched < _feedDays.first) return false;
-    final today = _dayOf(clock());
-    return _feedDays.where((d) => d > watched && d < today).length <
-        _historyDays;
-  }
-
-  /// Cards already shown for a history topic. A newly watched video on the
-  /// same topic starts again at 0.
-  int historyCardsShown(Set<String> watchedUrls) => watchedUrls.isEmpty
-      ? 0
-      : watchedUrls
-          .map((url) => _historyCards[url.trim()] ?? 0)
-          .reduce((a, b) => a < b ? a : b);
-
-  /// Counts a card shown for a history topic. Saved with [saveFeedMemory].
-  void markHistoryCardShown(Set<String> watchedUrls) {
-    for (final url in watchedUrls) {
-      _historyCards.update(url.trim(), (n) => n + 1, ifAbsent: () => 1);
-    }
-  }
+  /// When [item] was last watched or tried (milliseconds), or null.
+  int? playedAt(VideoItem item) => _playedAt[item.originalUrl.trim()];
 
   /// Keeps a video the user played for more than a minute and left. It says
   /// nothing about the user's tastes.
   Future<void> recordNotFinished(VideoItem item) async {
     await init();
     final url = item.originalUrl.trim();
-    _playedAt[url] = DateTime.now().millisecondsSinceEpoch;
+    _playedAt[url] = clock().millisecondsSinceEpoch;
+    records.watched(watchKeysFor(item));
     if (!history.any((v) => v.originalUrl.trim() == url)) {
       _notFinished
         ..removeWhere((v) => v.originalUrl.trim() == url)
@@ -1118,222 +1048,103 @@ class LocalLibrary {
     }
     final url = item.originalUrl.trim();
     _notFinished.removeWhere((v) => v.originalUrl.trim() == url);
-    _playedAt[url] = DateTime.now().millisecondsSinceEpoch;
-    _historyCards.remove(url);
+    _playedAt[url] = clock().millisecondsSinceEpoch;
+    records.watched(watchKeysFor(item));
     final kept = {
       for (final v in _history.followedBy(_notFinished)) v.originalUrl.trim(),
     };
     _playedAt.removeWhere((key, _) => !kept.contains(key));
-    _historyCards.removeWhere((key, _) => !kept.contains(key));
     _explicitInteractionCount++;
     await _persist();
   }
 
-  /// Clears the watch history and the Feed's memory of shown videos.
+  /// Clears the watch history and what the Feed remembers of videos.
   Future<void> clearHistory() async {
     await init();
     _history.clear();
     _notFinished = [];
     _playedAt.clear();
-    _historyCards.clear();
-    _feedMemory.clear();
-    _randomSeen.clear();
-    _passed.clear();
-    _feedDays.clear();
+    records.clear();
     await clearLastFeed();
     await clearLastPosition();
     await _persist();
   }
 
-  bool _isRecentlyShown(int? shownAt, DateTime now) =>
-      shownAt != null &&
-      now.millisecondsSinceEpoch - shownAt < feedMemoryWindow.inMilliseconds;
+  // ------------------------------------------------------------- Feed memory
 
-  /// When the "All" Feed last showed the video with these identity [keys]
-  /// (milliseconds since epoch), or null if not within [feedMemoryWindow].
-  int? lastShownInFeed(Set<String> keys, {DateTime? now}) {
-    if (_feedMemory.isEmpty) return null;
-    final time = now ?? DateTime.now();
-    int? last;
-    for (final key in keys) {
-      final shownAt = _feedMemory[key];
-      if (!_isRecentlyShown(shownAt, time)) continue;
-      if (last == null || shownAt! > last) last = shownAt;
-    }
-    return last;
+  static final RegExp _uuid = RegExp(
+    r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}',
+    caseSensitive: false,
+  );
+
+  /// Everything a video is known by, so that one video matches across its
+  /// addresses and PeerTube sites.
+  static Set<String> identityKeys(VideoItem item) {
+    final uuid = item.source == VideoPlatform.peertube
+        ? _uuid.firstMatch(item.id)?.group(0)
+        : null;
+    return {
+      if (uuid != null) 'peertube:${uuid.toLowerCase()}',
+      ...watchKeysFor(item),
+      'url:${item.originalUrl.trim()}',
+    };
   }
 
-  /// When the user saw this video as a random one, or any card of the "All"
-  /// Feed in [feedMemoryWindow]. Null when neither.
-  int? randomSeenAt(Set<String> keys, {DateTime? now}) {
-    var last = lastShownInFeed(keys, now: now);
-    for (final key in keys) {
-      final seenAt = _randomSeen[key];
-      if (seenAt != null && (last == null || seenAt > last)) last = seenAt;
-    }
-    return last;
+  /// A Twitch channel is another stream each time: it is never forgotten.
+  static bool _isLiveChannel(VideoItem item) =>
+      item.source == VideoPlatform.twitch && watchKeysFor(item).isEmpty;
+
+  /// Whether the Feed may not show [item] now: watched, refused, or passed by
+  /// for its time.
+  bool isHiddenInFeed(VideoItem item, {Set<String>? keys, bool? isFavorite}) {
+    keys ??= identityKeys(item);
+    final now = clock();
+    if (_isLiveChannel(item)) return records.isNotToday(keys, now);
+    return records.isHidden(
+      keys,
+      isFavorite: isFavorite ?? isFavoriteVideo(item),
+      hideWatched: hideWatchedInFeed,
+      now: now,
+    );
   }
 
-  /// Remembers that the user saw a random video, so that it does not come
-  /// back. Saved with [saveFeedMemory].
-  void markRandomSeen(Set<String> keys, {DateTime? now}) {
-    final time = (now ?? DateTime.now()).millisecondsSinceEpoch;
-    // A video ID covers all URL variants, so URLs are kept only without one.
-    final ids = keys.where((k) => !k.startsWith('url:')).toList();
-    for (final key in ids.isEmpty ? keys : ids) {
-      _randomSeen.remove(key);
-      _randomSeen[key] = time;
-    }
-  }
-
-  /// The number of the day in the user's own time.
-  static int _dayOf(DateTime time) =>
-      DateTime.utc(time.year, time.month, time.day).millisecondsSinceEpoch ~/
-      Duration.millisecondsPerDay;
-
-  List<int>? _passedEntry(Set<String> keys) {
-    List<int>? found;
-    for (final key in keys) {
-      final entry = _passed[key];
-      if (entry != null && (found == null || entry[0] > found[0])) {
-        found = entry;
-      }
-    }
-    return found;
-  }
-
-  void _setPassed(Set<String> keys, List<int> entry) {
-    // A video ID covers all URL variants, so URLs are kept only without one.
-    final ids = keys.where((k) => !k.startsWith('url:')).toList();
-    for (final key in ids.isEmpty ? keys : ids) {
-      // Again at the end: the oldest are the first to be forgotten.
-      _passed.remove(key);
-      _passed[key] = entry;
+  /// The user went on from a card: he had stopped on it, or it only flew by.
+  void markPassed(VideoItem item, {required bool hasStopped}) {
+    final keys = identityKeys(item);
+    if (hasStopped && !_isLiveChannel(item)) {
+      records.passed(keys, clock());
+    } else {
+      records.flewBy(keys, clock());
     }
   }
 
-  /// The user saw this card of his preferences and scrolled on. Several times
-  /// on one day count once. Saved with [saveFeedMemory].
-  void markPassed(Set<String> keys) {
-    if (keys.isEmpty) return;
-    final today = _dayOf(clock());
-    if (_feedDays.isEmpty || _feedDays.last < today) {
-      _feedDays.add(today);
-      if (_feedDays.length > _maxFeedDays) _feedDays.removeAt(0);
-    }
-    final entry = _passedEntry(keys);
-    // Later than today: the clock went back, as when he travels west.
-    if (entry != null && entry[0] > 0 && entry[1] >= today) return;
-    _setPassed(keys, [(entry?[0] ?? 0) + 1, today]);
-  }
+  void markChosen(VideoItem item) => records.chosen(identityKeys(item));
 
-  /// Whether this card has had its [days] and makes room for another. It keeps
-  /// its place until the end of the last day.
-  bool hasMadeRoom(Set<String> keys, int? days) {
-    if (days == null || _passed.isEmpty) return false;
-    final entry = _passedEntry(keys);
-    if (entry == null) return false;
-    final isToday = entry[1] >= _dayOf(clock());
-    return entry[0] - (isToday && entry[0] > 0 ? 1 : 0) >= days;
-  }
-
-  /// The user chose this video after all, so its days start again.
-  void forgetPassed(Set<String> keys) {
-    if (_passedEntry(keys) == null) return;
-    keys.forEach(_passed.remove);
-    _setPassed(keys, [0, _dayOf(clock())]);
-  }
-
-  /// Remembers a card given for a history topic, which gives 2 in all. False
-  /// when it was already given.
-  bool noteHistoryCard(Set<String> keys) {
-    if (_passedEntry(keys) != null) return false;
-    _setPassed(keys, [0, _dayOf(clock())]);
-    return true;
-  }
-
-  /// Whether this card had a place in an earlier Feed as a preference.
-  bool wasGiven(Set<String> keys) => _passedEntry(keys) != null;
-
-  bool wasShownInFeed(Set<String> keys, {DateTime? now}) =>
-      lastShownInFeed(keys, now: now) != null;
-
-  /// Remembers a shown video by its identity [keys]. Returns false when it was
-  /// already remembered, at [since] or later when given. Call [saveFeedMemory]
-  /// to keep it across restarts.
-  bool markShownInFeed(Set<String> keys, {DateTime? now, DateTime? since}) {
-    final time = now ?? DateTime.now();
-    if (keys.isEmpty) return false;
-    final last = lastShownInFeed(keys, now: time);
-    if (last != null &&
-        (since == null || last >= since.millisecondsSinceEpoch)) {
-      return false;
-    }
-    // A video ID covers all URL variants, so URLs are kept only without one.
-    final ids = keys.where((k) => !k.startsWith('url:')).toList();
-    for (final key in ids.isEmpty ? keys : ids) {
-      _feedMemory.remove(key);
-      _feedMemory[key] = time.millisecondsSinceEpoch;
-    }
-    return true;
-  }
-
-  static String _dateOf(DateTime time) =>
-      '${time.year}-${time.month}-${time.day}';
-
-  /// Identity keys of the videos the user does not want in the Feed today.
-  Set<String> notTodayKeys({DateTime? now}) =>
-      _notTodayDate == _dateOf(now ?? DateTime.now())
-          ? _notToday
-          : const <String>{};
-
-  /// Keeps the video with these identity [keys] out of the Feed until
-  /// tomorrow. Says nothing about the user's tastes.
-  Future<void> hideForToday(Set<String> keys, {DateTime? now}) async {
+  /// "Not Today": out of the Feed until tomorrow, then back once. Says nothing
+  /// about the user's tastes. [card] is the card to bring back.
+  Future<void> hideForToday(Set<String> keys, {FeedCard? card}) async {
     await init();
-    final today = _dateOf(now ?? DateTime.now());
-    if (_notTodayDate != today) {
-      _notToday.clear();
-      _notTodayDate = today;
-    }
-    _notToday.addAll(keys);
-    // Tomorrow it comes back as a video not shown yet.
-    keys.forEach(_feedMemory.remove);
+    records.notToday(keys, clock(), card: card);
     await _persist();
   }
 
   Future<void> undoHideForToday(Set<String> keys) async {
     await init();
-    _notToday.removeAll(keys);
+    records.undoNotToday(keys);
     await _persist();
   }
 
   Future<void> saveFeedMemory() async {
     await init();
-    final now = DateTime.now();
-    _feedMemory.removeWhere((_, shownAt) => !_isRecentlyShown(shownAt, now));
-    final excess = _feedMemory.length - _maxFeedMemoryEntries;
-    if (excess > 0) {
-      _feedMemory.keys.take(excess).toList().forEach(_feedMemory.remove);
-    }
-    final oldRandom = _randomSeen.length - _maxRandomSeenEntries;
-    if (oldRandom > 0) {
-      _randomSeen.keys.take(oldRandom).toList().forEach(_randomSeen.remove);
-    }
-    final oldPassed = _passed.length - _maxRandomSeenEntries;
-    if (oldPassed > 0) {
-      _passed.keys.take(oldPassed).toList().forEach(_passed.remove);
-    }
+    records.tidy(clock());
     await _persist();
   }
 
-  /// The saved first page of the last web \"All\" Feed, shown at opening before
-  /// the new Feed is ready. Null when nothing was saved or the data is damaged.
-  Future<LastFeedData?> readLastFeed() => _lastFeedStore.readLastFeed();
+  /// The cards that wait for the next opening of the Feed.
+  Future<List<FeedCard>> readLastFeed() => _lastFeedStore.readLastFeed();
 
-  /// Saves the first page of the \"All\" Feed each time a new one is ready.
-  Future<void> writeLastFeed(LastFeedData data) =>
-      _lastFeedStore.writeLastFeed(data);
+  Future<void> writeLastFeed(List<FeedCard> cards) =>
+      _lastFeedStore.writeLastFeed(cards);
 
   /// Erases the saved feed, used by clearHistory and a backup import.
   Future<void> clearLastFeed() => _lastFeedStore.clearLastFeed();
@@ -1381,14 +1192,8 @@ class LocalLibrary {
       },
       'blockedChannels': _blockedChannels.map((c) => c.toJson()).toList(),
       if (includeFeedMemory) ...{
-        'feedMemory': _feedMemory,
-        'randomSeen': _randomSeen,
-        'passed': _passed,
-        'feedDays': _feedDays,
+        'feedRecords': records.toJson(),
         'playedAt': _playedAt,
-        'historyCards': _historyCards,
-        if (_notToday.isNotEmpty)
-          'notToday': {'date': _notTodayDate, 'videos': _notToday.toList()},
         'sourceHealth': _sourceHealthLog,
         'odyseeNoticeShown': _odyseeNoticeShown,
       },
@@ -1574,6 +1379,7 @@ class LocalLibrary {
       ),
     );
 
+    _markWatched();
     await clearLastFeed();
     await clearLastPosition();
     await _persist();

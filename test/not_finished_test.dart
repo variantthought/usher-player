@@ -23,7 +23,7 @@ void main() {
     } catch (_) {
       // No storage in tests; the library keeps it in memory.
     }
-    expect(library.watchedKeys, contains('youtube:aaaaaaaaaaa'));
+    expect(library.isHiddenInFeed(video), isTrue);
     expect(library.history, isEmpty);
     expect(library.isNotFinished(video), isTrue);
     expect(library.historyWithNotFinished, [video]);

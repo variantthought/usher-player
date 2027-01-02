@@ -1,15 +1,14 @@
 import 'dart:async';
 import 'dart:math';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show ScrollDirection;
 import '../../core/models/video_item.dart';
 import '../../core/services/ai_content_detector.dart';
 import '../../core/services/feed_return.dart';
-import '../../core/services/feed_balance.dart';
+import '../../core/services/feed_engine.dart';
+import '../../core/services/feed_reason.dart';
 import '../../core/services/local_recommendation_service.dart';
 import '../../core/services/source_health.dart';
 import '../../core/storage/local_library.dart';
-import '../../core/storage/library_last_feed.dart';
 import '../../core/storage/secure_vault.dart';
 import '../../providers/peertube_provider.dart';
 import '../../router/player_router.dart';
@@ -46,114 +45,72 @@ class SubscriptionsFeedScreen extends StatefulWidget {
 }
 
 class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
+  /// After this time, a Feed is made new when the user comes to it.
+  static const Duration _feedAge = Duration(minutes: 30);
+
   late final LocalRecommendationService _recommendationService;
   final TextEditingController _searchController = TextEditingController();
+  final ScrollController _scrollController = ScrollController();
 
-  List<VideoItem> _items = [];
+  /// What was found for the Feed. Every tab is made from it, with the same
+  /// rule: see [FeedEngine].
+  FeedEngine? _engine;
+  DateTime? _engineAt;
+  final Map<String, _FeedTab> _tabs = {};
 
-  /// Every video already shown in this Feed, across cycles and Load More pages.
-  /// Replaced on refresh; [LocalLibrary.lastShownInFeed] covers earlier Feeds.
-  Set<String> _seenVideoIds = <String>{};
+  /// The results of a search, or Twitch's own list, which are not a Feed.
+  final _VideoList _list = _VideoList();
+  final _VideoList _twitch = _VideoList();
+  int _listGeneration = 0;
 
-  /// Set while the "All" Feed runs the 12-card cycle; null for searches,
-  /// single-provider chips and the starter Feed.
-  FeedCycleSession? _feedCycle;
-  DateTime? _feedStartedAt;
+  String _selectedPlatform = 'all';
+  String _activeSearchQuery = '';
+
+  /// One line about sites that gave nothing, or null when all is well.
+  String? _sourceNotice;
+  final Set<String> _boostedUrls = <String>{};
+  final Set<String> _dismissedUrls = <String>{};
+
+  /// Cards the user did something with: going on from them is no answer.
+  final Set<String> _chosenUrls = <String>{};
 
   /// False while another tab covers the Feed, which stays built underneath.
   bool _isTabVisible = true;
-
-  /// Tracks time away and signals when the user returns after 30+ minutes.
   final _feedReturn = FeedReturn();
-
-  /// Listens to app lifecycle (page hidden/shown).
   late final AppLifecycleListener _pageListener;
-
   Timer? _feedMemorySaveTimer;
+  Timer? _settingsTimer;
+  late String _lastFeedConfigSignature;
 
-  /// Make Room: preference cards really seen, waiting for the user to scroll
-  /// on. The one he stops at, or opens, is not passed by.
-  final Map<String, VideoItem> _seenCards = {};
-  final Set<String> _boostedUrls = <String>{};
-  final Set<String> _dismissedUrls = <String>{};
-  bool _isLoading = true;
-  bool _isLoadingMore = false;
-  bool _hasMoreResults = false;
-  int _currentPage = 1;
-  int _loadGeneration = 0;
-  String? _errorMessage;
+  bool get _isSearch => _activeSearchQuery.isNotEmpty;
+  bool get _isFeed => !_isSearch && _selectedPlatform != 'twitch';
+  _FeedTab? get _tab => _isFeed ? _tabs[_selectedPlatform] : null;
+  _VideoList get _shownList => _isSearch ? _list : _twitch;
 
-  /// The reason of each saved card, by original URL.
-  Map<String, FeedReason> _savedReasons = {};
-  String? _savedLastFavoriteUrl;
-  /// True while the saved cards are on screen: at opening, and after a toggle.
-  bool _showingSavedFeed = false;
-  /// True while a new Feed is being prepared behind the saved cards.
-  bool _preparingNewFeed = false;
-  /// The new Feed's first page, waiting to swap in after the user scrolls.
-  List<VideoItem>? _preparedItems;
-  FeedCycleSession? _preparedCycle;
-  Timer? _refreshBehindTimer;
+  List<FeedCard> get _cards => _tab?.run.cards ?? const [];
+  List<VideoItem> get _items =>
+      _isFeed ? [for (final c in _cards) c.video] : _shownList.items;
 
-  /// Tabs Remember: what each tab showed when the user left it.
-  final Map<String, _TabFeed> _tabFeeds = {};
-  static const Duration _tabFeedAge = Duration(minutes: 30);
-  DateTime? _loadedAt;
+  /// The wheel: only when there is nothing to show yet.
+  bool get _isLoading => _isFeed
+      ? _tab == null || _tab!.run.cards.isEmpty && _tab!.run.isWorking
+      : _shownList.isLoading && _shownList.items.isEmpty;
 
-  /// The new list of a site's own tab, ready behind the one on screen: to show
-  /// it from the top, or to go on with it below.
-  ({VoidCallback show, VoidCallback append})? _pendingNewFeed;
-
-  /// One Long Feed: the user reached the end and tapped Load More before the
-  /// new Feed was ready. It goes on below, and he keeps his place.
-  bool _appendWhenReady = false;
-
-  /// A new list behind did not come. Load More asks for it again.
-  bool _behindFailed = false;
-
-  /// When the new Feed that waits behind was ready.
-  DateTime? _readyAt;
-
-  /// The page and the Feed in the store of the last Feed.
-  (List<VideoItem>, FeedCycleSession)? _lastSaved;
-
-  /// The load that works behind the cards on screen, without the wheel.
-  int? _behindGeneration;
   bool get _isWorkingBehind =>
-      _preparingNewFeed || _behindGeneration == _loadGeneration;
+      _isFeed ? _tab?.run.isWorking ?? false : _shownList.isLoading;
 
   DateTime _now() => widget.clock?.call() ?? DateTime.now();
-  /// The cycle's own seen-video set for the prepared new Feed.
-  Set<String>? _preparedSeenVideoIds;
-  final ScrollController _scrollController = ScrollController();
-
-  /// Whether the list is at the top right now (no clients = top).
-  bool get _isFeedAtTop =>
-      !_scrollController.hasClients ||
-      _scrollController.position.pixels <= 1;
-
-  /// One line about sources that gave nothing, or null when all is well.
-  String? _sourceNotice;
-  String _selectedPlatform = 'all';
-  String _activeTopicLabel = '';
-  String _activeSearchQuery = '';
-  bool _isFreshBrowseFeed = false;
-  late String _lastFeedConfigSignature;
 
   String _computeFeedConfigSignature() {
     final providers = [
-      for (final key in const [
-        'youtube',
-        'peertube',
-        'odysee',
-        'archive',
-        'twitch',
-      ])
+      for (final key in FeedEngine.sites)
         '$key:${widget.library.isProviderEnabled(key)}',
     ].join(',');
     final favIds =
         widget.library.favoriteChannels.map((c) => c.id).join(',');
-    return '$providers|shorts:${widget.library.includeShorts}|hideWatched:${widget.library.hideWatchedInFeed}|buzz:${widget.library.buzzSeedEnabled}|favs:$favIds';
+    return '$providers|shorts:${widget.library.includeShorts}'
+        '|hideWatched:${widget.library.hideWatchedInFeed}'
+        '|buzz:${widget.library.buzzSeedEnabled}|favs:$favIds';
   }
 
   @override
@@ -163,84 +120,50 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       library: widget.library,
     );
     _lastFeedConfigSignature = _computeFeedConfigSignature();
-    _searchController.clear();
-    _activeSearchQuery = '';
     _openFeed();
     _pageListener = AppLifecycleListener(
-      onHide: () => _onFeedVisibility(page: false),
+      onHide: () {
+        _onFeedVisibility(page: false);
+        _saveWaitingCards();
+      },
       onShow: () => _onFeedVisibility(page: true),
     );
   }
 
-  void _onFeedVisibility({bool? tab, bool? page}) {
+  // ------------------------------------------------------------------ Opening
+
+  /// Opens with the cards that wait from the last time, without the wheel. The
+  /// new ones come in by themselves.
+  Future<void> _openFeed() async {
+    await widget.library.init();
     if (!mounted) return;
-    final isBack = _feedReturn.setVisible(
-      tab: tab,
-      page: page,
-      now: widget.clock?.call(),
+    // The first signature was made before the library was loaded.
+    _lastFeedConfigSignature = _computeFeedConfigSignature();
+    final saved = await widget.library.readLastFeed();
+    if (!mounted) return;
+    await _startEngine(saved);
+    if (!mounted) return;
+    _showTab();
+  }
+
+  /// A new Feed for all tabs, which begins with what [waiting] holds.
+  Future<void> _startEngine(List<FeedCard> waiting) async {
+    final hosts = await _getConnectedPeerTubeHosts();
+    _recommendationService
+      ..health.beginLoad()
+      ..peerTubeHosts = hosts
+      ..fetchFollowed = hosts.isEmpty
+          ? null
+          : () => _fetchPeerTubeSubscriptions(hosts);
+    _engine = FeedEngine(
+      library: widget.library,
+      source: _recommendationService,
+      saved: waiting,
+      isAllowed: (v) => !_dismissedUrls.contains(v.originalUrl),
+      language: LocalRecommendationService.resolvedDeviceLanguage(),
+      languages: LocalRecommendationService.deviceLanguages(),
     );
-    if (isBack &&
-        !_isLoading &&
-        !_preparingNewFeed &&
-        _searchController.text.isEmpty &&
-        _activeSearchQuery.isEmpty) {
-      _renew();
-    }
-  }
-
-  @override
-  void didUpdateWidget(covariant SubscriptionsFeedScreen oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.libraryRevision != oldWidget.libraryRevision) {
-      final nextSignature = _computeFeedConfigSignature();
-      if (nextSignature != _lastFeedConfigSignature) {
-        String sites(String signature) => signature.split('|').first;
-        String settings(String signature) =>
-            signature.substring(sites(signature).length);
-        final last = _lastFeedConfigSignature;
-        _lastFeedConfigSignature = nextSignature;
-        final isSitesOnly = settings(last) == settings(nextSignature);
-        _tabFeeds.removeWhere((tab, _) => !_isPlatformChipVisible(tab));
-        _tabFeeds.forEach((tab, feed) {
-          if (tab == 'all' || !isSitesOnly) feed.isStale = true;
-        });
-        if (!_isPlatformChipVisible(_selectedPlatform)) {
-          _showTab('all', remember: false);
-        } else if (_selectedPlatform != 'all' && isSitesOnly) {
-          // Another site was turned on or off: nothing changes in this tab.
-        } else if (!_refreshBehind()) {
-          _loadFeed(behind: true);
-        }
-      } else if (!_isPlatformChipVisible(_selectedPlatform)) {
-        _showTab('all', remember: false);
-      } else {
-        _removeNewlyWatched();
-      }
-    }
-  }
-
-  /// Drops a video from the loaded Feed as soon as it counts as watched.
-  /// Manual search results stay complete.
-  void _removeNewlyWatched() {
-    if (_activeSearchQuery.isNotEmpty) return;
-    final unwatched =
-        LocalRecommendationService.filterWatched(_items, widget.library);
-    if (unwatched.length == _items.length) return;
-    if (unwatched.isEmpty) {
-      _loadFeed();
-      return;
-    }
-    // The 12-card cycle keeps its card order; only the watched card leaves.
-    // Saved cards (_feedCycle == null while _showingSavedFeed) keep their
-    // saved order and are never reordered.
-    _items = _selectedPlatform == 'all' &&
-            _feedCycle == null &&
-            !_showingSavedFeed
-        ? LocalRecommendationService.enforceMaxConsecutivePerProvider(
-            unwatched,
-            maxConsecutivePerProvider: 2,
-          )
-        : unwatched;
+    _engineAt = _now();
   }
 
   Future<List<String>> _getConnectedPeerTubeHosts() async {
@@ -257,68 +180,244 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     }
   }
 
-  bool _isPlatformChipVisible(String platformKey) {
-    switch (platformKey) {
-      case 'all':
-        return true;
-      case 'twitch':
-        return widget.library.isProviderEnabled('twitch');
-      case 'youtube':
-        return widget.library.isProviderEnabled('youtube');
-      case 'peertube':
-        return widget.library.isProviderEnabled('peertube');
-      case 'odysee':
-        return widget.library.isProviderEnabled('odysee');
-      case 'archive':
-        return widget.library.isProviderEnabled('archive');
-      default:
-        return false;
+  Future<List<VideoItem>> _fetchPeerTubeSubscriptions(
+    List<String> hosts,
+  ) async {
+    if (!widget.library.isProviderEnabled('peertube')) return const [];
+    final provider = PeerTubeProvider(vault: widget.vault);
+    final groups = await Future.wait(
+      hosts.take(2).map((host) async {
+        try {
+          return await provider
+              .fetchSubscriptionsFeed(instanceHost: host)
+              .timeout(const Duration(seconds: 7));
+        } catch (_) {
+          return const <VideoItem>[];
+        }
+      }),
+    );
+    return [for (final group in groups) ...group.take(5)];
+  }
+
+  bool get _isEngineOld {
+    final at = _engineAt;
+    return at == null || _now().difference(at) >= _feedAge;
+  }
+
+  /// Shows the selected tab: as the user left it, else at once with what the
+  /// other tabs have found. What is new comes in below what he looks at.
+  void _showTab() {
+    if (!_isPlatformChipVisible(_selectedPlatform)) _selectedPlatform = 'all';
+    _sourceNotice = null;
+    final engine = _engine;
+    if (engine == null) {
+      setState(() {});
+      return;
+    }
+    if (_selectedPlatform == 'twitch') {
+      setState(() {});
+      _goTo(_twitch.offset);
+      final at = _twitch.loadedAt;
+      if (at == null || _now().difference(at) >= _feedAge) _loadTwitch();
+      return;
+    }
+    final known = _tabs[_selectedPlatform];
+    if (known != null) {
+      known.looked = known.bottom;
+      known.run.recheck();
+      setState(() {});
+      _goTo(known.offset);
+      if (_isEngineOld) {
+        _renewFeed();
+      } else if (!identical(known.run.engine, engine)) {
+        known.run.moveTo(engine);
+        _renew(known);
+      }
+      return;
+    }
+    final tab = _FeedTab(
+      engine.open(_selectedPlatform == 'all' ? null : _selectedPlatform),
+    );
+    _tabs[_selectedPlatform] = tab;
+    tab.run.showWaiting();
+    _goTo(0);
+    if (_isEngineOld) {
+      _renewFeed();
+    } else {
+      _renew(tab);
     }
   }
 
-  bool _isItemAllowedByProviderSettings(VideoItem item) {
-    if (item.instanceHost == 'archive.org' ||
-        item.originalUrl.contains('archive.org/')) {
-      return widget.library.isProviderEnabled('archive');
-    }
-    switch (item.source) {
-      case VideoPlatform.youtube:
-        return widget.library.isProviderEnabled('youtube');
-      case VideoPlatform.peertube:
-        return widget.library.isProviderEnabled('peertube');
-      case VideoPlatform.odysee:
-        return widget.library.isProviderEnabled('odysee');
-      case VideoPlatform.twitch:
-        return widget.library.isProviderEnabled('twitch');
-      case VideoPlatform.directStream:
-      case VideoPlatform.unknown:
-        return true;
+  void _leaveTab() {
+    final offset =
+        _scrollController.hasClients ? _scrollController.position.pixels : 0.0;
+    final tab = _tab;
+    if (tab != null) {
+      tab
+        ..offset = offset
+        ..bottom = _lowestOnScreen(tab);
+      tab.onScreen.clear();
+    } else if (!_isSearch) {
+      _twitch.offset = offset;
     }
   }
 
-  /// No favorites, topics or history yet: starter subjects fill the Feed.
-  bool get _isNewUser =>
-      _selectedPlatform != 'twitch' &&
-      !_recommendationService.hasLocalTasteSignals;
+  /// Puts the list where it was, once its cards are there.
+  void _goTo(double offset) {
+    final platform = _selectedPlatform;
+    if (_scrollController.hasClients) _scrollController.jumpTo(offset);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !_scrollController.hasClients ||
+          platform != _selectedPlatform ||
+          _isSearch) {
+        return;
+      }
+      final to = min(offset, _scrollController.position.maxScrollExtent);
+      if (_scrollController.position.pixels != to) {
+        _scrollController.jumpTo(to);
+      }
+    });
+  }
 
-  bool get _canPaginateFeed => _selectedPlatform != 'twitch';
+  // ------------------------------------------------------------------ Renewing
 
-  /// A new Feed waits, or is on its way, behind the cards on screen. Load More
+  /// Looks for what is new for [tab]. The cards he has looked at stay where
+  /// they are; after a refresh he asked for, the new Feed comes from the top.
+  Future<void> _renew(_FeedTab tab, {bool fromTop = false}) async {
+    tab.isFromTop = fromTop;
+    final work = tab.run.renew(
+      keep: () => tab.isFromTop ? 0 : tab.looked,
+      onChange: () => _onCards(tab),
+    );
+    setState(() {});
+    await work;
+  }
+
+  void _onCards(_FeedTab tab) {
+    if (!mounted) return;
+    if (tab.isFromTop) {
+      tab
+        ..isFromTop = false
+        ..looked = 0
+        ..offset = 0
+        ..onScreen.clear();
+    }
+    setState(() {
+      if (!tab.run.isWorking) {
+        tab.isLoadingMore = false;
+        if (identical(tab, _tab)) _reportSources(tab);
+      }
+    });
+    if (!tab.run.isWorking) _saveWaitingCards();
+  }
+
+  /// Makes the whole Feed new, for every tab. What was found and not shown yet
   /// goes on with it.
-  bool get _hasNewFeedBehind =>
-      _activeSearchQuery.isEmpty &&
-      ((_selectedPlatform == 'all' && _showingSavedFeed) ||
-          _pendingNewFeed != null ||
-          _behindGeneration == _loadGeneration ||
-          _behindFailed);
+  Future<void> _renewFeed({bool fromTop = false}) async {
+    final old = _engine;
+    if (old == null) return;
+    final tab = _tab;
+    if (tab != null && tab.onScreen.isNotEmpty) {
+      tab.looked = _lowestOnScreen(tab);
+    }
+    await _startEngine(old.waiting());
+    if (!mounted) return;
+    final now = _tab;
+    if (now == null) return;
+    now.run.moveTo(_engine!);
+    await _renew(now, fromTop: fromTop);
+  }
 
-  bool get _showLoadMoreFooter =>
-      _hasNewFeedBehind ||
-      (_canPaginateFeed && (_hasMoreResults || _isLoadingMore));
+  /// The refresh button, or pulling the list down.
+  Future<void> _refresh() async {
+    if (_scrollController.hasClients) _scrollController.jumpTo(0);
+    if (_isSearch) return _search(_activeSearchQuery);
+    if (_selectedPlatform == 'twitch') return _loadTwitch();
+    await _renewFeed(fromTop: true);
+  }
 
-  /// Explains missing sources in [_sourceNotice] and keeps a line for each in
-  /// the Library's Source Health record. Call inside setState.
-  void _reportSources(List<VideoItem> shown, {required bool isSearch}) {
+  Future<void> _loadMore() async {
+    if (!_isFeed) return _loadMoreResults();
+    final tab = _tab;
+    if (tab == null || tab.isLoadingMore) return;
+    final before = tab.run.cards.length;
+    setState(() => tab.isLoadingMore = true);
+    await tab.run.more(
+      keep: () => tab.looked,
+      onChange: () {
+        if (tab.run.cards.length >= before + 12) tab.isLoadingMore = false;
+        _onCards(tab);
+        if (!mounted || tab.run.isWorking) return;
+        if (tab.run.cards.length <= before && identical(tab, _tab)) {
+          _showLoadMoreError();
+        }
+      },
+    );
+  }
+
+  void _onFeedVisibility({bool? tab, bool? page}) {
+    if (!mounted) return;
+    final isBack = _feedReturn.setVisible(
+      tab: tab,
+      page: page,
+      now: widget.clock?.call(),
+    );
+    if (!isBack || _isSearch || _searchController.text.isNotEmpty) return;
+    if (_selectedPlatform == 'twitch') {
+      _loadTwitch();
+    } else if (!(_tab?.run.isWorking ?? true)) {
+      _renewFeed();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant SubscriptionsFeedScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.libraryRevision == oldWidget.libraryRevision) return;
+    // Watched, refused or blocked in the player, or a site turned off.
+    for (final tab in _tabs.values) {
+      tab.run.recheck();
+    }
+    _twitch.items.removeWhere((v) => !_mayList(v) || widget.library.isHiddenInFeed(v));
+    _list.items.removeWhere((v) => !_mayList(v));
+    _tabs.removeWhere((name, _) => !_isPlatformChipVisible(name));
+    if (!_isPlatformChipVisible(_selectedPlatform)) {
+      _selectedPlatform = 'all';
+      if (!_isSearch) _showTab();
+    }
+    final signature = _computeFeedConfigSignature();
+    if (signature == _lastFeedConfigSignature || _engine == null) return;
+    _lastFeedConfigSignature = signature;
+    // Once he has finished with the toggles.
+    _settingsTimer?.cancel();
+    _settingsTimer = Timer(const Duration(seconds: 1), () {
+      if (mounted) _renewFeed();
+    });
+  }
+
+  bool _isPlatformChipVisible(String platform) =>
+      platform == 'all' ||
+      FeedEngine.sites.contains(platform) &&
+          widget.library.isProviderEnabled(platform);
+
+  /// Keeps the cards that wait for the next opening.
+  void _saveWaitingCards() {
+    final engine = _engine;
+    if (engine == null) return;
+    unawaited(
+      widget.library.writeLastFeed(engine.waiting()).catchError((Object _) {}),
+    );
+  }
+
+  /// Explains missing sites in [_sourceNotice] and keeps a line for each in the
+  /// Library's Source Health record. Call inside setState.
+  void _reportSources(_FeedTab tab) => _report(
+        shown: [for (final c in tab.run.cards) c.video],
+        empty: tab.run.emptySites,
+      );
+
+  void _report({required List<VideoItem> shown, List<String> empty = const []}) {
     final health = _recommendationService.health;
     final counts = <String, int>{};
     for (final item in shown) {
@@ -337,7 +436,6 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     String two(int n) => n.toString().padLeft(2, '0');
     final time = '${now.year}-${two(now.month)}-${two(now.day)} '
         '${two(now.hour)}:${two(now.minute)}';
-
     for (final key in asked) {
       final name = SourceHealth.names[key]!;
       final reason = health.failures[key];
@@ -345,9 +443,9 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       if (reason != null) {
         silent.add(name);
         lines.add('$time  $name: $reason, $count videos');
-      } else if (count == 0 && !isSearch && health.hasAnswered(key)) {
+      } else if (empty.contains(key)) {
         nothingNew.add(name);
-        lines.add('$time  $name: answered, nothing new, 0 videos');
+        lines.add('$time  $name: nothing new, $count videos');
       }
     }
     widget.library.addSourceHealth(lines).catchError((_) {});
@@ -358,1096 +456,160 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     } else if (silent.isNotEmpty) {
       _sourceNotice = '${silent.join(', ')} did not answer. Tap to retry.';
     } else if (nothingNew.isNotEmpty) {
-      _sourceNotice = 'No new ${nothingNew.join(', ')} videos right now.';
+      _sourceNotice = 'Nothing new from ${nothingNew.join(', ')} today.';
     } else {
       _sourceNotice = null;
     }
   }
 
-  /// Quick Toggle: after a change of settings, the cards that may stay remain
-  /// on screen, without the wheel, and the new Feed is prepared behind them,
-  /// once the user has finished with the toggles. Returns false when there is
-  /// nothing to keep, and the Feed has to be loaded as usual.
-  bool _refreshBehind({bool isNow = false}) {
-    final cycle = _feedCycle;
-    if (_isLoading ||
-        _selectedPlatform != 'all' ||
-        _activeSearchQuery.isNotEmpty ||
-        _searchController.text.trim().isNotEmpty ||
-        (cycle == null && !_showingSavedFeed)) {
-      return false;
-    }
-    final kept = LocalRecommendationService.filterFeedItems(
-      _items,
-      widget.library,
-    );
-    if (kept.isEmpty) return false;
-    if (cycle != null) {
-      _savedReasons = {
-        for (final item in kept)
-          if (_reasonOf(item) case final reason?) item.originalUrl: reason,
-      };
-      _savedLastFavoriteUrl = cycle.lastFavoriteUrl;
-    }
-    // Whatever is still on its way belongs to the old settings.
-    final generation = ++_loadGeneration;
-    _dropPreparedFeed();
-    _items = kept;
-    _feedCycle = null;
-    _showingSavedFeed = true;
-    _isLoadingMore = false;
-    _hasMoreResults = false;
-    _sourceNotice = null;
-    _errorMessage = null;
-    _refreshBehindTimer?.cancel();
-    if (isNow) {
-      _behindWork = _prepareNewFeed();
-      return true;
-    }
-    _refreshBehindTimer = Timer(const Duration(seconds: 1), () {
-      if (!mounted || generation != _loadGeneration) return;
-      _prepareNewFeed();
-    });
-    return true;
-  }
+  // ------------------------------------------------------- Search and Twitch
 
-  Future<void>? _behindWork;
+  bool _mayList(VideoItem v) =>
+      (!FeedEngine.sites.contains(FeedEngine.siteOf(v)) ||
+          widget.library.isProviderEnabled(FeedEngine.siteOf(v))) &&
+      !widget.library.isBlockedVideo(v) &&
+      (widget.library.includeShorts ||
+          !LocalRecommendationService.isShortVideo(v)) &&
+      !_dismissedUrls.contains(v.originalUrl);
 
-  /// Makes the Feed new, with the cards on screen until it is ready. The wheel
-  /// shows only when there is nothing to keep, and for a search.
-  Future<void> _renew() async {
-    if (_isLoading ||
-        _items.isEmpty ||
-        _errorMessage != null ||
-        _activeSearchQuery.isNotEmpty ||
-        _searchController.text.trim().isNotEmpty) {
-      return _loadFeed();
-    }
-    if (_refreshBehind(isNow: true)) {
-      setState(() {});
-      await _behindWork;
-      return;
-    }
-    await _loadFeed(behind: true);
-  }
-
-  /// The user asked for it: go to the top, so that the new Feed comes in by
-  /// itself.
-  Future<void> _refresh() async {
-    if (_scrollController.hasClients) _scrollController.jumpTo(0);
-    final readyAt = _readyAt;
-    if (readyAt != null && _now().difference(readyAt) < _tabFeedAge) {
-      // It is ready already.
-      final pending = _pendingNewFeed;
-      if (pending != null) {
-        _pendingNewFeed = null;
-        pending.show();
-        return;
-      }
-      if (_preparedItems != null && _showingSavedFeed) {
-        _showPreparedFeed();
-        return;
-      }
-    }
-    await _renew();
-  }
-
-  /// Keeps what this tab shows, for when the user comes back to it.
-  void _rememberTab() {
-    if (_isLoading ||
-        _items.isEmpty ||
-        _errorMessage != null ||
-        _activeSearchQuery.isNotEmpty) {
-      return;
-    }
-    _tabFeeds[_selectedPlatform] = _TabFeed(
-      items: _items,
-      seenVideoIds: _seenVideoIds,
-      cycle: _feedCycle,
-      startedAt: _feedStartedAt,
-      topicLabel: _activeTopicLabel,
-      isFreshBrowse: _isFreshBrowseFeed,
-      page: _currentPage,
-      hasMore: _hasMoreResults,
-      isLoadingMore: _isLoadingMore && _feedCycle != null,
-      isSaved: _showingSavedFeed,
-      savedReasons: Map.of(_savedReasons),
-      savedLastFavoriteUrl: _savedLastFavoriteUrl,
-      preparedItems: _preparedItems,
-      preparedCycle: _preparedCycle,
-      preparedSeenVideoIds: _preparedSeenVideoIds,
-      readyAt: _readyAt,
-      sourceNotice: _sourceNotice,
-      offset: _scrollController.hasClients
-          ? _scrollController.position.pixels
-          : 0,
-      loadedAt: _loadedAt,
-      isStale: _isWorkingBehind ||
-          _pendingNewFeed != null ||
-          (_refreshBehindTimer?.isActive ?? false) ||
-          (_showingSavedFeed && _preparedItems == null),
-    );
-  }
-
-  /// Shows [platform]'s tab: as the user left it, else with its cards of the
-  /// "All" Feed or the last saved Feed while its own are on their way.
-  void _showTab(String platform, {bool remember = true}) {
-    if (remember) _rememberTab();
-    ++_loadGeneration;
-    _refreshBehindTimer?.cancel();
-    _dropPreparedFeed();
-    _behindFailed = false;
-    _seenCards.clear();
-    _selectedPlatform = platform;
-    if (_searchController.text.trim().isNotEmpty) {
-      _items = const [];
-      _loadFeed();
-      return;
-    }
-    _activeSearchQuery = '';
-
-    List<VideoItem> keep(List<VideoItem> items) =>
-        LocalRecommendationService.filterFeedItems(
-          items
-              .where((v) => !_dismissedUrls.contains(v.originalUrl))
-              .toList(),
-          widget.library,
-        );
-
-    final feed = _tabFeeds.remove(platform);
-    final kept = feed == null ? const <VideoItem>[] : keep(feed.items);
-    if (feed != null && kept.isNotEmpty) {
-      setState(() {
-        _items = kept;
-        _seenVideoIds = feed.seenVideoIds;
-        _feedCycle = feed.cycle;
-        _feedStartedAt = feed.startedAt;
-        _activeTopicLabel = feed.topicLabel;
-        _isFreshBrowseFeed = feed.isFreshBrowse;
-        _currentPage = feed.page;
-        _hasMoreResults = feed.hasMore;
-        _isLoadingMore = feed.isLoadingMore;
-        _showingSavedFeed = feed.isSaved;
-        _savedReasons = feed.savedReasons;
-        _savedLastFavoriteUrl = feed.savedLastFavoriteUrl;
-        _preparedItems = feed.preparedItems;
-        _preparedCycle = feed.preparedCycle;
-        _preparedSeenVideoIds = feed.preparedSeenVideoIds;
-        _readyAt = feed.preparedItems == null ? null : feed.readyAt;
-        _sourceNotice = feed.sourceNotice;
-        _loadedAt = feed.loadedAt;
-        _errorMessage = null;
-        _isLoading = false;
-      });
-      _goTo(feed.offset);
-      final loadedAt = feed.loadedAt;
-      if (feed.isStale ||
-          loadedAt == null ||
-          _now().difference(loadedAt) >= _tabFeedAge) {
-        _renew();
-      }
-      return;
-    }
-
-    final all = _tabFeeds['all'];
-    final fromAll = platform == 'all'
-        ? const <VideoItem>[]
-        : keep(all?.items ?? const [])
-            .where(
-              (v) => LocalRecommendationService.sourceKeyOf(v) == platform,
-            )
-            .toList();
-    setState(() {
-      _items = fromAll;
-      _seenVideoIds = <String>{};
-      _feedCycle = null;
-      _isFreshBrowseFeed = _isNewUser;
-      _showingSavedFeed = false;
-      _savedReasons = {
-        for (final v in fromAll)
-          if (all?.cycle?.reasonFor(v) ?? all?.savedReasons[v.originalUrl]
-              case final reason?)
-            v.originalUrl: reason,
-      };
-      _savedLastFavoriteUrl = null;
-      _activeTopicLabel = _recommendationService.deriveQueryFromHistory();
-      _currentPage = 1;
-      _hasMoreResults = false;
-      _isLoadingMore = false;
-      _sourceNotice = null;
-      _errorMessage = null;
-      _isLoading = fromAll.isEmpty;
-    });
-    _goTo(0);
-    if (platform == 'all') {
-      _openFeed();
-    } else {
-      _loadFeed(behind: fromAll.isNotEmpty);
-    }
-  }
-
-  /// Puts the list where it was, once its cards are there.
-  void _goTo(double offset) {
-    final generation = _loadGeneration;
-    if (_scrollController.hasClients) _scrollController.jumpTo(offset);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scrollController.hasClients) return;
-      // Asked to renew at once: the cards are the same, so is the place.
-      if (generation != _loadGeneration && generation + 1 != _loadGeneration) {
-        return;
-      }
-      if (_scrollController.position.pixels != offset) {
-        _scrollController.jumpTo(
-          min(offset, _scrollController.position.maxScrollExtent),
-        );
-      }
-    });
-  }
-
-  /// Cancels a Feed prepared behind the saved cards so it never swaps in.
-  void _dropPreparedFeed() {
-    _pendingNewFeed = null;
-    _behindGeneration = null;
-    _preparingNewFeed = false;
-    _preparedItems = null;
-    _preparedCycle = null;
-    _readyAt = null;
-    _appendWhenReady = false;
-  }
-
-  /// The new Feed did not come: the cards on screen stay, and Load More asks
-  /// for it again.
-  void _newFeedFailed() {
-    final wasAsked = _appendWhenReady;
-    _dropPreparedFeed();
-    setState(() {
-      _reportSources(const <VideoItem>[], isSearch: false);
-      _isLoadingMore = false;
-    });
-    if (wasAsked) _showLoadMoreError();
-  }
-
-  /// Opens the Feed: shows the saved \"All\" Feed at once (without the wheel)
-  /// and prepares the new Feed behind it, or loads normally when there is
-  /// nothing saved. Opening only.
-  Future<void> _openFeed() async {
-    if (!mounted) return;
-    if (!_isPlatformChipVisible(_selectedPlatform)) {
-      _selectedPlatform = 'all';
-    }
-    final generation = _loadGeneration;
-    await widget.library.init();
-    if (!mounted || generation != _loadGeneration) return;
-    // The first signature was made before the library was loaded. Without this,
-    // the shell's first libraryRevision would look like a change of settings
-    // and replace the saved Feed by the wheel.
-    _lastFeedConfigSignature = _computeFeedConfigSignature();
-    if (_selectedPlatform != 'all') {
-      _loadFeed();
-      return;
-    }
-    // No local taste signals means there is nothing meaningful saved: load
-    // normally instead of showing a saved Feed.
-    if (!_recommendationService.hasLocalTasteSignals) {
-      _loadFeed();
-      return;
-    }
-    final saved = await widget.library.readLastFeed();
-    if (!mounted || generation != _loadGeneration) return;
-    final cards = <VideoItem>[];
-    final reasons = <String, FeedReason>{};
-    String? lastFavoriteUrl;
-    if (saved != null) {
-      final surviving = LocalRecommendationService.filterFeedItems(
-        [
-          for (final c in saved.cards.followedBy(saved.spares)) c.video,
-        ],
-        widget.library,
-      );
-      final survivingUrls = surviving.map((v) => v.originalUrl).toSet();
-      bool mayShow(LastFeedCard card) =>
-          // A random video the user has already seen does not come back.
-          !(_isRandom(card.reason) && _randomSeenAt(card.video) != null) &&
-          // Neither does a card that has made room for another.
-          !widget.library.hasMadeRoom(
-            LocalRecommendationService.videoIdentityKeys(card.video),
-            card.reason.kind.daysInPlace,
-          ) &&
-          survivingUrls.contains(card.video.originalUrl) &&
-          !LocalRecommendationService.isTooOld(card.video);
-      final inFeed = {for (final c in saved.cards) c.video.originalUrl};
-      final spares = saved.spares
-          .where((c) => mayShow(c) && !inFeed.contains(c.video.originalUrl))
-          .toList();
-      for (final card in saved.cards) {
-        var shown = mayShow(card) ? card : null;
-        if (shown == null) {
-          // Its place goes to another video of the same site, so the Feed
-          // keeps its 2 whole blocks: 24 cards, or 30 with Twitch.
-          final site = LocalRecommendationService.sourceKeyOf(card.video);
-          final same = spares.where((c) =>
-              LocalRecommendationService.sourceKeyOf(c.video) == site);
-          shown = (_isRandom(card.reason)
-                  ? same.where((c) => _isRandom(c.reason))
-                  : same)
-              .firstOrNull;
-          if (shown == null) continue;
-          spares.remove(shown);
-        }
-        cards.add(shown.video);
-        reasons[shown.video.originalUrl] = shown.reason;
-      }
-      lastFavoriteUrl = saved.lastFavoriteUrl;
-      if (lastFavoriteUrl != null &&
-          !cards.any((v) => v.originalUrl == lastFavoriteUrl)) {
-        lastFavoriteUrl = null;
-      }
-    }
-    if (cards.isNotEmpty) {
-      setState(() {
-        _items = cards;
-        _savedReasons = reasons;
-        _savedLastFavoriteUrl = lastFavoriteUrl;
-        _activeTopicLabel = _recommendationService.deriveQueryFromHistory();
-        _showingSavedFeed = true;
-        _feedStartedAt = DateTime.now();
-        _loadedAt = _now();
-        _isLoading = false;
-        _sourceNotice = null;
-        _errorMessage = null;
-      });
-      _prepareNewFeed();
-      return;
-    }
-    _loadFeed();
-  }
-
-  /// Prepares the new \"All\" Feed behind the saved cards, without the wheel.
-  Future<void> _prepareNewFeed() async {
-    if (_preparingNewFeed) return;
-    _preparingNewFeed = true;
-    _recommendationService.health.beginLoad();
-    final generation = _loadGeneration;
-    try {
-      await widget.library.init();
-      if (!mounted || generation != _loadGeneration || !_showingSavedFeed) {
-        return;
-      }
-      final queryText = _searchController.text.trim();
-      if (_selectedPlatform != 'all' || queryText.isNotEmpty) {
-        _dropPreparedFeed();
-        if (_isLoadingMore) setState(() => _isLoadingMore = false);
-        return;
-      }
-
-      final connectedHosts = await _getConnectedPeerTubeHosts();
-
-      Future<List<VideoItem>> Function()? fetchExtraTier2;
-      if (_selectedPlatform == 'peertube' || _selectedPlatform == 'all') {
-        if (widget.library.isProviderEnabled('peertube') &&
-            connectedHosts.isNotEmpty) {
-          final ptProvider = PeerTubeProvider(vault: widget.vault);
-          fetchExtraTier2 = () async {
-            final subGroups = await Future.wait(
-              connectedHosts.take(2).map((host) async {
-                try {
-                  final subItems = await ptProvider
-                      .fetchSubscriptionsFeed(instanceHost: host)
-                      .timeout(
-                        const Duration(seconds: 7),
-                        onTimeout: () => const <VideoItem>[],
-                      );
-                  return subItems.take(5).toList();
-                } catch (_) {
-                  return const <VideoItem>[];
-                }
-              }),
-            );
-            return [for (final group in subGroups) ...group];
-          };
-        }
-      }
-
-      final seenVideoIds = <String>{};
-      // The cards on screen now also count as seen.
-      final onScreen = {
-        for (final v in _items)
-          ...LocalRecommendationService.videoIdentityKeys(v),
-      };
-      final openedAt = DateTime.now().millisecondsSinceEpoch;
-      final cycle = _recommendationService.startFeedCycle(
-        seenVideoIds: seenVideoIds,
-        connectedPeerTubeHosts: connectedHosts,
-        fetchExtraTier2: fetchExtraTier2,
-        isAllowed: (item) => !_dismissedUrls.contains(item.originalUrl),
-        lastShownAt: (item) => widget.library.lastShownInFeed(
-          LocalRecommendationService.videoIdentityKeys(item),
-        ),
-        randomShownAt: (item) =>
-            LocalRecommendationService.videoIdentityKeys(item)
-                    .any(onScreen.contains)
-                ? openedAt
-                : _randomSeenAt(item),
-      );
-      // nextPage() already returns unique, filtered cards. Keep only the
-      // dismissed URLs and filter again when the Feed is shown.
-      final firstPage = await cycle.nextPage();
-      if (!mounted || generation != _loadGeneration || !_showingSavedFeed) {
-        return;
-      }
-
-      // New Feed empty: keep the saved cards, show the usual source notice,
-      // never the error page. Never save an empty Feed.
-      if (firstPage.isEmpty) {
-        _newFeedFailed();
-        return;
-      }
-
-      // Save the ready first page so it can be shown at the next opening.
-      await _saveLastFeedPage(firstPage, cycle);
-      if (!mounted || generation != _loadGeneration || !_showingSavedFeed) {
-        return;
-      }
-
-      _preparedItems = firstPage;
-      _preparedCycle = cycle;
-      _preparedSeenVideoIds = seenVideoIds;
-      _preparingNewFeed = false;
-      _readyAt = _now();
-
-      // At the top means where the list is right now, not whether the user
-      // ever scrolled (no clients = top). Otherwise the saved cards stay, and
-      // the new Feed goes on below them with Load More.
-      if (_appendWhenReady) {
-        _appendPreparedFeed();
-      } else if (_isFeedAtTop) {
-        _showPreparedFeed();
-      } else {
-        setState(() {});
-      }
-    } catch (_) {
-      // New Feed failed: keep the saved cards, show the usual source notice,
-      // never the error page.
-      if (!mounted || generation != _loadGeneration || !_showingSavedFeed) {
-        return;
-      }
-      _newFeedFailed();
-    }
-  }
-
-  /// One Long Feed: the new Feed goes on below the cards on screen. Nothing
-  /// above moves, and no video comes twice.
-  void _appendPreparedFeed() {
-    final items = _preparedItems;
-    final cycle = _preparedCycle;
-    if (items == null || cycle == null) return;
-    _seenVideoIds = _preparedSeenVideoIds ?? <String>{};
-    final below = cycle.continueBelow(items, _items);
-    setState(() {
-      _items = [..._items, ...below];
-      _feedCycle = cycle;
-      _loadedAt = _now();
-      _currentPage = 1;
-      _hasMoreResults = cycle.hasMore;
-      _isLoadingMore = false;
-      _isFreshBrowseFeed = _isNewUser;
-      _lastFeedConfigSignature = _computeFeedConfigSignature();
-      _savedLastFavoriteUrl = null;
-      _dropPreparedFeed();
-      _preparedSeenVideoIds = null;
-      _showingSavedFeed = false;
-      _reportSources(items, isSearch: false);
-    });
-    unawaited(_saveLastFeedPage(items, cycle));
-    if (below.isEmpty) _loadMore();
-  }
-
-  /// Load More while a new Feed waits, or is on its way, behind the cards.
-  void _loadMoreOfNewFeed() {
-    final pending = _pendingNewFeed;
-    if (pending != null) {
-      _pendingNewFeed = null;
-      pending.append();
-      return;
-    }
-    if (_preparedItems != null && _showingSavedFeed) {
-      _appendPreparedFeed();
-      return;
-    }
-    final isOnItsWay =
-        _isWorkingBehind || (_refreshBehindTimer?.isActive ?? false);
-    if (!isOnItsWay && !_showingSavedFeed) {
-      _loadFeed(behind: true, isMore: true);
-      return;
-    }
-    setState(() {
-      _isLoadingMore = true;
-      _appendWhenReady = true;
-    });
-    if (!isOnItsWay) _prepareNewFeed();
-  }
-
-  /// Shows the prepared new Feed, in place of the saved cards, from the top.
-  /// Filters again at this moment and loads as a fresh Feed so Load More keeps
-  /// working.
-  void _showPreparedFeed() {
-    final items = _preparedItems;
-    final cycle = _preparedCycle;
-    if (items == null || cycle == null) return;
-    final shown = LocalRecommendationService.filterFeedItems(
-      items.where((i) => !_dismissedUrls.contains(i.originalUrl)).toList(),
-      widget.library,
-    );
-    setState(() {
-      _items = shown;
-      _feedCycle = cycle;
-      _seenVideoIds = _preparedSeenVideoIds ?? <String>{};
-      _feedStartedAt = DateTime.now();
-      _loadedAt = _now();
-      _activeTopicLabel = _recommendationService.deriveQueryFromHistory();
-      _currentPage = 1;
-      _hasMoreResults = cycle.hasMore;
-      _isFreshBrowseFeed = _isNewUser;
-      _lastFeedConfigSignature = _computeFeedConfigSignature();
-      _savedReasons.clear();
-      _savedLastFavoriteUrl = null;
-      _seenCards.clear();
-      _preparedItems = null;
-      _preparedCycle = null;
-      _preparedSeenVideoIds = null;
-      _readyAt = null;
-      _isLoadingMore = false;
-      _showingSavedFeed = false;
-      _preparingNewFeed = false;
-      // _reportSources must be called inside setState.
-      _reportSources(shown, isSearch: false);
-    });
-    if (_scrollController.hasClients) {
-      _scrollController.jumpTo(0);
-    }
-  }
-
-  /// Saves the first page of the just-ready \"All\" Feed so it can be shown at
-  /// the next opening, before the new Feed is ready. Cards are stored in
-  /// order with their FeedReason (kind and detail) and lastFavoriteUrl;
-  /// descriptions are cut to 300 characters. Full storage is ignored.
-  Future<void> _saveLastFeedPage(List<VideoItem> items, FeedCycleSession cycle) async {
-    _lastSaved = (items, cycle);
-    await widget.library.writeLastFeed(LastFeedData(
-      spares: [
-        for (final (:video, :reason) in cycle.spareCards())
-          LastFeedCard(video: video, reason: reason),
-      ],
-      cards: [
-        for (final item in items)
-          LastFeedCard(
-            video: item,
-            reason: cycle.reasonFor(item) ?? FeedReason(FeedReasonKind.fresh),
-          ),
-      ],
-      lastFavoriteUrl: cycle.lastFavoriteUrl,
-    ));
-  }
-
-  /// With [behind], the cards on screen stay until the new ones are ready. Not
-  /// for the "All" Feed of 12 cards, which has [_refreshBehind].
-  /// [isMore] when Load More asked for it: it goes on below.
-  Future<void> _loadFeed({
-    String? explicitQuery,
-    bool behind = false,
-    bool isMore = false,
-  }) async {
-    if (!mounted) return;
-    if (!_isPlatformChipVisible(_selectedPlatform)) {
-      _selectedPlatform = 'all';
-    }
-    final isSearch =
-        (explicitQuery ?? _searchController.text).trim().isNotEmpty;
-    if (isSearch && _activeSearchQuery.isEmpty) {
-      _rememberTab();
-    } else if (!isSearch && _activeSearchQuery.isNotEmpty) {
+  Future<void> _search(String text) async {
+    final query = text.trim();
+    if (query.isEmpty) {
       // The search is over: back to the tab as it was.
-      _showTab(_selectedPlatform, remember: false);
+      _listGeneration++;
+      final was = _isSearch;
+      _activeSearchQuery = '';
+      if (was) _showTab();
       return;
     }
-    final isBehind = behind &&
-        !isSearch &&
-        _items.isNotEmpty &&
-        _selectedPlatform != 'all';
-    final generation = ++_loadGeneration;
-    _seenCards.clear();
-    // A refresh, chip, search or return cancels any waiting prepared Feed.
-    _dropPreparedFeed();
-    _refreshBehindTimer?.cancel();
-    _behindFailed = false;
-    final hadMore = _hasMoreResults;
-    if (isBehind) {
-      setState(() {
-        _behindGeneration = generation;
-        _isLoading = false;
-        _isLoadingMore = isMore;
-        _appendWhenReady = isMore;
-        _hasMoreResults = false;
-        _errorMessage = null;
-        _sourceNotice = null;
-      });
-    } else {
-      setState(() {
-      _isLoading = true;
-      _isLoadingMore = false;
-      _hasMoreResults = false;
-      _currentPage = 1;
-      _errorMessage = null;
-      _sourceNotice = null;
-      _showingSavedFeed = false;
-      _savedReasons.clear();
-      _savedLastFavoriteUrl = null;
-      });
-    }
-    _recommendationService.health.beginLoad();
-
-    try {
-      // Favorites, topics and the Feed's memory must be loaded first.
-      await widget.library.init();
-      if (!mounted || generation != _loadGeneration) return;
-      final queryText = (explicitQuery ?? _searchController.text).trim();
-      final isFreshBrowse =
-          queryText.isEmpty && !_recommendationService.hasLocalTasteSignals;
-      final topic = isFreshBrowse
-          ? 'To start: News, Sports, Science and Trailers'
-          : _recommendationService.deriveQueryFromHistory(
-              explicitQuery: queryText,
-            );
-      final connectedHosts = await _getConnectedPeerTubeHosts();
-
-      Future<List<VideoItem>> Function()? fetchExtraTier2;
-      if (queryText.isEmpty &&
-          (_selectedPlatform == 'all' || _selectedPlatform == 'peertube') &&
-          widget.library.isProviderEnabled('peertube') &&
-          connectedHosts.isNotEmpty) {
-        final ptProvider = PeerTubeProvider(vault: widget.vault);
-        fetchExtraTier2 = () async {
-          final subGroups = await Future.wait(
-            connectedHosts.take(2).map((host) async {
-              try {
-                final subItems = await ptProvider
-                    .fetchSubscriptionsFeed(instanceHost: host)
-                    .timeout(
-                      const Duration(seconds: 7),
-                      onTimeout: () => const <VideoItem>[],
-                    );
-                return subItems.take(5).toList();
-              } catch (_) {
-                return const <VideoItem>[];
-              }
-            }),
-          );
-          return [for (final group in subGroups) ...group];
-        };
-      }
-
-      final seenVideoIds = <String>{};
-      if (_selectedPlatform == 'all' && queryText.isEmpty) {
-        final cycle = _recommendationService.startFeedCycle(
-          seenVideoIds: seenVideoIds,
-          connectedPeerTubeHosts: connectedHosts,
-          fetchExtraTier2: fetchExtraTier2,
-          isAllowed: (item) => !_dismissedUrls.contains(item.originalUrl),
-          lastShownAt: (item) => widget.library.lastShownInFeed(
-            LocalRecommendationService.videoIdentityKeys(item),
-          ),
-          randomShownAt: _randomSeenAt,
-        );
-        final firstPage = await cycle.nextPage();
-        if (!mounted || generation != _loadGeneration) return;
-        _lastFeedConfigSignature = _computeFeedConfigSignature();
-        setState(() {
-          _items = firstPage;
-          _seenVideoIds = seenVideoIds;
-          _feedCycle = cycle;
-          _feedStartedAt = DateTime.now();
-          _loadedAt = _now();
-          _activeTopicLabel = topic;
-          _activeSearchQuery = queryText;
-          _isFreshBrowseFeed = isFreshBrowse;
-          _currentPage = 1;
-          _hasMoreResults = firstPage.isNotEmpty && cycle.hasMore;
-          _isLoading = false;
-          _reportSources(firstPage, isSearch: false);
-        });
-        // Save the ready first page so it can be shown at the next opening. An
-        // empty one (offline) must not erase the last good Feed.
-        if (firstPage.isNotEmpty) {
-          unawaited(_saveLastFeedPage(firstPage, cycle));
-        }
-        return;
-      }
-
-      // A site's own tab: the same Feed as "All", with that site alone. Twitch
-      // has its own list, and a search is not a Feed.
-      FeedCycleSession? siteCycle;
-      if (queryText.isEmpty &&
-          _selectedPlatform != 'all' &&
-          _selectedPlatform != 'twitch') {
-        final onScreen = {
-          if (isBehind)
-            for (final v in _items)
-              ...LocalRecommendationService.videoIdentityKeys(v),
-        };
-        final openedAt = DateTime.now().millisecondsSinceEpoch;
-        siteCycle = _recommendationService.startFeedCycle(
-          site: _selectedPlatform,
-          seenVideoIds: seenVideoIds,
-          connectedPeerTubeHosts: connectedHosts,
-          fetchExtraTier2: fetchExtraTier2,
-          isAllowed: (item) => !_dismissedUrls.contains(item.originalUrl),
-          lastShownAt: (item) => widget.library.lastShownInFeed(
-            LocalRecommendationService.videoIdentityKeys(item),
-          ),
-          randomShownAt: (item) =>
-              LocalRecommendationService.videoIdentityKeys(item)
-                      .any(onScreen.contains)
-                  ? openedAt
-                  : _randomSeenAt(item),
-        );
-      }
-
-      final results = siteCycle != null
-          ? await siteCycle.nextPage()
-          : await _recommendationService.fetchFeed(
-              query: queryText.isEmpty ? null : queryText,
-              platformFilter: _selectedPlatform,
-              connectedPeerTubeHosts: connectedHosts,
-              page: 1,
-            );
-      if (!mounted || generation != _loadGeneration) return;
-
-      final combined = <VideoItem>[];
-      for (final item in siteCycle != null ? const <VideoItem>[] : results) {
-        if (!_isItemAllowedByProviderSettings(item)) {
-          continue;
-        }
-        if (widget.library.isBlockedVideo(item)) continue;
-        if (!widget.library.includeShorts &&
-            LocalRecommendationService.isShortVideo(item)) {
-          continue;
-        }
-        if (_dismissedUrls.contains(item.originalUrl)) continue;
-        final ids = LocalRecommendationService.videoIdentityKeys(item);
-        if (ids.any(seenVideoIds.contains)) continue;
-        seenVideoIds.addAll(ids);
-        combined.add(item);
-      }
-
-      final channelCapped = LocalRecommendationService.capPerChannelItems(
-        combined,
-        widget.library.favoriteChannels,
-        maxPerChannel: LocalRecommendationService.favoriteChannelUploadLimit,
-      );
-
-      final List<VideoItem> balancedCombined;
-      if (siteCycle != null) {
-        // Already in the order of the rule, and filtered.
-        balancedCombined = results;
-      } else if (isFreshBrowse && _selectedPlatform != 'twitch') {
-        // Preserve cold-start category showcase (News -> Sports -> Science -> Trailers)
-        // while enforcing maxConsecutivePerProvider = 2 on "All" without artificial host truncation.
-        balancedCombined = _selectedPlatform == 'all'
-            ? LocalRecommendationService.enforceMaxConsecutivePerProvider(
-                channelCapped,
-                maxConsecutivePerProvider: 2,
-              )
-            : channelCapped;
-      } else if (_selectedPlatform == 'twitch') {
-        balancedCombined = channelCapped;
-      } else {
-        // Keep each provider's bucket sorted newest-first independently with
-        // starred ★ Favorites at the top of their own provider's bucket:
-        // - On "All": merge all enabled provider buckets 2-by-2 and enforce
-        //   maxConsecutivePerProvider = 2.
-        // - On single-provider chips: show all starred ★ Favorites for that
-        //   provider interleaved round-robin at the top before discovery items.
-        final interleaved =
-            LocalRecommendationService.interleaveProviderBuckets(
-          channelCapped,
-          maxConsecutivePerProvider: 2,
-          dislikedTopics: widget.library.dislikedTopics,
-          favorites: widget.library.favoriteChannels,
-        );
-        balancedCombined = _selectedPlatform == 'all'
-            ? LocalRecommendationService.enforceMaxConsecutivePerProvider(
-                interleaved,
-                maxConsecutivePerProvider: 2,
-              )
-            : interleaved;
-      }
-
-      if (!mounted || generation != _loadGeneration) return;
-      _lastFeedConfigSignature = _computeFeedConfigSignature();
-      if (isBehind && balancedCombined.isEmpty) {
-        _behindListFailed(hadMore: hadMore);
-        return;
-      }
-      void append() {
-        // A page still on its way belongs to the list that was.
-        ++_loadGeneration;
-        final onScreen = {
-          for (final v in _items)
-            ...LocalRecommendationService.videoIdentityKeys(v),
-        };
-        final below = siteCycle?.continueBelow(balancedCombined, _items) ?? [
-          for (final v in balancedCombined)
-            if (!_dismissedUrls.contains(v.originalUrl) &&
-                !LocalRecommendationService.videoIdentityKeys(v)
-                    .any(onScreen.contains))
-              v,
-        ];
-        setState(() {
-          _savedReasons = {
-            for (final v in _items)
-              if (_reasonOf(v) case final reason?) v.originalUrl: reason,
-          };
-          _items = [..._items, ...below];
-          _seenVideoIds =
-              siteCycle != null ? seenVideoIds : {...seenVideoIds, ...onScreen};
-          _feedCycle = siteCycle;
-          _activeTopicLabel = topic;
-          _isFreshBrowseFeed = isFreshBrowse;
-          _currentPage = 1;
-          _hasMoreResults =
-              siteCycle?.hasMore ?? _selectedPlatform != 'twitch';
-          _isLoadingMore = false;
-          _appendWhenReady = false;
-          _behindGeneration = null;
-          _readyAt = null;
-          _loadedAt = _now();
-          _reportSources(balancedCombined, isSearch: false);
-        });
-        if (below.isEmpty) _loadMore();
-      }
-
-      void show() {
-        // A page still on its way belongs to the list that leaves.
-        if (isBehind) ++_loadGeneration;
-        setState(() {
-          _items = balancedCombined;
-          _seenVideoIds = seenVideoIds;
-          _feedCycle = siteCycle;
-          _savedReasons = {};
-          _feedStartedAt = DateTime.now();
-          _activeTopicLabel = topic;
-          _activeSearchQuery = queryText;
-          _isFreshBrowseFeed = isFreshBrowse;
-          _currentPage = 1;
-          _hasMoreResults = balancedCombined.isNotEmpty &&
-              (siteCycle?.hasMore ?? _selectedPlatform != 'twitch');
-          _isLoading = false;
-          _isLoadingMore = false;
-          _behindGeneration = null;
-          _readyAt = null;
-          _loadedAt = _now();
-          _reportSources(balancedCombined, isSearch: queryText.isNotEmpty);
-        });
-        if (isBehind && _scrollController.hasClients) {
-          _scrollController.jumpTo(0);
-        }
-      }
-
-      if (isBehind && _appendWhenReady) {
-        append();
-      } else if (isBehind && !_isFeedAtTop) {
-        setState(() {
-          _behindGeneration = null;
-          _readyAt = _now();
-          _pendingNewFeed = (show: show, append: append);
-        });
-      } else {
-        show();
-      }
-    } catch (e) {
-      if (!mounted || generation != _loadGeneration) return;
-      if (isBehind) {
-        _behindListFailed(hadMore: hadMore);
-        return;
-      }
-      setState(() {
-        _errorMessage = 'Could not load recommendations: $e';
-        _isLoading = false;
-      });
-    }
-  }
-
-  /// The new list of a tab did not come: its cards stay, with Load More.
-  void _behindListFailed({required bool hadMore}) {
-    final wasAsked = _appendWhenReady;
+    if (!_isSearch) _leaveTab();
     setState(() {
-      _behindGeneration = null;
-      _appendWhenReady = false;
-      _isLoadingMore = false;
-      _hasMoreResults = hadMore;
-      _behindFailed = !hadMore;
-      _reportSources(const <VideoItem>[], isSearch: false);
+      _activeSearchQuery = query;
+      _sourceNotice = null;
+      _list.clear();
     });
-    if (wasAsked) _showLoadMoreError();
+    await _loadList(_list, query: query);
   }
 
-  Future<void> _loadMore() async {
-    if (!mounted || _isLoading || _isLoadingMore) return;
-    if (_hasNewFeedBehind) {
-      _loadMoreOfNewFeed();
+  Future<void> _loadTwitch() => _loadList(_twitch);
+
+  Future<void> _loadList(_VideoList list, {String? query}) async {
+    final generation = ++_listGeneration;
+    final platform = _selectedPlatform;
+    _recommendationService.health.beginLoad();
+    setState(() {
+      list
+        ..isLoading = true
+        ..error = null;
+    });
+    try {
+      await widget.library.init();
+      final found = await _recommendationService.fetchFeed(
+        query: query,
+        platformFilter: platform,
+        connectedPeerTubeHosts: await _getConnectedPeerTubeHosts(),
+      );
+      if (!mounted || generation != _listGeneration) return;
+      setState(() {
+        // An empty answer does not take away what is there.
+        final isKept = query == null && found.isEmpty && list.items.isNotEmpty;
+        if (!isKept) {
+          list.items.clear();
+          _addResults(list, found, platform: platform);
+        }
+        list
+          ..isLoading = false
+          ..page = 1
+          ..hasMore = query != null && list.items.isNotEmpty && platform != 'twitch'
+          ..loadedAt = _now();
+        _report(shown: list.items);
+      });
+    } catch (e) {
+      if (!mounted || generation != _listGeneration) return;
+      setState(() {
+        list
+          ..isLoading = false
+          ..error = 'Could not load recommendations: $e';
+      });
+    }
+  }
+
+  /// Adds the videos that are not there yet. Returns how many.
+  int _addResults(
+    _VideoList list,
+    List<VideoItem> found, {
+    required String platform,
+  }) {
+    final given = {
+      for (final v in list.items) ...LocalLibrary.identityKeys(v),
+    };
+    final fresh = [
+      for (final v in found)
+        if (_mayList(v) && !LocalLibrary.identityKeys(v).any(given.contains))
+          if (() {
+            given.addAll(LocalLibrary.identityKeys(v));
+            return true;
+          }())
+            v,
+    ];
+    final capped = LocalRecommendationService.capPerChannelItems(
+      fresh,
+      widget.library.favoriteChannels,
+      maxPerChannel: LocalRecommendationService.favoriteChannelUploadLimit,
+      existingItems: list.items,
+    );
+    final ordered = platform == 'all'
+        ? LocalRecommendationService.enforceMaxConsecutivePerProvider(
+            capped,
+            maxConsecutivePerProvider: 2,
+            existingItems: list.items,
+          )
+        : capped;
+    list.items.addAll(ordered);
+    return ordered.length;
+  }
+
+  Future<void> _loadMoreResults() async {
+    final list = _shownList;
+    if (!_isSearch || list.isLoading || list.isLoadingMore || !list.hasMore) {
       return;
     }
-    if (!_hasMoreResults || !_canPaginateFeed) return;
-
-    final generation = _loadGeneration;
-    final nextPage = _currentPage + 1;
-    final queryText = _activeSearchQuery;
+    final generation = _listGeneration;
     final platform = _selectedPlatform;
-    final cycle = _feedCycle;
-
-    setState(() => _isLoadingMore = true);
-
+    setState(() => list.isLoadingMore = true);
     try {
-      if (cycle != null) {
-        var page = const <VideoItem>[];
-        try {
-          page = await cycle.nextPage();
-        } catch (_) {
-          // Said below, like a page without cards.
-        }
-        if (!mounted) return;
-        final saved = _lastSaved;
-        if (saved != null && identical(saved.$2, cycle)) {
-          // The videos kept for the next opening must be ones not given yet.
-          unawaited(_saveLastFeedPage(saved.$1, cycle));
-        }
-        if (!identical(_feedCycle, cycle)) {
-          // The user went to another tab meanwhile: it waits for him there.
-          final feed = _tabFeeds.values
-              .where((f) => identical(f.cycle, cycle))
-              .firstOrNull;
-          if (feed != null) {
-            feed
-              ..items = [...feed.items, ...page]
-              ..page = nextPage
-              ..hasMore = cycle.hasMore
-              ..isLoadingMore = false;
-          }
-          return;
-        }
-        setState(() {
-          _items = [..._items, ...page];
-          _currentPage = nextPage;
-          _hasMoreResults = cycle.hasMore;
-          _isLoadingMore = false;
-        });
-        if (page.isEmpty && cycle.hasMore) _showLoadMoreError();
-        return;
-      }
-
-      final connectedHosts = await _getConnectedPeerTubeHosts();
-      final results = await _recommendationService.fetchFeed(
-        query: queryText.isEmpty ? null : queryText,
+      final found = await _recommendationService.fetchFeed(
+        query: _activeSearchQuery,
         platformFilter: platform,
-        connectedPeerTubeHosts: connectedHosts,
-        page: nextPage,
+        connectedPeerTubeHosts: await _getConnectedPeerTubeHosts(),
+        page: list.page + 1,
       );
-      if (!mounted || generation != _loadGeneration) return;
-
-      final freshItems = <VideoItem>[];
-      for (final item in results) {
-        if (!_isItemAllowedByProviderSettings(item)) continue;
-        if (widget.library.isBlockedVideo(item)) continue;
-        if (!widget.library.includeShorts &&
-            LocalRecommendationService.isShortVideo(item)) {
-          continue;
-        }
-        if (_dismissedUrls.contains(item.originalUrl)) continue;
-        final ids = LocalRecommendationService.videoIdentityKeys(item);
-        if (ids.any(_seenVideoIds.contains)) continue;
-        _seenVideoIds.addAll(ids);
-        freshItems.add(item);
-      }
-
-      if (freshItems.isEmpty) {
-        setState(() {
-          _isLoadingMore = false;
-          _hasMoreResults = false;
-        });
-        return;
-      }
-
-      final List<VideoItem> balancedPage;
-      if (_isFreshBrowseFeed && platform != 'twitch') {
-        // Preserve cold-start category order on pagination while enforcing
-        // global per-channel cap and 2-by-2 provider continuity on "All".
-        final channelCapped = LocalRecommendationService.capPerChannelItems(
-          freshItems,
-          widget.library.favoriteChannels,
-          maxPerChannel: LocalRecommendationService.favoriteChannelUploadLimit,
-          existingItems: _items,
-        );
-        balancedPage = platform == 'all'
-            ? LocalRecommendationService.enforceMaxConsecutivePerProvider(
-                channelCapped,
-                maxConsecutivePerProvider: 2,
-                existingItems: _items,
-              )
-            : channelCapped;
-      } else {
-        // Enforce global max-2-per-channel across ALL loaded pages and append
-        // new unique results using the same 2-by-2 provider rotation.
-        LocalRecommendationService.sortNewestFirst(freshItems);
-        final cappedFresh = LocalRecommendationService.capPerChannelItems(
-          freshItems,
-          widget.library.favoriteChannels,
-          maxPerChannel: LocalRecommendationService.favoriteChannelUploadLimit,
-          existingItems: _items,
-        );
-
-        if (cappedFresh.isEmpty) {
-          setState(() {
-            _isLoadingMore = false;
-            _hasMoreResults = false;
-          });
-          return;
-        }
-
-        final interleaved = platform == 'twitch'
-            ? cappedFresh
-            : LocalRecommendationService.interleaveProviderBuckets(
-                cappedFresh,
-                maxConsecutivePerProvider: 2,
-                dislikedTopics: widget.library.dislikedTopics,
-                favorites: widget.library.favoriteChannels,
-              );
-        balancedPage = platform == 'all'
-            ? LocalRecommendationService.enforceMaxConsecutivePerProvider(
-                interleaved,
-                maxConsecutivePerProvider: 2,
-                existingItems: _items,
-              )
-            : interleaved;
-      }
-
-      if (balancedPage.isEmpty) {
-        setState(() {
-          _isLoadingMore = false;
-          _hasMoreResults = false;
-        });
-        return;
-      }
-
+      if (!mounted || generation != _listGeneration) return;
       setState(() {
-        _items = [..._items, ...balancedPage];
-        _currentPage = nextPage;
-        _isLoadingMore = false;
+        list
+          ..hasMore = _addResults(list, found, platform: platform) > 0
+          ..page += 1
+          ..isLoadingMore = false;
       });
     } catch (_) {
-      if (!mounted || generation != _loadGeneration) return;
-      setState(() => _isLoadingMore = false);
+      if (!mounted || generation != _listGeneration) return;
+      setState(() => list.isLoadingMore = false);
       _showLoadMoreError();
     }
+  }
+
+  // ------------------------------------------------------------- Load More
+
+  bool get _showLoadMoreFooter => _isFeed
+      ? _cards.isNotEmpty
+      : _shownList.hasMore || _shownList.isLoadingMore;
+
+  /// The small wheel at the end: after Load More, and while a tab does not have
+  /// its 24 cards yet. Load More comes only after these.
+  bool get _isFooterBusy {
+    final tab = _tab;
+    if (tab == null) return _shownList.isLoadingMore;
+    return tab.isLoadingMore || tab.run.isWorking && !tab.run.isFull;
   }
 
   void _showLoadMoreError() {
@@ -1463,7 +625,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
       child: Center(
-        child: _isLoadingMore
+        child: _isFooterBusy
             ? const Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -1517,7 +679,94 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
 
   void _selectPlatform(String platform) {
     if (_selectedPlatform == platform) return;
-    _showTab(platform);
+    if (!_isSearch) _leaveTab();
+    _selectedPlatform = platform;
+    final text = _searchController.text.trim();
+    if (text.isNotEmpty) {
+      _activeSearchQuery = text;
+      _search(text);
+    } else {
+      _activeSearchQuery = '';
+      _showTab();
+    }
+  }
+
+  // ------------------------------------------------- What he does with a card
+
+  bool _isFeedOnScreen() {
+    final state = WidgetsBinding.instance.lifecycleState;
+    return _isTabVisible &&
+        (state == null || state == AppLifecycleState.resumed);
+  }
+
+  /// How many cards, from the top, end with the lowest one he sees now.
+  int _lowestOnScreen(_FeedTab tab) => tab.onScreen.isEmpty
+      ? 0
+      : min(
+          tab.run.cards.length,
+          tab.run.cards.lastIndexWhere(
+                (c) => tab.onScreen.contains(c.video.originalUrl),
+              ) +
+              1,
+        );
+
+  void _handleCardEnter(_FeedTab tab, VideoItem item, int index, int columns) {
+    tab.onScreen.add(item.originalUrl);
+    // A part of the next card, or of the next row, is on the screen too.
+    tab.looked = max(tab.looked, index + 1 + columns);
+    tab.run.noteShown(item);
+  }
+
+  void _handleCardLeave(
+    _FeedTab tab,
+    VideoItem item, {
+    required bool hasStopped,
+  }) {
+    tab.onScreen.remove(item.originalUrl);
+    // He went to another tab, where this one waits for him.
+    if (!identical(tab, _tab)) return;
+    if (_chosenUrls.remove(item.originalUrl)) return;
+    widget.library.markPassed(item, hasStopped: hasStopped);
+    _saveFeedMemorySoon();
+  }
+
+  /// The user did something with [item]: it was not passed by.
+  void _handleCardChosen(VideoItem item) {
+    if (!_isFeed) return;
+    _chosenUrls.add(item.originalUrl);
+    widget.library.markChosen(item);
+    _saveFeedMemorySoon();
+  }
+
+  void _saveFeedMemorySoon() {
+    _feedMemorySaveTimer?.cancel();
+    _feedMemorySaveTimer = Timer(const Duration(seconds: 2), _saveFeedMemory);
+  }
+
+  Future<void> _saveFeedMemory() async {
+    try {
+      await widget.library.saveFeedMemory();
+    } catch (_) {
+      // The Feed still works; these videos may just come back after a restart.
+    }
+  }
+
+  void _handleCardTap(VideoItem item) {
+    _handleCardChosen(item);
+    widget.onPlayVideo(item);
+  }
+
+  /// Takes a card out of every tab. In the Feed, another card of the same site
+  /// takes its place.
+  FeedSlot? _takeOut(VideoItem item) {
+    FeedSlot? slot;
+    for (final tab in _tabs.values) {
+      final left = tab.run.replace(item);
+      if (identical(tab, _tab)) slot = left;
+    }
+    _list.items.removeWhere((v) => v.originalUrl == item.originalUrl);
+    _twitch.items.removeWhere((v) => v.originalUrl == item.originalUrl);
+    return slot;
   }
 
   Future<void> _toggleBookmark(VideoItem item) async {
@@ -1531,16 +780,116 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     if (!mounted) return;
     setState(() {});
     widget.onLibraryChanged?.call();
-    ScaffoldMessenger.of(context).showSnackBar(
+    _say(
+      alreadySaved
+          ? 'Removed from Library bookmarks'
+          : 'Saved to Library bookmarks',
+    );
+  }
+
+  void _say(String text) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(content: Text(text), duration: const Duration(seconds: 2)),
+      );
+  }
+
+  Future<void> _handleMoreMyKind(VideoItem item) async {
+    _handleCardChosen(item);
+    final topic = _recommendationService.extractTopicPhraseForVideo(item);
+    if (topic.isEmpty) {
+      _say('No clear subject in this title. To follow the channel, use its ★');
+      return;
+    }
+    await widget.library.boostTopics([topic]);
+    if (!mounted) return;
+    setState(() => _boostedUrls.add(item.originalUrl));
+    widget.onLibraryChanged?.call();
+    _say('More My Kind: $topic');
+  }
+
+  /// Takes a video out of the Feed until tomorrow, when it comes back once.
+  /// Says nothing about tastes.
+  void _handleNotToday(VideoItem item) {
+    final card = _cards
+        .where((c) => c.video.originalUrl == item.originalUrl)
+        .firstOrNull;
+    final index = _items.indexWhere((v) => v.originalUrl == item.originalUrl);
+    if (index < 0) return;
+    final tab = _tab;
+    final keys = LocalLibrary.identityKeys(item);
+    unawaited(widget.library.hideForToday(keys, card: card).catchError((_) {}));
+    FeedSlot? slot;
+    setState(() => slot = _takeOut(item));
+    _chosenUrls.add(item.originalUrl);
+
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
       SnackBar(
-        content: Text(
-          alreadySaved
-              ? 'Removed from Library bookmarks'
-              : 'Saved to Library bookmarks',
+        content: const Text('Not today. It may come back another day.'),
+        duration: const Duration(seconds: 5),
+        persist: false,
+        action: SnackBarAction(
+          label: 'Undo',
+          onPressed: () {
+            unawaited(widget.library.undoHideForToday(keys).catchError((_) {}));
+            if (!mounted) return;
+            setState(() {
+              if (tab == null) {
+                final items = _shownList.items;
+                items.insert(index.clamp(0, items.length), item);
+              } else if (card != null && slot != null) {
+                tab.run.putBack(card, slot!);
+              }
+            });
+          },
         ),
-        duration: const Duration(seconds: 2),
       ),
     );
+  }
+
+  Future<void> _handleDontLike(VideoItem item) async {
+    final choice = await showDontLikeChoiceSheet(
+      context,
+      channelName: item.channelName,
+    );
+    if (choice == null || !mounted) return;
+    final isLess = choice == DontLikeChoice.lessLikeThis;
+    if (isLess) {
+      await widget.library.dislikeFamily(
+        _recommendationService.extractWordFamilyForVideo(item),
+      );
+    } else {
+      await widget.library.blockChannelFromVideo(item);
+    }
+    if (!mounted) return;
+    setState(() {
+      _dismissedUrls.add(item.originalUrl);
+      _boostedUrls.remove(item.originalUrl);
+      _takeOut(item);
+      for (final tab in _tabs.values) {
+        tab.run.recheck();
+      }
+      _list.items.removeWhere(widget.library.isBlockedVideo);
+      _twitch.items.removeWhere(widget.library.isBlockedVideo);
+    });
+    widget.onLibraryChanged?.call();
+    _say(isLess ? "Hidden — we'll suggest less like this" : 'Channel blocked');
+  }
+
+  @override
+  void dispose() {
+    if (_feedMemorySaveTimer?.isActive ?? false) {
+      _feedMemorySaveTimer!.cancel();
+      _saveFeedMemory();
+    }
+    _settingsTimer?.cancel();
+    _pageListener.dispose();
+    _scrollController.dispose();
+    _searchController.dispose();
+    super.dispose();
   }
 
   ({String label, Color bg, Color fg}) _badgeStyle(VideoItem item) {
@@ -1657,207 +1006,6 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     return '${(diff.inDays / 365).floor()}y ago';
   }
 
-  Future<void> _handleMoreMyKind(VideoItem item) async {
-    _handleCardChosen(item);
-    final topic = _recommendationService.extractTopicPhraseForVideo(item);
-    if (topic.isNotEmpty) {
-      await widget.library.boostTopics([topic]);
-    }
-    if (!mounted) return;
-    setState(() => _boostedUrls.add(item.originalUrl));
-    widget.onLibraryChanged?.call();
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          topic.isNotEmpty
-              ? 'More My Kind: $topic'
-              : 'Saved taste preference for future Feed refreshes',
-        ),
-        duration: const Duration(seconds: 2),
-      ),
-    );
-  }
-
-  /// Takes a video out of the Feed until tomorrow, without touching tastes.
-  void _handleNotToday(VideoItem item) {
-    final index = _items.indexOf(item);
-    if (index < 0) return;
-    final keys = LocalRecommendationService.videoIdentityKeys(item);
-    setState(() => _items = [..._items]..removeAt(index));
-    unawaited(widget.library.hideForToday(keys).catchError((_) {}));
-
-    final messenger = ScaffoldMessenger.of(context);
-    messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(
-      SnackBar(
-        content: const Text('Not today. It may come back another day.'),
-        duration: const Duration(seconds: 5),
-        persist: false,
-        action: SnackBarAction(
-          label: 'Undo',
-          onPressed: () {
-            unawaited(widget.library.undoHideForToday(keys).catchError((_) {}));
-            if (!mounted || _items.contains(item)) return;
-            setState(
-              () => _items = [..._items]
-                ..insert(index.clamp(0, _items.length), item),
-            );
-          },
-        ),
-      ),
-    );
-  }
-
-  Future<void> _handleDontLike(VideoItem item) async {
-    final choice = await showDontLikeChoiceSheet(
-      context,
-      channelName: item.channelName,
-    );
-    if (choice == null || !mounted) return;
-
-    if (choice == DontLikeChoice.lessLikeThis) {
-      await widget.library.dislikeFamily(
-        _recommendationService.extractWordFamilyForVideo(item),
-      );
-      if (!mounted) return;
-      setState(() {
-        _dismissedUrls.add(item.originalUrl);
-        _boostedUrls.remove(item.originalUrl);
-        _items.removeWhere((v) => v.originalUrl == item.originalUrl);
-      });
-      widget.onLibraryChanged?.call();
-      ScaffoldMessenger.of(context).hideCurrentSnackBar();
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text("Hidden — we'll suggest less like this"),
-          duration: Duration(seconds: 2),
-        ),
-      );
-      return;
-    }
-
-    await widget.library.blockChannelFromVideo(item);
-    if (!mounted) return;
-    setState(() {
-      _dismissedUrls.add(item.originalUrl);
-      _boostedUrls.remove(item.originalUrl);
-      _items.removeWhere(
-        (v) =>
-            v.originalUrl == item.originalUrl ||
-            widget.library.isBlockedVideo(v),
-      );
-    });
-    widget.onLibraryChanged?.call();
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Channel blocked'),
-        duration: Duration(seconds: 2),
-      ),
-    );
-  }
-
-  /// Remembers a card of the Feed, of "All" or of a site's tab, once it is drawn, so videos the user
-  /// never scrolled to still count as new later.
-  ///
-  /// The last Feed shown at opening counts too, also when the user never goes
-  /// on with the new one.
-  void _rememberShown(VideoItem item) {
-    if (!_isTabVisible || (_feedCycle == null && !_showingSavedFeed)) return;
-    final keys = LocalRecommendationService.videoIdentityKeys(item);
-    if (!widget.library.markShownInFeed(keys, since: _feedStartedAt)) {
-      return;
-    }
-    final reason = _reasonOf(item);
-    if (reason != null && _isRandom(reason)) {
-      widget.library.markRandomSeen(keys);
-    }
-    if (reason != null &&
-        reason.sources.isNotEmpty &&
-        widget.library.noteHistoryCard(keys)) {
-      widget.library.markHistoryCardShown(reason.sources);
-    }
-    _saveFeedMemorySoon();
-  }
-
-  void _saveFeedMemorySoon() {
-    _feedMemorySaveTimer?.cancel();
-    _feedMemorySaveTimer = Timer(const Duration(seconds: 2), _saveFeedMemory);
-  }
-
-  /// Why [item] is in the "All" Feed, or null in any other list.
-  FeedReason? _reasonOf(VideoItem item) => _showingSavedFeed
-      ? _savedReasons[item.originalUrl]
-      : _feedCycle?.reasonFor(item) ?? _savedReasons[item.originalUrl];
-
-  bool _isFeedOnScreen() {
-    final state = WidgetsBinding.instance.lifecycleState;
-    return _isTabVisible &&
-        (state == null || state == AppLifecycleState.resumed);
-  }
-
-  void _handleCardSeen(VideoItem item) {
-    if (_reasonOf(item)?.kind.daysInPlace == null) return;
-    _seenCards[item.originalUrl] = item;
-  }
-
-  /// The user scrolls: he has passed by the cards he saw before.
-  bool _handleUserScroll(UserScrollNotification scroll) {
-    if (scroll.depth != 0 ||
-        scroll.direction == ScrollDirection.idle ||
-        _seenCards.isEmpty) {
-      return false;
-    }
-    for (final item in _seenCards.values) {
-      widget.library
-          .markPassed(LocalRecommendationService.videoIdentityKeys(item));
-    }
-    _seenCards.clear();
-    _saveFeedMemorySoon();
-    return false;
-  }
-
-  /// The user did something with [item], so its days start again.
-  void _handleCardChosen(VideoItem item) {
-    _seenCards.remove(item.originalUrl);
-    widget.library
-        .forgetPassed(LocalRecommendationService.videoIdentityKeys(item));
-    _saveFeedMemorySoon();
-  }
-
-  /// Whether a card is there by chance, not for a preference of the user.
-  static bool _isRandom(FeedReason reason) => reason.kind.isRandom;
-
-  int? _randomSeenAt(VideoItem item) => widget.library
-      .randomSeenAt(LocalRecommendationService.videoIdentityKeys(item));
-
-  Future<void> _saveFeedMemory() async {
-    try {
-      await widget.library.saveFeedMemory();
-    } catch (_) {
-      // The Feed still works; these videos may just come back after a restart.
-    }
-  }
-
-  void _handleCardTap(VideoItem item) {
-    _handleCardChosen(item);
-    widget.onPlayVideo(item);
-  }
-
-  @override
-  void dispose() {
-    if (_feedMemorySaveTimer?.isActive ?? false) {
-      _feedMemorySaveTimer!.cancel();
-      _saveFeedMemory();
-    }
-    _refreshBehindTimer?.cancel();
-    _pageListener.dispose();
-    _scrollController.dispose();
-    _searchController.dispose();
-    super.dispose();
-  }
-
   @override
   Widget build(BuildContext context) {
     _isTabVisible = Visibility.of(context);
@@ -1875,42 +1023,10 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     final showOdyseeChip = widget.library.isProviderEnabled('odysee');
     final showArchiveChip = widget.library.isProviderEnabled('archive');
 
-    if (!_isPlatformChipVisible(_selectedPlatform)) {
-      _selectedPlatform = 'all';
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _loadFeed();
-      });
-    } else if (_items.any((v) => !_isItemAllowedByProviderSettings(v))) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        setState(() {
-          final allowed =
-              _items.where(_isItemAllowedByProviderSettings).toList();
-          if (_feedCycle != null) {
-            _items = allowed;
-          } else if (_selectedPlatform == 'all' && !_isFreshBrowseFeed) {
-            final interleaved =
-                LocalRecommendationService.interleaveProviderBuckets(
-              allowed,
-              maxConsecutivePerProvider: 2,
-              dislikedTopics: widget.library.dislikedTopics,
-              favorites: widget.library.favoriteChannels,
-            );
-            _items = LocalRecommendationService.enforceMaxConsecutivePerProvider(
-              interleaved,
-              maxConsecutivePerProvider: 2,
-            );
-          } else if (_selectedPlatform == 'all') {
-            _items = LocalRecommendationService.enforceMaxConsecutivePerProvider(
-              allowed,
-              maxConsecutivePerProvider: 2,
-            );
-          } else {
-            _items = allowed;
-          }
-        });
-      });
-    }
+    final cards = _cards;
+    final items = _items;
+    final error = _isFeed ? null : _shownList.error;
+    final isNewUser = _isFeed && (_engine?.isNewUser ?? false);
 
     return Scaffold(
       backgroundColor: const Color(0xFF121212),
@@ -1961,7 +1077,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                               ),
                               onPressed: () {
                                 _searchController.clear();
-                                _loadFeed(explicitQuery: '');
+                                _search('');
                               },
                             )
                           : null,
@@ -1977,13 +1093,13 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                       ),
                     ),
                     onChanged: (_) => setState(() {}),
-                    onSubmitted: (val) => _loadFeed(explicitQuery: val),
+                    onSubmitted: (val) => _search(val),
                   ),
                 ),
                 const SizedBox(width: 8),
                 ElevatedButton(
                   onPressed: () =>
-                      _loadFeed(explicitQuery: _searchController.text),
+                      _search(_searchController.text),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.amber,
                     foregroundColor: Colors.black,
@@ -2032,16 +1148,13 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
               ],
             ),
           ),
-          if (_activeTopicLabel.isNotEmpty &&
-              !_isLoading &&
-              (!_isFreshBrowseFeed ||
+          if (!_isLoading &&
+              (!isNewUser ||
                   (!widget.library.starterBannerDismissed &&
                       widget.library.effectiveInteractionCount < 3)))
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 4, 14, 4),
-              child: _isFreshBrowseFeed &&
-                      _activeSearchQuery.isEmpty &&
-                      _selectedPlatform != 'twitch'
+              child: isNewUser
                   ? Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 10,
@@ -2064,7 +1177,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                           const SizedBox(width: 6),
                           Expanded(
                             child: Text(
-                              '$_activeTopicLabel • Tap 👍/👎 to tune your feed',
+                              'To start: News, Sports, Science and Trailers • Tap 👍/👎 to tune your feed',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
@@ -2101,16 +1214,11 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
-                            _activeSearchQuery.isEmpty
-                                ? (_feedCycle != null ||
-                                        _showingSavedFeed ||
-                                        (_selectedPlatform != 'all' &&
-                                            _selectedPlatform != 'twitch')
+                            _isSearch
+                                ? 'Results for: $_activeSearchQuery'
+                                : _isFeed
                                     ? 'Your favorites first, then your topics'
-                                    : _selectedPlatform == 'twitch'
-                                        ? 'Your starred channels first, then popular live streams'
-                                        : 'Suggested from local history: "$_activeTopicLabel"')
-                                : 'Results for: $_activeTopicLabel',
+                                    : 'Your starred channels first, then popular live streams',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
@@ -2168,7 +1276,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                 ? const Center(
                     child: CircularProgressIndicator(color: Colors.amber),
                   )
-                : _errorMessage != null
+                : error != null
                     ? Center(
                         child: Padding(
                           padding: const EdgeInsets.all(20),
@@ -2176,28 +1284,30 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Text(
-                                _errorMessage!,
+                                error,
                                 textAlign: TextAlign.center,
                                 style: const TextStyle(color: Colors.white70),
                               ),
                               const SizedBox(height: 12),
                               OutlinedButton(
-                                onPressed: () => _loadFeed(),
+                                onPressed: _refresh,
                                 child: const Text('Retry'),
                               ),
                             ],
                           ),
                         ),
                       )
-                    : _items.isEmpty
+                    : items.isEmpty
                         ? Center(
                             child: Padding(
                               padding: const EdgeInsets.all(24),
                               child: Text(
                                 _selectedPlatform == 'twitch' &&
-                                        _activeSearchQuery.isEmpty
+                                        !_isSearch
                                     ? 'Nothing from Twitch right now. Please try again in a moment.'
-                                    : 'No results found for $_activeTopicLabel. Try another search term or switch platforms.',
+                                    : _isSearch
+                                        ? 'No results found for $_activeSearchQuery. Try another search term or switch platforms.'
+                                        : 'Nothing came in. Check your internet connection, then tap the refresh button.',
                                 textAlign: TextAlign.center,
                                 style: const TextStyle(color: Colors.white54),
                               ),
@@ -2207,20 +1317,22 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                             color: Colors.amber,
                             onRefresh: _refresh,
                             child: NotificationListener<UserScrollNotification>(
-                              onNotification: _handleUserScroll,
+                              onNotification: (scroll) {
+                                // He goes on from where he is: the new cards
+                                // come below.
+                                if (scroll.depth == 0) _tab?.isFromTop = false;
+                                return false;
+                              },
                               child: TwoFingerZoom(
                               controller: _scrollController,
                               child: LayoutBuilder(
                               builder: (context, constraints) {
                                 final maxWidth = constraints.maxWidth;
                                 final lastFavorite =
-                                    _feedCycle?.lastFavoriteUrl ??
-                                    (_showingSavedFeed
-                                        ? _savedLastFavoriteUrl
-                                        : null);
+                                    _tab?.run.lastFavorite?.originalUrl;
                                 final favoritesEnd = lastFavorite == null
                                     ? -1
-                                    : _items.indexWhere(
+                                    : items.indexWhere(
                                         (v) => v.originalUrl == lastFavorite,
                                       );
                                 if (maxWidth < 600) {
@@ -2232,14 +1344,18 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                                       12,
                                       16,
                                     ),
-                                    itemCount: _items.length +
+                                    itemCount: items.length +
                                         (_showLoadMoreFooter ? 1 : 0),
                                     itemBuilder: (context, index) {
-                                      if (index >= _items.length) {
+                                      if (index >= items.length) {
                                         return _buildLoadMoreFooter();
                                       }
                                       final card =
-                                          _buildVideoCard(_items[index]);
+                                          _buildVideoCard(
+                                        items[index],
+                                        index,
+                                        card: _isFeed ? cards[index] : null,
+                                      );
                                       return index == favoritesEnd
                                           ? Column(
                                               children: [
@@ -2284,7 +1400,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                                             (from: 0, to: favoritesEnd + 1),
                                           (
                                             from: favoritesEnd + 1,
-                                            to: _items.length,
+                                            to: items.length,
                                           ),
                                         ]) ...[
                                           if (from > 0)
@@ -2297,7 +1413,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                                               from > 0 ? 0 : 8,
                                               horizontalPadding,
                                               _showLoadMoreFooter ||
-                                                      to < _items.length
+                                                      to < items.length
                                                   ? 8
                                                   : 20,
                                             ),
@@ -2315,8 +1431,12 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                                                   SliverChildBuilderDelegate(
                                                 (context, index) =>
                                                     _buildVideoCard(
-                                                  _items[from + index],
-                                                  isGridCard: true,
+                                                  items[from + index],
+                                                  from + index,
+                                                  card: _isFeed
+                                                      ? cards[from + index]
+                                                      : null,
+                                                  columns: crossAxisCount,
                                                 ),
                                                 childCount: to - from,
                                               ),
@@ -2368,11 +1488,15 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       child: Row(
         children: [
           line,
-          Padding(
-            padding: EdgeInsets.symmetric(horizontal: 10),
-            child: Text(
-              'You are up to date with your favorites',
-              style: TextStyle(color: Colors.white70, fontSize: 12.5),
+          Flexible(
+            flex: 8,
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: 10),
+              child: Text(
+                'You are up to date with your favorites',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Colors.white70, fontSize: 12.5),
+              ),
             ),
           ),
           line,
@@ -2381,8 +1505,13 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     );
   }
 
-  Widget _buildVideoCard(VideoItem item, {bool isGridCard = false}) {
-    _rememberShown(item);
+  Widget _buildVideoCard(
+    VideoItem item,
+    int index, {
+    FeedCard? card,
+    int columns = 1,
+  }) {
+    final isGridCard = columns > 1;
     final badge = _badgeStyle(item);
     final formatTag = _formatTagStyle(item);
     final durationLabel = _formatDuration(item);
@@ -2393,11 +1522,9 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     final isFavoriteChannel = widget.library.isFavoriteVideo(item);
     final thumbUrl = item.thumbnailUrl?.trim() ?? '';
     final channelText = item.channelName.trim();
-    final reason = _activeSearchQuery.isEmpty
-        ? _reasonOf(item)?.text
-        : null;
+    final reason = card?.reason.text;
 
-    final card = Card(
+    final box = Card(
       color: const Color(0xFF1A1A1A),
       margin: isGridCard ? EdgeInsets.zero : const EdgeInsets.only(bottom: 12),
       clipBehavior: Clip.antiAlias,
@@ -2676,12 +1803,16 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         ),
       ),
     );
-    if (_reasonOf(item)?.kind.daysInPlace == null) return card;
+    final tab = _tab;
+    if (card == null || tab == null) return box;
     return SeenOnScreen(
-      key: ValueKey('seen_${item.originalUrl}'),
+      key: ValueKey('${tab.hashCode} ${item.originalUrl}'),
       isActive: _isFeedOnScreen,
-      onSeen: () => _handleCardSeen(item),
-      child: card,
+      onEnter: () => _handleCardEnter(tab, item, index, columns),
+      onLeave: ({required hasStopped}) =>
+          _handleCardLeave(tab, item, hasStopped: hasStopped),
+      onGone: () => tab.onScreen.remove(item.originalUrl),
+      child: box,
     );
   }
 
@@ -2725,51 +1856,43 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   }
 }
 
-/// What a tab of the Feed showed when the user left it.
-class _TabFeed {
-  List<VideoItem> items;
-  final Set<String> seenVideoIds;
-  final FeedCycleSession? cycle;
-  final DateTime? startedAt;
-  final String topicLabel;
-  final bool isFreshBrowse;
-  int page;
-  bool hasMore;
-  bool isLoadingMore;
-  final bool isSaved;
-  final Map<String, FeedReason> savedReasons;
-  final String? savedLastFavoriteUrl;
-  final List<VideoItem>? preparedItems;
-  final FeedCycleSession? preparedCycle;
-  final Set<String>? preparedSeenVideoIds;
-  final DateTime? readyAt;
-  final String? sourceNotice;
-  final double offset;
-  final DateTime? loadedAt;
 
-  /// Shown at once like the others, and made new behind.
-  bool isStale;
+/// One tab of the Feed: its cards, and where the user is in them.
+class _FeedTab {
+  final FeedRun run;
 
-  _TabFeed({
-    required this.items,
-    required this.seenVideoIds,
-    required this.cycle,
-    required this.startedAt,
-    required this.topicLabel,
-    required this.isFreshBrowse,
-    required this.page,
-    required this.hasMore,
-    required this.isLoadingMore,
-    required this.isSaved,
-    required this.savedReasons,
-    required this.savedLastFavoriteUrl,
-    required this.preparedItems,
-    required this.preparedCycle,
-    required this.preparedSeenVideoIds,
-    required this.readyAt,
-    required this.sourceNotice,
-    required this.offset,
-    required this.loadedAt,
-    required this.isStale,
-  });
+  /// The cards he has looked at, from the top: these never move.
+  int looked = 0;
+
+  /// The same when he left the tab, for those on the screen only.
+  int bottom = 0;
+  final Set<String> onScreen = {};
+  double offset = 0;
+  bool isLoadingMore = false;
+
+  /// A refresh he asked for brings the new Feed from the top.
+  bool isFromTop = false;
+
+  _FeedTab(this.run);
+}
+
+/// A plain list of videos: a search, or Twitch.
+class _VideoList {
+  final List<VideoItem> items = [];
+  bool isLoading = false;
+  bool isLoadingMore = false;
+  bool hasMore = false;
+  int page = 1;
+  String? error;
+  double offset = 0;
+  DateTime? loadedAt;
+
+  void clear() {
+    items.clear();
+    isLoading = false;
+    isLoadingMore = false;
+    hasMore = false;
+    page = 1;
+    error = null;
+  }
 }

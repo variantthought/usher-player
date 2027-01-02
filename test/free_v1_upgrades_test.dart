@@ -771,11 +771,10 @@ void main() {
       expect(exported, contains('"starterBannerDismissed": false'));
     });
 
-    test('LocalRecommendationService.hasLocalTasteSignals is false on fresh library and retires after 3 explicit interactions',
+    test('LocalLibrary.hasTaste is false on fresh library and retires after 3 explicit interactions',
         () async {
       final library = LocalLibrary();
-      final service = LocalRecommendationService(library: library);
-      expect(service.hasLocalTasteSignals, isFalse);
+      expect(library.hasTaste, isFalse);
 
       // 3 explicit dislike/block interactions retire cold-start quickly
       await library.dislikeTopics(['clickbait']);
@@ -791,7 +790,7 @@ void main() {
         ),
       );
       expect(library.effectiveInteractionCount, greaterThanOrEqualTo(3));
-      expect(service.hasLocalTasteSignals, isTrue);
+      expect(library.hasTaste, isTrue);
     });
 
     test('buildColdStartQueryPlan enforces exact News -> Sports -> Science -> Trailers 2026 order',
@@ -809,7 +808,7 @@ void main() {
       expect(enPresetPlan[0].sortByDate, isTrue);
       expect(enPresetPlan[1].query, 'sports highlights');
       expect(enPresetPlan[2].query, 'science documentary');
-      expect(enPresetPlan[3].query, 'official trailer 2026');
+      expect(enPresetPlan[3].query, 'official trailer ${DateTime.now().year}');
       expect(enPresetPlan[3].sortByDate, isTrue);
 
       final frBuzzPlan = LocalRecommendationService.buildColdStartQueryPlan(
@@ -819,7 +818,7 @@ void main() {
       );
       expect(frBuzzPlan[0].query, contains('France 24'));
       expect(frBuzzPlan[0].query, contains('europe climat'));
-      expect(frBuzzPlan[3].query, 'bande annonce officielle 2026');
+      expect(frBuzzPlan[3].query, 'bande annonce officielle ${DateTime.now().year}');
       expect(frBuzzPlan[3].sortByDate, isTrue);
     });
 
@@ -921,75 +920,6 @@ void main() {
         maxPerChannel: 2,
       );
       expect(capped.map((e) => e.id).toList(), ['1', '2', '4']);
-    });
-
-    test(
-        'extractTopicKeywordsForVideo and deriveQueryFromHistory strip fragments/pronouns and suppress disliked/blocked conflicts',
-        () async {
-      final library = LocalLibrary();
-      await library.dislikeTopics(['quantum']);
-      await library.blockChannel(
-        BlockedChannel(
-          id: BlockedChannel.buildId(
-            platform: VideoPlatform.youtube,
-            channelId: 'UC_BLOCKED',
-            name: 'BlockedCreator',
-          ),
-          name: 'BlockedCreator',
-          channelId: 'UC_BLOCKED',
-          platform: VideoPlatform.youtube,
-        ),
-      );
-      await library.boostTopics([
-        'the',
-        'you',
-        'don',
-        'blockedcreator',
-        'fusion',
-      ]);
-
-      final service = LocalRecommendationService(library: library);
-      const video = VideoItem(
-        id: 'v1',
-        title: "Why you don't know myself @HostName about quantum astrophysics",
-        channelName: 'ScienceHost',
-        source: VideoPlatform.youtube,
-        originalUrl: 'https://www.youtube.com/watch?v=v1',
-      );
-
-      final keywords = service.extractTopicKeywordsForVideo(video);
-      expect(keywords, ['astrophysics']);
-
-      final query = service.deriveQueryFromHistory();
-      expect(query, 'fusion');
-    });
-
-    test('capPerProviderItems caps cold-start viewport items per provider', () {
-      final items = <VideoItem>[
-        for (int i = 0; i < 4; i++)
-          VideoItem(
-            id: 'yt_$i',
-            title: 'YT $i',
-            channelName: 'YT Ch $i',
-            source: VideoPlatform.youtube,
-            originalUrl: 'https://www.youtube.com/watch?v=yt$i',
-          ),
-        for (int i = 0; i < 4; i++)
-          VideoItem(
-            id: 'od_$i',
-            title: 'Odysee $i',
-            channelName: 'Odysee Ch $i',
-            source: VideoPlatform.odysee,
-            originalUrl: 'https://odysee.com/@ch$i/v$i',
-          ),
-      ];
-
-      final capped = LocalRecommendationService.capPerProviderItems(
-        items,
-        maxPerProvider: 2,
-      );
-      expect(capped.where((e) => e.source == VideoPlatform.youtube).length, 2);
-      expect(capped.where((e) => e.source == VideoPlatform.odysee).length, 2);
     });
 
     test('VideoItem.sanitizeTitle strips raw URLs from card titles', () {

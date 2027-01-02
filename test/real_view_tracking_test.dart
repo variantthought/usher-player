@@ -2,7 +2,6 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:usher_player/core/models/video_item.dart';
-import 'package:usher_player/core/services/local_recommendation_service.dart';
 import 'package:usher_player/core/services/real_view_tracker.dart';
 import 'package:usher_player/core/storage/local_library.dart';
 import 'package:usher_player/router/player_router.dart';
@@ -14,7 +13,11 @@ class _FakeLibrary extends LocalLibrary {
   @override
   final bool hideWatchedInFeed;
 
-  _FakeLibrary({required this.history, required this.hideWatchedInFeed});
+  _FakeLibrary({required this.history, required this.hideWatchedInFeed}) {
+    for (final v in history) {
+      records.watched(LocalLibrary.identityKeys(v));
+    }
+  }
 }
 
 VideoItem _video(String url, {VideoPlatform source = VideoPlatform.youtube}) {
@@ -180,13 +183,13 @@ void main() {
 
     test('keeps watched videos when off', () {
       final library = _FakeLibrary(history: history, hideWatchedInFeed: false);
-      expect(LocalRecommendationService.filterWatched(feed, library), feed);
+      expect(feed.where(library.isHiddenInFeed), isEmpty);
     });
 
     test('removes watched videos when on, across URL variants', () {
       final library = _FakeLibrary(history: history, hideWatchedInFeed: true);
       expect(
-        LocalRecommendationService.filterWatched(feed, library),
+        feed.where((v) => !library.isHiddenInFeed(v)),
         [feed.last],
       );
     });
@@ -199,8 +202,8 @@ void main() {
       final library =
           _FakeLibrary(history: [channel], hideWatchedInFeed: true);
       expect(
-        LocalRecommendationService.filterWatched([channel], library),
-        [channel],
+        library.isHiddenInFeed(channel),
+        isFalse,
       );
     });
   });

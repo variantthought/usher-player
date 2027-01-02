@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math';
 import 'dart:ui' show PlatformDispatcher;
 import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:http/http.dart' as http;
@@ -10,36 +9,16 @@ import '../models/video_item.dart';
 import '../storage/local_library.dart';
 import 'ai_content_detector.dart';
 import 'source_health.dart';
-import 'feed_balance.dart';
+import 'feed_engine.dart';
+import 'feed_subjects.dart';
 import 'word_families.dart';
 
-class LocalRecommendationService {
+/// Asks the sites for videos: for a search, for Twitch's own tab, and for the
+/// Feed, which [FeedEngine] makes.
+class LocalRecommendationService implements FeedSource {
   static const int favoriteChannelUploadLimit = 2;
   static const int quietChannelUploadLimit = 1;
   static const Duration recentUploadWindow = Duration(days: 14);
-
-  /// No Old Posts, the same for every user: posts under 3 months come first,
-  /// then those up to 1 year, and nothing older. Not for Archive, where old
-  /// films are the point, and never for a search.
-  static const Duration freshPostWindow = Duration(days: 90);
-  static const Duration oldestPost = Duration(days: 365);
-  static const Set<String> _sitesWithoutOldPosts = {
-    'youtube',
-    'peertube',
-    'odysee',
-  };
-
-  /// Whether the Feed leaves [item] out for its age. A post without a date
-  /// stays.
-  static bool isTooOld(VideoItem item, {DateTime? now}) =>
-      _isOlderThan(oldestPost, item, now);
-
-  static bool _isOlderThan(Duration age, VideoItem item, [DateTime? now]) {
-    final at = item.publishedAt;
-    return at != null &&
-        _sitesWithoutOldPosts.contains(sourceKeyOf(item)) &&
-        (now ?? DateTime.now()).toUtc().difference(at.toUtc()) > age;
-  }
 
   static const String _browserUserAgent =
       'Mozilla/5.0 (Linux; Android 13; SM-N986B) AppleWebKit/537.36 '
@@ -47,8 +26,6 @@ class LocalRecommendationService {
 
   static const String _twitchGqlEndpoint = 'https://gql.twitch.tv/gql';
   static const String _twitchGqlClientId = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
-
-  static const String _defaultFallbackQuery = 'open source documentary';
 
   static const List<String> _invidiousInstances = [
     'https://yewtu.be',
@@ -155,11 +132,6 @@ class LocalRecommendationService {
     'uploaded', 'upload', 'www', 'http', 'https', 'com', 'org', 'net',
   };
 
-  static final RegExp _placeholderTitleRegex = RegExp(
-    r'^(youtube|peertube|odysee|direct|web)\s*[•\-|:]\s*\S+$',
-    caseSensitive: false,
-  );
-
   static final RegExp _quotedPhraseRegex = RegExp(r'["“]([^"”]+)["”]');
 
   final LocalLibrary library;
@@ -235,83 +207,12 @@ class LocalRecommendationService {
     return dur != null && dur.inSeconds > 0 && dur.inSeconds <= 60;
   }
 
-  /// Drops "Not Today" videos from [items], and watched ones when
-  /// `hideWatchedInFeed` is on.
-  static List<VideoItem> filterWatched(
-    List<VideoItem> items,
-    LocalLibrary library,
-  ) {
-    if (items.isEmpty) return items;
-    final watchedKeys =
-        library.hideWatchedInFeed ? library.watchedKeys : const <String>{};
-    final notToday = library.notTodayKeys();
-    if (watchedKeys.isEmpty && notToday.isEmpty) return items;
-    return items
-        .where((item) =>
-            !LocalLibrary.watchKeysFor(item).any(watchedKeys.contains) &&
-            !videoIdentityKeys(item).any(notToday.contains))
-        .toList();
-  }
-
-  /// Filters [items] with the user's current Feed settings: watched videos
-  /// (when Hide Watched is on), Not Today, blocked channels, Less Like This,
-  /// sites turned off and the Shorts toggle. Keeps the original order.
-  static List<VideoItem> filterFeedItems(
-    List<VideoItem> items,
-    LocalLibrary library,
-  ) {
-    if (items.isEmpty) return items;
-    final disliked = DislikedFamilies(
-      library.dislikedTopics,
-      strengthOf: library.dislikeStrength,
-    );
-    final watched = library.hideWatchedInFeed ? library.watchedKeys : const <String>{};
-    final notToday = library.notTodayKeys();
-    return items.where((item) {
-      final site = _providerBucketKey(item);
-      if (!library.isProviderEnabled(site) || library.isBlockedVideo(item)) {
-        return false;
-      }
-      if (disliked.leavesOut(item) &&
-          _findMatchingFavoriteChannel(item, library.favoriteChannels) == null) {
-        return false;
-      }
-      if (!library.includeShorts && isShortVideo(item)) return false;
-      if (watched.isNotEmpty &&
-          LocalLibrary.watchKeysFor(item).any(watched.contains)) {
-        return false;
-      }
-      if (notToday.isNotEmpty &&
-          LocalRecommendationService.videoIdentityKeys(item)
-              .any(notToday.contains)) {
-        return false;
-      }
-      return true;
-    }).toList();
-  }
-
   /// Strips generic broadcast and filler stop-words from extracted tokens.
   static List<String> stripBroadcastStopWords(Iterable<String> tokens) {
     return tokens
         .map((t) => t.trim().toLowerCase())
         .where((t) => t.isNotEmpty && !_stopWords.contains(t))
         .toList();
-  }
-
-  /// Filters search hits to recent uploads within [window] when a timestamp is
-  /// available; items without a timestamp are preserved.
-  static List<VideoItem> filterRecentUploads(
-    List<VideoItem> items, {
-    DateTime? now,
-    Duration window = recentUploadWindow,
-  }) {
-    if (items.isEmpty) return const [];
-    final cutoff = (now ?? DateTime.now().toUtc()).subtract(window);
-    return items.where((item) {
-      final published = item.publishedAt;
-      if (published == null) return true;
-      return !published.toUtc().isBefore(cutoff);
-    }).toList();
   }
 
   /// Selects up to [activeLimit] recent uploads for an active channel, or falls
@@ -490,25 +391,6 @@ class LocalRecommendationService {
       return 'archive';
     }
     return item.source.name;
-  }
-
-  /// Caps items per provider bucket (e.g., max 2 per enabled provider on the
-  /// cold-start initial viewport) while preserving round-robin order.
-  static List<VideoItem> capPerProviderItems(
-    List<VideoItem> items, {
-    int maxPerProvider = favoriteChannelUploadLimit,
-  }) {
-    if (items.isEmpty || maxPerProvider <= 0) return const [];
-    final providerCounts = <String, int>{};
-    final capped = <VideoItem>[];
-    for (final item in items) {
-      final providerKey = _providerBucketKey(item);
-      final count = providerCounts[providerKey] ?? 0;
-      if (count >= maxPerProvider) continue;
-      providerCounts[providerKey] = count + 1;
-      capped.add(item);
-    }
-    return capped;
   }
 
   /// Enforces a post-merge consecutive provider cap on "All" Feed results:
@@ -745,267 +627,6 @@ class LocalRecommendationService {
     );
   }
 
-  ({
-    Set<String> dislikedPhrases,
-    Set<String> dislikedTokens,
-    Set<String> blockedChannelTokens,
-    Set<String> blockedChannelNames,
-  }) _collectTasteSuppressionSets() {
-    final dislikedPhrases = library.dislikedTopics
-        .map((t) => t.trim().toLowerCase())
-        .where((t) => t.isNotEmpty)
-        .toSet();
-
-    // Words of a larger family stay usable on their own.
-    final dislikedTokens = <String>{};
-    for (final phrase in dislikedPhrases) {
-      if (phrase.contains(' ')) continue;
-      for (final tok in _tokenizeRaw(phrase)) {
-        if (tok.length >= 3) dislikedTokens.add(tok);
-      }
-    }
-
-    final blockedChannelTokens = <String>{};
-    final blockedChannelNames = <String>{};
-    for (final blocked in library.blockedChannels) {
-      final normName = _normalizeChannelName(blocked.name);
-      if (normName.isNotEmpty) blockedChannelNames.add(normName);
-      final normId = _normalizeChannelId(blocked.channelId);
-      if (normId.isNotEmpty) blockedChannelNames.add(normId);
-      blockedChannelTokens.addAll(_tokenizeRaw(blocked.name));
-      if (blocked.channelId != null) {
-        blockedChannelTokens.addAll(_tokenizeRaw(blocked.channelId!));
-      }
-    }
-
-    return (
-      dislikedPhrases: dislikedPhrases,
-      dislikedTokens: dislikedTokens,
-      blockedChannelTokens: blockedChannelTokens,
-      blockedChannelNames: blockedChannelNames,
-    );
-  }
-
-  bool _isSuppressedTopicPhrase(
-    String rawTopic, {
-    required Set<String> dislikedPhrases,
-    required Set<String> blockedChannelNames,
-  }) {
-    final clean = rawTopic.trim().toLowerCase();
-    if (clean.isEmpty) return true;
-    if (dislikedPhrases.contains(clean)) return true;
-    if (blockedChannelNames.contains(_normalizeChannelName(clean))) return true;
-    return DislikedFamilies(dislikedPhrases).strengthFor(clean) > 0;
-  }
-
-  /// The subject words of a video that "Less Like This" lowers as one family.
-  /// Words disliked before are kept, so a repeated tap finds its family again.
-  List<String> extractWordFamilyForVideo(VideoItem item) =>
-      _extractTopicKeywords(item, keepDisliked: true);
-
-  /// Extracts clean subject topic keywords from a single video (used by the
-  /// "👍 More My Kind" taste button).
-  List<String> extractTopicKeywordsForVideo(VideoItem item) =>
-      _extractTopicKeywords(item, keepDisliked: false);
-
-  List<String> _extractTopicKeywords(
-    VideoItem item, {
-    required bool keepDisliked,
-  }) {
-    final suppression = _collectTasteSuppressionSets();
-    final globalChannelTokens = <String>{
-      ..._tokenizeRaw(item.channelName),
-      if (item.channelId != null) ..._tokenizeRaw(item.channelId!),
-      for (final fav in library.favoriteChannels) ...{
-        ..._tokenizeRaw(fav.name),
-        ..._tokenizeRaw(fav.channelId),
-      },
-      for (final h in library.history.take(15)) ..._tokenizeRaw(h.channelName),
-      for (final b in library.bookmarks.take(10)) ..._tokenizeRaw(b.channelName),
-      ...suppression.blockedChannelTokens,
-    };
-    final tokens = _extractSubjectTokens(
-      title: item.title,
-      channelName: item.channelName,
-      globalChannelTokens: globalChannelTokens,
-    );
-    final unique = <String>[];
-    final seen = <String>{};
-    for (final t in tokens) {
-      if (suppression.blockedChannelNames.contains(t) ||
-          (!keepDisliked &&
-              (suppression.dislikedPhrases.contains(t) ||
-                  suppression.dislikedTokens.contains(t)))) {
-        continue;
-      }
-      if (seen.add(t)) unique.add(t);
-      if (unique.length >= 4) break;
-    }
-    return unique;
-  }
-
-  /// Extracts pure subject/topic keywords from watched and bookmarked video
-  /// titles while stripping channel names, raw IDs, brackets, and filler words.
-  String deriveQueryFromHistory({String? explicitQuery}) {
-    final trimmed = explicitQuery?.trim() ?? '';
-    if (trimmed.isNotEmpty) return trimmed;
-
-    final isEarlyTastePhase = library.effectiveInteractionCount <= 5;
-    final weightedEntries = <({VideoItem item, int weight})>[];
-    final seenUrls = <String>{};
-
-    for (int i = 0; i < library.history.length && i < 15; i++) {
-      final item = library.history[i];
-      if (!seenUrls.add(item.originalUrl.trim())) continue;
-      final weight = isEarlyTastePhase
-          ? (i == 0 ? 10 : (i < 5 ? 8 : 3))
-          : (i == 0 ? 4 : (i < 4 ? 3 : (i < 8 ? 2 : 1)));
-      weightedEntries.add((item: item, weight: weight));
-    }
-
-    for (final item in library.bookmarks.take(10)) {
-      if (!seenUrls.add(item.originalUrl.trim())) continue;
-      weightedEntries.add((item: item, weight: isEarlyTastePhase ? 8 : 2));
-    }
-
-    if (weightedEntries.isEmpty && library.boostedTopics.isEmpty) {
-      return _defaultFallbackQuery;
-    }
-
-    final suppression = _collectTasteSuppressionSets();
-
-    // Collect channel-name tokens across all history/bookmark items,
-    // starred ★ Favorite channels, AND blocked channels so creator/channel
-    // names are excluded from general topic keyword queries.
-    final channelTokens = <String>{
-      ...suppression.blockedChannelTokens,
-    };
-    for (final entry in weightedEntries) {
-      channelTokens.addAll(_tokenizeRaw(entry.item.channelName));
-      if (entry.item.channelId != null) {
-        channelTokens.addAll(_tokenizeRaw(entry.item.channelId!));
-      }
-    }
-    for (final fav in library.favoriteChannels) {
-      channelTokens.addAll(_tokenizeRaw(fav.name));
-      channelTokens.addAll(_tokenizeRaw(fav.channelId));
-    }
-
-    final unigramScores = <String, int>{};
-    final bigramScores = <String, int>{};
-
-    // Apply user taste boosts ("👍 More My Kind") with high priority, stripping
-    // stop-words, single-letter/fragment tokens, raw pronouns/names, and
-    // suppressing any conflicts with dislikedTopics or blockedChannels.
-    for (int i = 0; i < library.boostedTopics.length && i < 12; i++) {
-      final rawTopic = library.boostedTopics[i].trim().toLowerCase();
-      if (_isSuppressedTopicPhrase(
-        rawTopic,
-        dislikedPhrases: suppression.dislikedPhrases,
-        blockedChannelNames: suppression.blockedChannelNames,
-      )) {
-        continue;
-      }
-      final boostWeight = isEarlyTastePhase
-          ? (i < 5 ? 12 : 6)
-          : (i < 4 ? 6 : 4);
-      final words = _tokenizeRaw(rawTopic)
-          .where((w) =>
-              w.length >= 3 &&
-              !_stopWords.contains(w) &&
-              !channelTokens.contains(w) &&
-              !suppression.dislikedPhrases.contains(w) &&
-              !suppression.dislikedTokens.contains(w) &&
-              !suppression.blockedChannelNames.contains(w) &&
-              !_isNoiseToken(w))
-          .toList();
-      for (final w in words) {
-        unigramScores[w] = (unigramScores[w] ?? 0) + boostWeight;
-      }
-      if (words.length >= 2) {
-        final phrase = '${words[0]} ${words[1]}';
-        bigramScores[phrase] = (bigramScores[phrase] ?? 0) + boostWeight;
-      }
-    }
-
-    for (final entry in weightedEntries) {
-      final item = entry.item;
-      if (library.isBlockedVideo(item)) continue;
-      final rawTitle = item.title.trim();
-      if (rawTitle.isEmpty ||
-          rawTitle.startsWith('http://') ||
-          rawTitle.startsWith('https://') ||
-          _placeholderTitleRegex.hasMatch(rawTitle)) {
-        continue;
-      }
-
-      final combinedText = [
-        rawTitle,
-        if (item.tags.isNotEmpty) item.tags.join(' '),
-      ].join(' ');
-      final subjectTokens = _extractSubjectTokens(
-        title: combinedText,
-        channelName: item.channelName,
-        globalChannelTokens: channelTokens,
-      )
-          .where((t) =>
-              !suppression.dislikedPhrases.contains(t) &&
-              !suppression.dislikedTokens.contains(t) &&
-              !suppression.blockedChannelNames.contains(t))
-          .toList();
-
-      if (subjectTokens.isEmpty) continue;
-
-      final seenInTitle = <String>{};
-      for (final token in subjectTokens) {
-        if (seenInTitle.add(token)) {
-          unigramScores[token] = (unigramScores[token] ?? 0) + entry.weight;
-        }
-      }
-
-      final seenBigrams = <String>{};
-      for (int i = 0; i < subjectTokens.length - 1; i++) {
-        final a = subjectTokens[i];
-        final b = subjectTokens[i + 1];
-        if (a == b) continue;
-        final phrase = '$a $b';
-        if (seenBigrams.add(phrase)) {
-          bigramScores[phrase] = (bigramScores[phrase] ?? 0) + entry.weight;
-        }
-      }
-    }
-
-    if (unigramScores.isEmpty) {
-      return _defaultFallbackQuery;
-    }
-
-    final sortedUnigrams = unigramScores.entries.toList()
-      ..sort((a, b) => b.value.compareTo(a.value));
-
-    if (bigramScores.isNotEmpty) {
-      final sortedBigrams = bigramScores.entries.toList()
-        ..sort((a, b) => b.value.compareTo(a.value));
-      final topBigram = sortedBigrams.first;
-      final topUnigram = sortedUnigrams.first;
-
-      // Prefer a natural 2-word subject phrase when it carries strong weight
-      // relative to single keywords (e.g., "quantum computing", "solar energy").
-      if (topBigram.value >= 3 ||
-          (topBigram.value * 2 >= topUnigram.value &&
-              topBigram.key.split(' ').contains(topUnigram.key))) {
-        final phraseWords = topBigram.key.split(' ').toSet();
-        final extraWord = sortedUnigrams
-            .where((e) => !phraseWords.contains(e.key) && e.value >= 3)
-            .map((e) => e.key)
-            .cast<String?>()
-            .firstWhere((w) => w != null, orElse: () => null);
-        return extraWord != null ? '${topBigram.key} $extraWord' : topBigram.key;
-      }
-    }
-
-    return sortedUnigrams.take(3).map((e) => e.key).join(' ');
-  }
-
   List<String> _tokenizeRaw(String text) {
     return text
         .toLowerCase()
@@ -1015,86 +636,6 @@ class LocalRecommendationService {
         .split(RegExp(r'\s+'))
         .where((w) => w.length >= 2)
         .toList();
-  }
-
-  List<String> _extractSubjectTokens({
-    required String title,
-    required String channelName,
-    required Set<String> globalChannelTokens,
-  }) {
-    var cleaned = title;
-
-    // Remove URLs, hashtags, @handles, and bracketed/parenthetical metadata tags.
-    cleaned = cleaned.replaceAll(RegExp(r'https?:\/\/\S+'), ' ');
-    cleaned = cleaned.replaceAll(RegExp(r'#\S+'), ' ');
-    cleaned = cleaned.replaceAll(RegExp(r'@\S+'), ' ');
-    cleaned = cleaned.replaceAll(RegExp(r'\[[^\]]*\]'), ' ');
-    cleaned = cleaned.replaceAll(RegExp(r'\([^)]*\)'), ' ');
-    cleaned = cleaned.replaceAll(RegExp(r'\{[^}]*\}'), ' ');
-
-    // Remove exact channel name substring if embedded in the title.
-    final normalizedChannel = channelName.trim();
-    if (normalizedChannel.length >= 3) {
-      cleaned = cleaned.replaceAll(
-        RegExp(RegExp.escape(normalizedChannel), caseSensitive: false),
-        ' ',
-      );
-    }
-
-    // Split on attribution delimiters (|, —, –, •, " - ") and drop channel
-    // attribution segments (e.g. "Topic Title | Channel Name").
-    final segments = cleaned
-        .split(RegExp(r'\s*(?:\||—|–|•|\s-\s)\s*'))
-        .map((s) => s.trim())
-        .where((s) => s.isNotEmpty)
-        .toList();
-
-    final itemChannelTokens = _tokenizeRaw(channelName).toSet();
-    final subjectSegments = <String>[];
-
-    for (int i = 0; i < segments.length; i++) {
-      final seg = segments[i];
-      final segTokens = _tokenizeRaw(seg);
-      if (segTokens.isEmpty) continue;
-
-      final isEdgeSegment = segments.length > 1 &&
-          (i == 0 || i == segments.length - 1);
-
-      if (isEdgeSegment) {
-        final channelOverlap = segTokens
-            .where((t) => itemChannelTokens.contains(t))
-            .length;
-        if (channelOverlap > 0 && channelOverlap * 2 >= segTokens.length) {
-          continue;
-        }
-        final hasChannelHint = segTokens.any(_channelHintWords.contains);
-        if (i == segments.length - 1 &&
-            segTokens.length <= 3 &&
-            hasChannelHint) {
-          continue;
-        }
-      }
-
-      subjectSegments.add(seg);
-    }
-
-    final joined = subjectSegments.isNotEmpty
-        ? subjectSegments.join(' ')
-        : cleaned;
-
-    final rawWords = _tokenizeRaw(joined);
-    final subjectTokens = <String>[];
-
-    for (final word in rawWords) {
-      if (word.length < 3) continue;
-      if (_stopWords.contains(word)) continue;
-      if (itemChannelTokens.contains(word)) continue;
-      if (globalChannelTokens.contains(word)) continue;
-      if (_isNoiseToken(word)) continue;
-      subjectTokens.add(word);
-    }
-
-    return subjectTokens;
   }
 
   bool _isNoiseToken(String token) {
@@ -1119,14 +660,6 @@ class LocalRecommendationService {
   static const int providerPageLimit = 30;
 
   final Map<String, String> _pipedNextPageTokens = <String, String>{};
-  bool _lastBrowseUsedYouTubeTrending = false;
-
-  bool get hasLocalTasteSignals =>
-      library.history.isNotEmpty ||
-      library.bookmarks.isNotEmpty ||
-      library.favoriteChannels.isNotEmpty ||
-      library.boostedTopics.isNotEmpty ||
-      library.effectiveInteractionCount >= 3;
 
   static String resolvedDeviceLanguage() {
     final code = PlatformDispatcher.instance.locale.languageCode
@@ -1147,7 +680,6 @@ class LocalRecommendationService {
     final safePage = page < 1 ? 1 : page;
     if (safePage == 1) {
       _pipedNextPageTokens.clear();
-      _lastBrowseUsedYouTubeTrending = false;
     }
 
     final hasExplicitQuery = query != null && query.trim().isNotEmpty;
@@ -1174,13 +706,14 @@ class LocalRecommendationService {
   /// streams of the moment, so it is never empty for lack of a star.
   Future<List<VideoItem>> _fetchTwitchBrowse() async {
     final (favorites, popular) = await (
-      _guardProvider(() => _fetchFavoriteChannelUploads('twitch')),
+      _guardProvider(() => _fetchFavoriteUploads('twitch')),
       _guardProvider(_fetchTwitchPopular),
     ).wait;
     final disliked = _dislikedFamilies();
     final seenUrls = <String>{};
     return [
-      for (final item in filterWatched([...favorites, ...popular], library))
+      for (final item in [...favorites, ...popular]
+          .where((v) => !library.isHiddenInFeed(v)))
         if (!library.isBlockedVideo(item) &&
             !_isLessened(item, disliked) &&
             seenUrls.add(item.originalUrl))
@@ -1188,116 +721,8 @@ class LocalRecommendationService {
     ];
   }
 
-  /// Identity keys of [item] for the Feed's seen list, so one video matches
-  /// across URL variants and PeerTube instances.
-  static Set<String> videoIdentityKeys(VideoItem item) {
-    final uuid = item.source == VideoPlatform.peertube
-        ? _uuidRegex.firstMatch(item.id)?.group(0)
-        : null;
-    return {
-      'url:${item.originalUrl.trim()}',
-      if (uuid != null) 'peertube:${uuid.toLowerCase()}',
-      ...LocalLibrary.watchKeysFor(item),
-    };
-  }
-
-  static final RegExp _uuidRegex = RegExp(
-    r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}',
-    caseSensitive: false,
-  );
-
-  /// Starts a new personalized Feed. Call [FeedCycleSession.nextPage] for the
-  /// first page and for each Load More.
-  ///
-  /// [site] makes it the Feed of that site's own tab: the same rules as "All",
-  /// with the videos of that site only.
-  ///
-  /// [lastShownAt] tells when an earlier Feed showed a video, or null. That
-  /// never hides a video: it only comes after the ones not shown yet.
-  ///
-  /// [randomShownAt] tells the same for the random videos, which do not come
-  /// back while their site has others. Without it, [lastShownAt] is used.
-  FeedCycleSession startFeedCycle({
-    required Set<String> seenVideoIds,
-    String? site,
-    List<String> connectedPeerTubeHosts = const [],
-    Future<List<VideoItem>> Function()? fetchExtraTier2,
-    bool Function(VideoItem item)? isAllowed,
-    int? Function(VideoItem item)? lastShownAt,
-    int? Function(VideoItem item)? randomShownAt,
-    Random? random,
-  }) {
-    _pipedNextPageTokens.clear();
-    return FeedCycleSession._(
-      this,
-      site: site,
-      seenVideoIds: seenVideoIds,
-      peerTubeHosts: connectedPeerTubeHosts.isNotEmpty
-          ? connectedPeerTubeHosts
-          : _defaultPeerTubeHosts,
-      fetchExtraTier2: fetchExtraTier2,
-      isAllowed: isAllowed,
-      lastShownAt: lastShownAt,
-      randomShownAt: randomShownAt ?? lastShownAt,
-      random: random ?? Random(),
-    );
-  }
-
-  /// Fetches one page from one provider: its newest videos when [query] is
-  /// empty, otherwise matches for [query]. [isNew] tells videos already fetched
-  /// apart, so YouTube can try other mirrors when a later page only repeats.
-  Future<List<VideoItem>> _fetchProviderPage(
-    String provider, {
-    required String query,
-    required int page,
-    required List<String> peerTubeHosts,
-    required bool Function(VideoItem item) isNew,
-  }) async {
-    const limit = providerPageLimit;
-    final isNewOnLaterPage = page > 1 ? isNew : null;
-    return _guardProvider(() {
-      switch (provider) {
-        case 'youtube':
-          return _youTubeWithRssFallback(
-            () => _searchYouTubeMirrors(
-              query.isEmpty ? _newThingsQuery() : query,
-              limit: limit,
-              page: page,
-              sortByDate: query.isEmpty,
-              isNew: isNewOnLaterPage,
-            ),
-            query: query,
-            page: page,
-          );
-        case 'peertube':
-          return _searchPeerTube(
-            query,
-            peerTubeHosts,
-            limit: limit,
-            page: page,
-          );
-        case 'odysee':
-          return _odyseeProvider.searchVideos(
-            query,
-            limit: limit,
-            page: page,
-            holdNewUploads: true,
-          );
-        case 'archive':
-          return _searchInternetArchive(
-            query,
-            rows: limit,
-            page: page,
-            sortByNewest: true,
-          );
-        default:
-          return Future.value(const <VideoItem>[]);
-      }
-    });
-  }
-
   /// The user's languages, the phone's or the browser's first choice first.
-  static List<String> _languages() => {
+  static List<String> deviceLanguages() => {
         resolvedDeviceLanguage(),
         for (final locale in PlatformDispatcher.instance.locales)
           locale.languageCode.toLowerCase(),
@@ -1317,46 +742,6 @@ class LocalRecommendationService {
     'ar': 'ara OR Arabic',
     'hi': 'hin OR Hindi',
   };
-
-  /// One page of the popular videos of one site: in the user's languages, or
-  /// with [anyLanguage] the site's general list. YouTube and Twitch have one
-  /// page, without a language.
-  Future<List<VideoItem>> _fetchPopularPage(
-    String provider,
-    int page, {
-    required bool anyLanguage,
-  }) {
-    final languages = anyLanguage ? const <String>[] : _languages();
-    return _guardProvider(() async {
-      switch (provider) {
-        case 'youtube':
-          return page == 1 && !anyLanguage
-              ? await _fetchYouTubePopular()
-              : const [];
-        case 'peertube':
-          return _fetchPeerTubePopular(page, languages);
-        case 'odysee':
-          return _odyseeProvider.fetchPopular(
-            limit: providerPageLimit,
-            page: page,
-            languages: languages,
-          );
-        case 'archive':
-          return _searchInternetArchive(
-            '',
-            rows: providerPageLimit,
-            page: page,
-            popularIn: languages,
-          );
-        case 'twitch':
-          return page == 1 && !anyLanguage
-              ? await _fetchTwitchPopular()
-              : const [];
-        default:
-          return const [];
-      }
-    });
-  }
 
   /// The most watched live streams on Twitch, one per channel.
   Future<List<VideoItem>> _fetchTwitchPopular() async {
@@ -1535,7 +920,6 @@ class LocalRecommendationService {
             connectedPeerTubeHosts: connectedPeerTubeHosts,
             limit: providerPageLimit,
             page: page,
-            recentOnly: false,
           );
 
     final shouldCheckFavorites = page == 1 &&
@@ -1545,7 +929,7 @@ class LocalRecommendationService {
               (c) => _channelMatchesFilter(c, normalizedFilter),
             ));
     final favoriteFuture = shouldCheckFavorites
-        ? _guardProvider(() => _fetchFavoriteChannelUploads(normalizedFilter))
+        ? _guardProvider(() => _fetchFavoriteUploads(normalizedFilter))
         : Future.value(const <VideoItem>[]);
 
     final results = await Future.wait<List<VideoItem>>([
@@ -1628,54 +1012,6 @@ class LocalRecommendationService {
         strengthOf: library.dislikeStrength,
       );
 
-  /// Search words of each usable boosted topic ("👍 More My Kind"), without
-  /// filler words, channel names, and disliked or blocked terms.
-  List<List<String>> _cleanBoostedTopics(
-    ({
-      Set<String> dislikedPhrases,
-      Set<String> dislikedTokens,
-      Set<String> blockedChannelTokens,
-      Set<String> blockedChannelNames,
-    }) suppression,
-    Set<String> channelTokens,
-  ) {
-    final topics = <List<String>>[];
-    for (final rawTopic in library.boostedTopics.take(12)) {
-      final clean = rawTopic.trim().toLowerCase();
-      if (_isSuppressedTopicPhrase(
-        clean,
-        dislikedPhrases: suppression.dislikedPhrases,
-        blockedChannelNames: suppression.blockedChannelNames,
-      )) {
-        continue;
-      }
-      final words = _tokenizeRaw(clean)
-          .where((w) =>
-              w.length >= 3 &&
-              !_stopWords.contains(w) &&
-              !channelTokens.contains(w) &&
-              !suppression.dislikedPhrases.contains(w) &&
-              !suppression.dislikedTokens.contains(w) &&
-              !suppression.blockedChannelNames.contains(w) &&
-              !_isNoiseToken(w))
-          .toList();
-      if (words.isNotEmpty) topics.add(words);
-    }
-    return topics;
-  }
-
-  /// Whether [item] holds every word of [query], so "red car" never brings a
-  /// video about something else red.
-  static bool holdsAllWords(
-    VideoItem item,
-    String query, {
-    bool withDescription = true,
-  }) {
-    final words = WordFamily.wordsOf(_plain(query));
-    return _heldWords(item, words, withDescription: withDescription) ==
-        words.length;
-  }
-
   static int _heldWords(
     VideoItem item,
     Set<String> words, {
@@ -1709,146 +1045,6 @@ class LocalRecommendationService {
     return buffer.toString();
   }
 
-  /// The two neighboring words of a title that say most: shared with the
-  /// user's other videos first, then those the uploader also gave as tags.
-  static List<String> _bestPhrase(
-    List<String> words,
-    VideoItem item, [
-    Map<String, int> shared = const {},
-  ]) {
-    if (words.length <= 2) return words;
-    final tags = WordFamily.wordsOf(item.tags.join(' '));
-    int rank(String w) =>
-        max(0, (shared[w] ?? 0) - 1) * 2 +
-        (WordFamily.wordsOf(w).any(tags.contains) ? 1 : 0);
-    var best = 0;
-    for (var i = 1; i < words.length - 1; i++) {
-      if (rank(words[i]) + rank(words[i + 1]) >
-          rank(words[best]) + rank(words[best + 1])) {
-        best = i;
-      }
-    }
-    return words.sublist(best, best + 2);
-  }
-
-  /// The topic "👍 More My Kind" saves for a video: its words stay together.
-  String extractTopicPhraseForVideo(VideoItem item) =>
-      _bestPhrase(extractTopicKeywordsForVideo(item), item).join(' ');
-
-  /// The user's topics for the "All" Feed, in the order they are served:
-  /// bookmarks, "👍 More My Kind", then the videos watched lately.
-  FeedInterests deriveInterests() {
-    final suppression = _collectTasteSuppressionSets();
-    final interests = FeedInterests();
-    final favoriteTokens = <String>{
-      ...suppression.blockedChannelTokens,
-      for (final fav in library.favoriteChannels) ...{
-        ..._tokenizeRaw(fav.name),
-        ..._tokenizeRaw(fav.channelId),
-      },
-    };
-
-    List<String> tokensOf(VideoItem item) => _extractSubjectTokens(
-          title: item.title.trim(),
-          channelName: item.channelName,
-          globalChannelTokens: favoriteTokens,
-        )
-            .where((t) =>
-                !suppression.dislikedPhrases.contains(t) &&
-                !suppression.dislikedTokens.contains(t) &&
-                !suppression.blockedChannelNames.contains(t))
-            .toSet()
-            .toList();
-
-    bool isUsable(VideoItem item) {
-      final title = item.title.trim();
-      return title.isNotEmpty &&
-          !title.startsWith('http') &&
-          !_placeholderTitleRegex.hasMatch(title) &&
-          !library.isBlockedVideo(item);
-    }
-
-    void addVideos(List<VideoItem> items, InterestTier tier) {
-      final words = {for (final item in items) item: tokensOf(item)};
-      final shared = <String, int>{};
-      for (final word in words.values.expand((w) => w)) {
-        shared[word] = (shared[word] ?? 0) + 1;
-      }
-      for (final item in items) {
-        interests.add(
-          _bestPhrase(words[item]!, item, shared),
-          tier,
-          source: tier == InterestTier.history ? item.originalUrl : null,
-        );
-      }
-    }
-
-    final bookmarks = library.bookmarks.where(isUsable).take(12).toList();
-    addVideos(bookmarks, InterestTier.bookmark);
-
-    // Before v0.21 each word was saved alone, the last one first. Two that
-    // stand together in a saved or watched title are one topic again.
-    final titles = [
-      for (final item in bookmarks.followedBy(library.history.take(30)))
-        tokensOf(item),
-    ];
-    final boosted = _cleanBoostedTopics(suppression, favoriteTokens);
-    for (var i = 0; i < boosted.length; i++) {
-      var words = boosted[i];
-      if (words.length == 1 && i + 1 < boosted.length) {
-        final next = boosted[i + 1];
-        final belongTogether = next.length == 1 &&
-            titles.any((t) =>
-                t.contains(next.first) &&
-                t.indexOf(next.first) + 1 == t.indexOf(words.first));
-        if (belongTogether) {
-          words = [next.first, words.first];
-          i++;
-        }
-      }
-      interests.add(words.take(3).toList(), InterestTier.boosted);
-    }
-
-    addVideos(
-      library.history
-          .where((v) => isUsable(v) && library.isHistoryOpen(v))
-          .take(15)
-          .toList(),
-      InterestTier.history,
-    );
-    return interests;
-  }
-
-  /// What YouTube is asked for when no helper site has a popular list. Not a
-  /// topic of the user, which has its own place.
-  static String _newThingsQuery() =>
-      _sciencePresetsByLang[resolvedDeviceLanguage()] ??
-      _defaultFallbackQuery;
-
-  static List<VideoItem> _preferRecentOrTopUpProviderGroup(
-    List<VideoItem> group,
-  ) {
-    if (group.isEmpty) return const [];
-    final isArchiveGroup = group.every(
-      (item) =>
-          item.instanceHost == 'archive.org' ||
-          item.originalUrl.contains('archive.org/'),
-    );
-    if (isArchiveGroup) {
-      return group;
-    }
-    final recent = filterRecentUploads(group);
-    if (recent.length >= 8) return recent;
-    if (recent.isEmpty) return group;
-    final seen = recent.map((e) => e.originalUrl).toSet();
-    final sortedRest = List<VideoItem>.from(group);
-    sortNewestFirst(sortedRest);
-    return [
-      ...recent,
-      ...sortedRest.where((e) => seen.add(e.originalUrl)),
-    ];
-  }
-
   Future<List<VideoItem>> _searchEnabledProvidersForQuery({
     required String upstreamQuery,
     required String rawQuery,
@@ -1856,7 +1052,6 @@ class LocalRecommendationService {
     required List<String> connectedPeerTubeHosts,
     required int limit,
     required int page,
-    required bool recentOnly,
   }) async {
     final futures = <Future<List<VideoItem>>>[];
 
@@ -1896,7 +1091,7 @@ class LocalRecommendationService {
           limit: limit,
           page: page,
           // A search the user typed shows everything.
-          holdNewUploads: recentOnly,
+          holdNewUploads: false,
         ),
       );
     }
@@ -1907,7 +1102,7 @@ class LocalRecommendationService {
           rawQuery,
           rows: limit,
           page: page,
-          sortByNewest: recentOnly,
+          sortByNewest: false,
         ),
       );
     }
@@ -1918,15 +1113,11 @@ class LocalRecommendationService {
       futures.map((f) => _guardProvider(() => f)),
     );
 
-    final disliked = _dislikedFamilies();
     final items = <VideoItem>[];
     final seen = <String>{};
     for (final group in groups) {
-      final candidates =
-          recentOnly ? _preferRecentOrTopUpProviderGroup(group) : group;
-      for (final item in candidates) {
+      for (final item in group) {
         if (library.isBlockedVideo(item)) continue;
-        if (recentOnly && _isLessened(item, disliked)) continue;
         if (!library.includeShorts && isShortVideo(item)) continue;
         if (seen.add(item.originalUrl)) {
           items.add(item);
@@ -2223,195 +1414,219 @@ class LocalRecommendationService {
         .toList();
   }
 
-  Future<List<VideoItem>> _fetchFavoriteChannelUploads(
-    String normalizedFilter, {
-    void Function(List<VideoItem> uploads)? onLate,
-  }) async {
-    final allUploads = <VideoItem>[];
-    final seenUrls = <String>{};
-    final lists = await _fetchFavoriteLists(
-      normalizedFilter,
-      onLate: onLate == null
-          ? null
-          : (late) =>
-              onLate(selectChannelUploadsWithQuietFallback(late.uploads)),
-    );
-    for (final list in lists) {
-      for (final item in selectChannelUploadsWithQuietFallback(list.uploads)) {
-        if (seenUrls.add(item.originalUrl)) allUploads.add(item);
-      }
-    }
-    sortNewestFirst(allUploads);
-    return allUploads;
-  }
-
-  /// The Feed cards of each ★ Favorite: its latest upload, then the one with the
-  /// most buzz in the last 14 days. A channel with nothing new in that time is
-  /// quiet and has only its latest upload.
-  /// A favorite that is late comes with [onLate], also when it has nothing.
-  Future<List<_FavoriteCards>> _fetchFavoriteCards({
-    String? site,
-    required void Function(FavoriteChannel channel) isLate,
-    required void Function(FavoriteChannel channel, _FavoriteCards? cards)
-        onLate,
-  }) async {
-    final lists = await _fetchFavoriteLists(
-      site ?? 'all',
-      isLate: isLate,
-      onLate: (late) =>
-          onLate(late.channel, _cardsOf(late.channel, late.uploads)),
-    );
-    return [
-      for (final (:channel, :uploads) in lists)
-        if (_cardsOf(channel, uploads) case final cards?) cards,
-    ];
-  }
-
-  /// The site whose places a favorite takes.
-  static String _siteOfFavorite(FavoriteChannel c) =>
-      c.instanceHost == 'archive.org' ? 'archive' : c.platform.name;
-
-  static _FavoriteCards? _cardsOf(
-    FavoriteChannel channel,
-    List<VideoItem> uploads,
-  ) {
-    if (uploads.isEmpty) return null;
-    final cutoff = DateTime.now().toUtc().subtract(recentUploadWindow);
-    final sorted = [...uploads];
-    sortNewestFirst(sorted);
-    final recent = sorted
-        .where((v) =>
-            v.publishedAt != null && !v.publishedAt!.toUtc().isBefore(cutoff))
-        .toList();
-    return (
-      channel: channel,
-      first: sorted.first,
-      second: mostBuzz(recent.skip(1).toList()),
-      isQuiet: recent.isEmpty,
-    );
-  }
-
-  /// The upload of one channel that is watched most for its age. Without view
-  /// counts, the newest one. Only ever compares a channel with itself.
-  static VideoItem? mostBuzz(List<VideoItem> uploads, {DateTime? now}) {
-    if (uploads.isEmpty) return null;
-    if (uploads.any((v) => v.viewCount == null)) return uploads.first;
-    final time = now ?? DateTime.now().toUtc();
-    double buzz(VideoItem v) {
-      final hours = time.difference(v.publishedAt ?? time).inHours;
-      return v.viewCount! / max(24, hours);
-    }
-
-    return uploads.reduce((a, b) => buzz(b) > buzz(a) ? b : a);
-  }
-
-  Future<List<({FavoriteChannel channel, List<VideoItem> uploads})>>
-      _fetchFavoriteLists(
-    String normalizedFilter, {
-    void Function(FavoriteChannel channel)? isLate,
-    void Function(({FavoriteChannel channel, List<VideoItem> uploads}) late)?
-        onLate,
-  }) async {
+  /// The uploads of the favorites of a site, one channel after the other as
+  /// they answer. All are asked at once: a slow one never holds the others.
+  @override
+  Future<void> favorites(
+    String site,
+    void Function(FavoriteChannel channel, List<VideoItem> uploads) onAnswer,
+  ) async {
     final seenTwitchSlugs = <String>{};
-    final favorites = <FavoriteChannel>[];
+    final channels = <FavoriteChannel>[];
     for (final channel in library.favoriteChannels) {
-      if (!_channelMatchesFilter(channel, normalizedFilter)) continue;
+      if (!_channelMatchesFilter(channel, site)) continue;
       if (channel.platform == VideoPlatform.twitch) {
         final slug = channel.channelId.trim().toLowerCase();
         if (slug.isEmpty || !seenTwitchSlugs.add(slug)) continue;
       }
-      favorites.add(channel);
+      channels.add(channel);
     }
-    if (favorites.isEmpty) return const [];
+    if (channels.isEmpty) return;
 
     final webYouTube = needsHelperForYouTubeChannels
-        ? favorites.where(_isYouTubeChannel).toList()
+        ? channels.where(_isYouTubeChannel).toList()
         : const <FavoriteChannel>[];
     final youTube = _startYouTubeApi(webYouTube);
     final helperSites = _fetchYouTubeUploadsFromHelperSites(webYouTube);
-    final running = [
-      ...favorites.map(
-        (c) => needsHelperForYouTubeChannels && _isYouTubeChannel(c)
-            ? _guardProvider(
-                () => _fetchYouTubeUploadsForWeb(
-                  c,
-                  youTube: youTube[c.channelId.trim()],
-                  helperSites: helperSites,
-                ),
-                timeout: const Duration(seconds: 16),
-              )
-            : _guardProvider(
-                () => _fetchUploadsForChannel(c),
-                timeout: const Duration(seconds: 12),
-              ),
-      ),
-    ];
-    final answers = List<List<VideoItem>?>.filled(running.length, null);
-    for (final (i, answer) in running.indexed) {
-      answer.then((list) => answers[i] = list);
-    }
-
-    ({FavoriteChannel channel, List<VideoItem> uploads}) listOf(
-      int i,
-      List<VideoItem> list,
-    ) {
-      final disliked = _dislikedFamilies();
-      return (
-          channel: favorites[i],
-          // Watched and "Not Today" videos leave their place to the channel's
-          // next.
-          uploads: filterWatched(list, library)
-              .where((item) =>
-                  !library.isBlockedVideo(item) &&
-                  !_isLessened(item, disliked) &&
-                  (library.includeShorts || !isShortVideo(item)))
-              .toList(),
-      );
-    }
-
-    if (onLate == null) {
-      await Future.wait(running);
-    } else {
-      // Enough: 2 favorites with new posts on each site that has some, or all
-      // the answers of that site. One slow channel does not hold the others,
-      // and old posts do not take the first places from the late ones.
-      final sites = favorites.map(_siteOfFavorite).toSet();
-      final cutoff = DateTime.now().toUtc().subtract(recentUploadWindow);
-      bool hasNewPost(String site, List<VideoItem>? uploads) =>
-          uploads != null &&
-          uploads.any((v) =>
-              site == 'archive' ||
-              site == 'twitch' ||
-              v.publishedAt == null ||
-              !v.publishedAt!.toUtc().isBefore(cutoff));
-      await _waitEnough(
-        Future.wait(running),
-        () => sites.every((site) {
-          var found = 0;
-          var isAll = true;
-          for (final (i, channel) in favorites.indexed) {
-            if (_siteOfFavorite(channel) != site) continue;
-            final answer = answers[i];
-            if (answer == null) isAll = false;
-            if (hasNewPost(site, answer)) found++;
-          }
-          return isAll || found >= 2;
-        }),
-      );
-    }
-    final ready = [...answers];
-    if (onLate != null) {
-      for (final (i, answer) in running.indexed) {
-        if (ready[i] != null) continue;
-        isLate?.call(favorites[i]);
-        answer.then((list) => onLate(listOf(i, list)));
-      }
-    }
-    return [
-      for (final (i, list) in ready.indexed)
-        if (list != null) listOf(i, list),
-    ];
+    await Future.wait([
+      for (final c in channels)
+        (needsHelperForYouTubeChannels && _isYouTubeChannel(c)
+                ? _guardProvider(
+                    () => _fetchYouTubeUploadsForWeb(
+                      c,
+                      youTube: youTube[c.channelId.trim()],
+                      helperSites: helperSites,
+                    ),
+                    timeout: const Duration(seconds: 16),
+                  )
+                : _guardProvider(
+                    () => _fetchUploadsForChannel(c),
+                    timeout: const Duration(seconds: 12),
+                  ))
+            .then((uploads) => onAnswer(c, uploads)),
+    ]);
   }
+
+  /// The latest uploads of the favorites, for a search and for Twitch's tab.
+  Future<List<VideoItem>> _fetchFavoriteUploads(String filter) async {
+    final found = <VideoItem>[];
+    final seenUrls = <String>{};
+    final disliked = _dislikedFamilies();
+    await favorites(filter, (_, uploads) {
+      final open = uploads
+          .where((v) =>
+              !library.isHiddenInFeed(v) &&
+              !library.isBlockedVideo(v) &&
+              !_isLessened(v, disliked) &&
+              (library.includeShorts || !isShortVideo(v)))
+          .toList();
+      for (final v in selectChannelUploadsWithQuietFallback(open)) {
+        if (seenUrls.add(v.originalUrl)) found.add(v);
+      }
+    });
+    sortNewestFirst(found);
+    return found;
+  }
+
+  // -------------------------------------------------------------- For the Feed
+
+  /// The PeerTube sites to search.
+  List<String> peerTubeHosts = const [];
+
+  /// Gives the videos of the channels followed on a connected PeerTube account.
+  Future<List<VideoItem>> Function()? fetchFollowed;
+
+  /// Videos already given for a search, so that YouTube tries other helper
+  /// sites when a later page only repeats.
+  final Map<String, Set<String>> _givenFor = {};
+
+  List<String> get _hosts =>
+      peerTubeHosts.isNotEmpty ? peerTubeHosts : _defaultPeerTubeHosts;
+
+  @override
+  Future<List<VideoItem>> followed() async {
+    final fetch = fetchFollowed;
+    if (fetch == null) return const [];
+    return _guardProvider(fetch, timeout: const Duration(seconds: 8));
+  }
+
+  @override
+  Future<List<VideoItem>> search(String site, String query, int page) =>
+      _searchSite(site, query, page, newestFirst: false);
+
+  Future<List<VideoItem>> _searchSite(
+    String site,
+    String query,
+    int page, {
+    required bool newestFirst,
+  }) {
+    const limit = providerPageLimit;
+    return _guardProvider(() async {
+      switch (site) {
+        case 'youtube':
+          final given = _givenFor.putIfAbsent(query, () => {});
+          final found = await _searchYouTubeMirrors(
+            query,
+            limit: limit,
+            page: page,
+            sortByDate: newestFirst,
+            isNew: page > 1 ? (v) => !given.contains(v.originalUrl) : null,
+          );
+          given.addAll(found.map((v) => v.originalUrl));
+          return found;
+        case 'peertube':
+          return _searchPeerTube(query, _hosts, limit: limit, page: page);
+        case 'odysee':
+          return _odyseeProvider.searchVideos(
+            query,
+            limit: limit,
+            page: page,
+            holdNewUploads: true,
+          );
+        case 'archive':
+          return _searchInternetArchive(
+            query,
+            rows: limit,
+            page: page,
+            sortByNewest: true,
+          );
+        default:
+          return const [];
+      }
+    }, source: site == 'youtube' ? 'youtube' : null);
+  }
+
+  /// The popular videos of one site: in the user's languages, or with
+  /// [anyLanguage] the site's general list. YouTube and Twitch have one page,
+  /// without a language.
+  @override
+  Future<List<VideoItem>> popular(
+    String site,
+    int page, {
+    required bool anyLanguage,
+  }) {
+    final languages = anyLanguage ? const <String>[] : deviceLanguages();
+    return _guardProvider(() async {
+      switch (site) {
+        case 'youtube':
+          return _fetchYouTubePopular();
+        case 'peertube':
+          return _fetchPeerTubePopular(page, languages);
+        case 'odysee':
+          return _odyseeProvider.fetchPopular(
+            limit: providerPageLimit,
+            page: page,
+            languages: languages,
+          );
+        case 'archive':
+          return _searchInternetArchive(
+            '',
+            rows: providerPageLimit,
+            page: page,
+            popularIn: languages,
+          );
+        case 'twitch':
+          return _fetchTwitchPopular();
+        default:
+          return const [];
+      }
+    });
+  }
+
+  /// YouTube has no list of its newest videos for a helper site: the starter
+  /// subjects take turns, in the user's language.
+  @override
+  Future<List<VideoItem>> newest(String site, int page) => site == 'youtube'
+      ? starter(site, (page - 1) % 4, (page - 1) ~/ 4 + 1)
+      : _searchSite(site, '', page, newestFirst: true);
+
+  Future<List<({String query, bool sortByDate})>>? _starterPlan;
+
+  @override
+  Future<List<VideoItem>> starter(String site, int subject, int page) async {
+    final plan = await (_starterPlan ??=
+        _buildColdStartQueries(resolvedDeviceLanguage()));
+    final (:query, sortByDate: newestFirst) = plan[subject];
+    final found =
+        await _searchSite(site, query, page, newestFirst: newestFirst);
+    // Some sites answer with anything: what names the subject comes first.
+    final words = SubjectFinder.keysOf(query);
+    bool isNamed(VideoItem v) => SubjectFinder.keysOf(
+          [v.title, v.channelName, ...v.tags].join(' '),
+        ).any(words.contains);
+    return [...found.where(isNamed), ...found.where((v) => !isNamed(v))];
+  }
+
+  /// The topic "👍 More My Kind" saves for a video: 2 or 3 words that stay
+  /// together, or nothing when its title says too little.
+  String extractTopicPhraseForVideo(VideoItem item) => SubjectFinder.find(
+        item.title,
+        tags: item.tags,
+        channel: item.channelName,
+        repeated:
+            library.records.repeatedWords(FeedEngine.channelKey(item)),
+        language: resolvedDeviceLanguage(),
+      ).join(' ');
+
+  /// The subject words of a video that "Less Like This" lowers as one family.
+  List<String> extractWordFamilyForVideo(VideoItem item) =>
+      SubjectFinder.wordsOf(
+        item.title,
+        channel: item.channelName,
+        repeated:
+            library.records.repeatedWords(FeedEngine.channelKey(item)),
+        language: resolvedDeviceLanguage(),
+      );
 
   Future<List<VideoItem>> _fetchUploadsForChannel(FavoriteChannel channel) {
     if (channel.instanceHost == 'archive.org') {
@@ -3484,52 +2699,6 @@ class LocalRecommendationService {
     }
   }
 
-  Future<List<VideoItem>> _fetchYouTubeFreshBrowse({
-    required String fallbackQuery,
-    int limit = providerPageLimit,
-    int page = 1,
-    bool Function(VideoItem item)? isNew,
-  }) async {
-    final safePage = page < 1 ? 1 : page;
-    if (safePage == 1) {
-      final trending = await _fetchYouTubeTrendingMirrors(limit: limit);
-      if (trending.isNotEmpty) {
-        _lastBrowseUsedYouTubeTrending = true;
-        return trending;
-      }
-      _lastBrowseUsedYouTubeTrending = false;
-      return _searchYouTubeMirrors(
-        fallbackQuery,
-        limit: limit,
-        page: 1,
-        sortByDate: true,
-      );
-    }
-
-    final searchPage = _lastBrowseUsedYouTubeTrending ? safePage - 1 : safePage;
-    return _searchYouTubeMirrors(
-      fallbackQuery,
-      limit: limit,
-      page: searchPage < 1 ? 1 : searchPage,
-      sortByDate: true,
-      isNew: isNew,
-    );
-  }
-
-  Future<List<VideoItem>> _fetchYouTubeTrendingMirrors({
-    int limit = providerPageLimit,
-  }) async {
-    final batch = <Future<List<VideoItem>>>[
-      ..._invidiousInstances.take(3).map(
-            (b) => _queryInvidiousTrending(b, limit: limit),
-          ),
-      ..._pipedInstances.take(3).map(
-            (b) => _queryPipedTrending(b, limit: limit),
-          ),
-    ];
-    return _firstNonEmpty(batch);
-  }
-
   Future<List<VideoItem>> _queryInvidiousTrending(
     String base, {
     int limit = providerPageLimit,
@@ -4265,17 +3434,17 @@ class LocalRecommendationService {
   };
 
   static const Map<String, String> _trailerQueryByLang = {
-    'en': 'official trailer 2026',
-    'fr': 'bande annonce officielle 2026',
-    'es': 'tráiler oficial 2026',
-    'de': 'offizieller trailer 2026',
-    'pt': 'trailer oficial 2026',
-    'it': 'trailer ufficiale 2026',
-    'ja': '公式トレーラー 2026',
-    'ko': '공식 예고편 2026',
-    'ar': 'إعلان رسمي 2026',
-    'hi': 'आधिकारिक ट्रेलर 2026',
-    'zh': '官方预告片 2026',
+    'en': 'official trailer',
+    'fr': 'bande annonce officielle',
+    'es': 'tráiler oficial',
+    'de': 'offizieller trailer',
+    'pt': 'trailer oficial',
+    'it': 'trailer ufficiale',
+    'ja': '公式トレーラー',
+    'ko': '공식 예고편',
+    'ar': 'إعلان رسمي',
+    'hi': 'आधिकारिक ट्रेलर',
+    'zh': '官方预告片',
   };
 
   static const Map<String, List<String>> _rssFeedsByLang = {
@@ -4381,7 +3550,8 @@ class LocalRecommendationService {
     final scienceQuery =
         _sciencePresetsByLang[effectiveLang] ?? _sciencePresetsByLang['en']!;
     final trailerQuery =
-        _trailerQueryByLang[effectiveLang] ?? _trailerQueryByLang['en']!;
+        '${_trailerQueryByLang[effectiveLang] ?? _trailerQueryByLang['en']!} '
+        '${DateTime.now().year}';
 
     return [
       (query: newsQuery, sortByDate: true),
@@ -4404,1667 +3574,4 @@ class LocalRecommendationService {
     );
   }
 
-  Future<List<VideoItem>> _fetchCategoryAcrossEnabledProviders({
-    required String query,
-    required String platformFilter,
-    required List<String> connectedPeerTubeHosts,
-    required int perProviderLimit,
-    required int page,
-    required bool sortByDate,
-  }) async {
-    final futures = <Future<List<VideoItem>>>[];
-
-    if ((platformFilter == 'all' || platformFilter == 'youtube') &&
-        library.isProviderEnabled('youtube')) {
-      futures.add(
-        _searchYouTubeMirrors(
-          query,
-          limit: perProviderLimit,
-          page: page,
-          sortByDate: sortByDate,
-        ),
-      );
-    }
-    if ((platformFilter == 'all' || platformFilter == 'peertube') &&
-        library.isProviderEnabled('peertube')) {
-      final hosts = connectedPeerTubeHosts.isNotEmpty
-          ? connectedPeerTubeHosts
-          : _defaultPeerTubeHosts;
-      futures.add(
-        _searchPeerTube(
-          query,
-          hosts,
-          limit: perProviderLimit,
-          page: page,
-        ),
-      );
-    }
-    if ((platformFilter == 'all' || platformFilter == 'odysee') &&
-        library.isProviderEnabled('odysee')) {
-      futures.add(
-        _odyseeProvider.searchVideos(
-          query,
-          limit: perProviderLimit,
-          page: page,
-          holdNewUploads: true,
-        ),
-      );
-    }
-    if ((platformFilter == 'all' || platformFilter == 'archive') &&
-        library.isProviderEnabled('archive')) {
-      futures.add(
-        _searchInternetArchive(
-          query,
-          rows: perProviderLimit,
-          page: page,
-          sortByNewest: sortByDate,
-        ),
-      );
-    }
-
-    if (futures.isEmpty) return const [];
-
-    final groups = await Future.wait(
-      futures.map(
-        (f) => _guardProvider(() => f, timeout: const Duration(seconds: 10)),
-      ),
-    );
-
-    final disliked = _dislikedFamilies();
-    final items = <VideoItem>[];
-    final seen = <String>{};
-    for (final group in groups) {
-      for (final item in group) {
-        if (library.isBlockedVideo(item)) continue;
-        if (_isLessened(item, disliked)) continue;
-        if (!library.includeShorts && isShortVideo(item)) continue;
-        if (seen.add(item.originalUrl)) {
-          items.add(item);
-        }
-      }
-    }
-
-    sortNewestFirst(items);
-    final capped = capPerChannelItems(
-      items,
-      library.favoriteChannels,
-      maxPerChannel: favoriteChannelUploadLimit,
-    );
-
-    final interleaved = interleaveProviderBuckets(
-      capped,
-      maxConsecutivePerProvider: 2,
-      dislikedTopics: library.dislikedTopics,
-      favorites: library.favoriteChannels,
-    );
-    return interleaved;
-  }
-}
-
-/// Page position of one provider's browse list or search.
-class _FeedCursor {
-  int nextPage = 1;
-  int misses = 0;
-
-  /// Two misses in a row, so one network failure does not end a provider.
-  bool get isDry => misses >= 2;
-
-  void advance({required bool gotItems, required bool gotNewItems}) {
-    if (gotItems) nextPage++;
-    misses = gotNewItems ? 0 : misses + 1;
-  }
-}
-
-/// The pages of a site's popular videos still to be read: first those in the
-/// user's languages, then the site's general list. They are read in a random
-/// order, so that a new Feed does not always start at the top of the list.
-class _PopularPages {
-  static const int _pagesInList = 10;
-
-  /// The first pages, the most popular ones, are mixed among themselves.
-  static const int _mixedPages = 5;
-
-  final Random _random;
-
-  /// YouTube and Twitch have one page only, without a language.
-  final bool _hasOnePage;
-
-  bool _isAnyLanguage = false;
-  late List<int> _pages = _newPages();
-
-  _PopularPages(this._random, {required bool hasOnePage})
-      : _hasOnePage = hasOnePage;
-
-  List<int> _newPages() => _hasOnePage
-      ? [1]
-      : [
-          for (var p = 1; p <= _mixedPages; p++) p,
-        ].followedByShuffled(_random, [
-          for (var p = _mixedPages + 1; p <= _pagesInList; p++) p,
-        ]);
-
-  /// Up to [count] pages to read now, or none when both lists are done.
-  List<({int page, bool anyLanguage})> take(int count) {
-    if (_pages.isEmpty && !_isAnyLanguage && !_hasOnePage) {
-      _isAnyLanguage = true;
-      _pages = _newPages();
-    }
-    final taken = _pages.take(count).toList();
-    _pages.removeRange(0, taken.length);
-    return [for (final p in taken) (page: p, anyLanguage: _isAnyLanguage)];
-  }
-
-  /// An empty page is past the end of its list: later ones are empty too.
-  void foundEmpty(({int page, bool anyLanguage}) request) {
-    if (request.anyLanguage != _isAnyLanguage) return;
-    _pages.removeWhere((p) => p > request.page);
-  }
-}
-
-extension on List<int> {
-  /// These in a random order, then [rest] as it is.
-  List<int> followedByShuffled(Random random, List<int> rest) =>
-      [...([...this]..shuffle(random)), ...rest];
-}
-
-/// Videos waiting for a place: new ones, then those an earlier Feed showed.
-class _FeedPool {
-  final List<VideoItem> fresh = [];
-  final List<VideoItem> shown = [];
-
-  /// Videos that only mention the topic, the last choice.
-  final List<VideoItem> mentions = [];
-}
-
-/// The turn of one topic on one site: 2 cards.
-class _TopicTurn {
-  final FeedSubject subject;
-  int left;
-
-  _TopicTurn(this.subject, this.left);
-}
-
-/// One run of the "All" Feed. Every step is the same block: 2 cards of each
-/// site, then 1 random popular card of each site. That is 2x2 + 4, or 2x2 + 5
-/// when Twitch is on.
-///
-/// JP's rule, not to be changed: every site is treated the same and keeps its
-/// places. They are filled from that site only: its ★ Favorites, then
-/// bookmarks, "More My Kind" and history, then what comes closest to these,
-/// then its popular videos. Each site goes through all of these at its own
-/// pace, and never takes the places of another.
-///
-/// A site's own tab is the same Feed with that site alone: 2 cards, then 1
-/// random, and repeat (JP, 2027-01-01: every tab proceeds from the main rule).
-/// No Long Wait: waits for [all], but no longer than [soon] when what is there
-/// is enough, and never longer than [late]. What is late goes on by itself.
-Future<void> _waitEnough(
-  Future<void> all,
-  bool Function() isEnough, {
-  Duration soon = const Duration(seconds: 3),
-  Duration late = const Duration(seconds: 6),
-}) async {
-  const step = Duration(milliseconds: 250);
-  var isDone = false;
-  final done = all.then<void>(
-    (_) => isDone = true,
-    onError: (Object _) => isDone = true,
-  );
-  await done.timeout(soon, onTimeout: () {});
-  for (var waited = soon;
-      !isDone && waited < late && !isEnough();
-      waited += step) {
-    await done.timeout(step, onTimeout: () {});
-  }
-}
-
-typedef _FavoriteCards = ({
-  FavoriteChannel channel,
-  VideoItem first,
-  VideoItem? second,
-  bool isQuiet,
-});
-
-class FeedCycleSession {
-  static const int stepsPerPage = 2;
-
-  /// A block of one site has 3 cards, so its page of 24 has 8 blocks.
-  static const int stepsPerSitePage = 8;
-
-  /// Searches on topics made ready together for the page of one site.
-  static const int _topicsAhead = 5;
-  static const int _cardsPerSite = 2;
-  static const int _cardsPerTopic = 2;
-
-  /// The ★ Favorites get 2 cards each while they fit in these places, and
-  /// always at least 1.
-  static const int favoritePlaces = 24;
-
-  static const int _maxTopicAttempts = 12;
-  static const int _maxFetchesPerTopic = 3;
-  static const int _maxPassedPages = 2;
-
-  /// How far to look for random videos not shown yet. After the first page,
-  /// some are read together, and a slow site does not hold the Feed.
-  static const int _maxPopularRounds = 10;
-  static const int _popularPagesTogether = 3;
-  static const Duration _popularTime = Duration(seconds: 10);
-
-  /// Related subjects: 3 for each of the user's own, 2 cards in a block.
-  static const int _maxRelated = 3;
-  static const int _relatedCardsPerTopic = 2;
-  static const int _topicsLearnedPerPage = 3;
-
-  /// How long a whole page waits for related videos, and the first page for the
-  /// tags, before popular videos take over. A slow site never holds the Feed.
-  static const Duration _relatedWait = Duration(milliseconds: 2500);
-
-  /// Sites whose videos carry the uploader's tags.
-  static const List<String> _taggedSites = ['peertube', 'archive', 'odysee'];
-
-  /// Tags made only of these say what kind of video it is, not its subject.
-  static const Set<String> _formatWords = {
-    'film', 'films', 'movie', 'movies', 'cinema', 'documentary', 'feature',
-    'public', 'domain', 'classic', 'music', 'tv', 'television', 'color',
-    'black', 'white', 'silent', 'home', 'english', 'french', 'spanish',
-  };
-  /// Random videos that are enough to go on while a site is still answering.
-  static const int _minPopular = 6;
-  static const List<String> _sites = [
-    'youtube',
-    'peertube',
-    'odysee',
-    'archive',
-    'twitch',
-  ];
-  static const Map<String, String> _siteNames = {
-    'youtube': 'YouTube',
-    'peertube': 'PeerTube',
-    'odysee': 'Odysee',
-    'archive': 'Archive',
-    'twitch': 'Twitch',
-  };
-
-  final LocalRecommendationService _service;
-
-  /// Nothing is known of the user's tastes: starter subjects take the places
-  /// of the favorites and topics he does not have yet.
-  final bool _isNewUser;
-  static const List<String> _starterNames = [
-    'News',
-    'Sports',
-    'Science',
-    'Trailers',
-  ];
-  static const int _starterLimit = 20;
-  Future<void>? _startersLoading;
-  int _starterPage = 0;
-  int _block = 0;
-
-  /// The site of this Feed's tab, or null for "All".
-  final String? site;
-  final Set<String> _seenVideoIds;
-  final List<String> _peerTubeHosts;
-  final Future<List<VideoItem>> Function()? _fetchExtraTier2;
-  final bool Function(VideoItem item)? _isAllowed;
-  final int? Function(VideoItem item)? _lastShownAt;
-  final int? Function(VideoItem item)? _randomShownAt;
-  final Random _random;
-
-  final List<VideoItem> _favorites = [];
-
-  /// Second cards of favorites that did not fit, for when the order starts over.
-  final List<VideoItem> _laterFavorites = [];
-  final Set<String> _fetchedFavoriteIds = {};
-  bool _hadFavorites = false;
-
-  /// The cards of all favorites that have answered, and those that are late.
-  final List<_FavoriteCards> _favoriteCards = [];
-  List<VideoItem> _subscriptions = const [];
-  final List<FavoriteChannel> _lateFavorites = [];
-
-  /// How long a whole page waits for searches on the user's topics.
-  static const Duration _topicWait = Duration(milliseconds: 2500);
-  final Stopwatch _topicClock = Stopwatch();
-  final Map<String, Future<void>> _refilling = {};
-
-  List<FeedSubject> _subjects = const [];
-
-  /// The topics still to come on each site, in order.
-  final Map<String, List<_TopicTurn>> _turns = {};
-  final Set<String> _sitesWithOrder = {};
-  final Map<String, int> _historyCards = {};
-
-  /// Of these, the new ones, and what the topic had given before this Feed.
-  final Map<String, int> _newHistoryCards = {};
-  final Map<String, int> _oldHistoryCards = {};
-
-  /// Favorites that had their days, for the end of the random videos.
-  final List<VideoItem> _passedFavorites = [];
-
-  /// Searches, as `site|query`, of which all posts up to 1 year old are read.
-  /// PeerTube and Odysee answer newest first: after an old post come only older
-  /// ones, so nothing more is asked.
-  final Set<String> _readToOldest = {};
-
-  /// Site and topic pairs that have nothing.
-  final Set<String> _emptyPairs = {};
-
-  /// Tags of the videos about each of the user's topics, with the channels that
-  /// use them: topic → tag → channels.
-  final Map<String, Map<String, Set<String>>> _tags = {};
-  final Map<String, int> _learnTries = {};
-  final Map<String, int> _relatedGiven = {};
-  final Set<String> _relatedBusy = {};
-  final Set<String> _relatedEmpty = {};
-  final Stopwatch _relatedClock = Stopwatch();
-
-  /// Topic pages being read, so that none is asked for twice.
-  final Map<String, Future<bool>> _topicLoading = {};
-
-  final Map<String, _FeedPool> _pools = {};
-  final Map<String, _FeedCursor> _cursors = {};
-  final Set<String> _fetchedVideoIds = {};
-  final Map<String, _PopularPages> _popularPages = {};
-  final Set<String> _popularUrls = {};
-
-  final Map<String, int> _channelCounts = {};
-  final Map<String, List<({String site, int seconds})>> _titles = {};
-  final Map<String, FeedReason> _reasons = {};
-  String? _lastFavoriteUrl;
-  bool _started = false;
-
-  FeedCycleSession._(
-    this._service, {
-    required this.site,
-    required Set<String> seenVideoIds,
-    required List<String> peerTubeHosts,
-    required Future<List<VideoItem>> Function()? fetchExtraTier2,
-    required bool Function(VideoItem item)? isAllowed,
-    required int? Function(VideoItem item)? lastShownAt,
-    required int? Function(VideoItem item)? randomShownAt,
-    required Random random,
-  })  : _seenVideoIds = seenVideoIds,
-        _peerTubeHosts = peerTubeHosts,
-        _fetchExtraTier2 = fetchExtraTier2,
-        _isAllowed = isAllowed,
-        _lastShownAt = lastShownAt,
-        _randomShownAt = randomShownAt,
-        _isNewUser = !_service.hasLocalTasteSignals,
-        _random = random;
-
-  LocalLibrary get _library => _service.library;
-
-  Iterable<String> get _enabledSites => _sites.where(
-        (s) => (site == null || s == site) && _library.isProviderEnabled(s),
-      );
-
-  int get _steps => site == null ? stepsPerPage : stepsPerSitePage;
-
-  /// The random videos a site may need for a whole page: all its places.
-  int get _popularForPage => (_cardsPerSite + 1) * _steps;
-
-  FeedReason? reasonFor(VideoItem item) => _reasons[item.originalUrl];
-
-  /// The card after which the user has seen all favorites, or null while some
-  /// are still to come.
-  String? get lastFavoriteUrl {
-    if (!_hadFavorites || _lateFavorites.isNotEmpty) return null;
-    final isEligible = _eligibilityCheck();
-    final isMore = _favorites
-        .followedBy(_laterFavorites)
-        .any((v) => _isUsable(v, isEligible));
-    return isMore ? null : _lastFavoriteUrl;
-  }
-
-  /// False once every site is out of videos.
-  bool get hasMore {
-    final isEligible = _eligibilityCheck();
-    bool isAny(Iterable<VideoItem> items) =>
-        items.any((v) => _isUsable(v, isEligible));
-    return isAny(_favorites) ||
-        isAny(_laterFavorites) ||
-        _pools.values.any((p) => isAny(p.fresh) || isAny(p.shown) || isAny(p.mentions)) ||
-        _enabledSites.any(
-          (site) =>
-              !_cursor('$site|').isDry ||
-              _subjects.any((s) => _hasOpenSearch(site, s)),
-        );
-  }
-
-  Future<List<VideoItem>> nextPage() async {
-    _readTopics();
-    _relatedClock
-      ..stop()
-      ..reset();
-    _topicClock
-      ..stop()
-      ..reset();
-    if (!_started) {
-      _started = true;
-      _learnFromBookmarks();
-      await Future.wait([
-        _loadFavorites(),
-        _refillPopular(),
-        _learnTags().timeout(_relatedWait, onTimeout: () {}),
-        _refillStarters(),
-      ]);
-      _leaveToFavorites();
-    } else {
-      // Learned for a next block. This page does not wait for it.
-      unawaited(_learnTags());
-      await (_refillPopular(), _refillStarters()).wait;
-    }
-    _askAhead();
-    final page = <VideoItem>[];
-    for (var step = 0; step < _steps; step++) {
-      final cards = await _nextStep();
-      if (cards.isEmpty) break;
-      page.addAll(cards);
-    }
-    return page;
-  }
-
-  /// One site's page goes through many topics, one after the other. Their
-  /// searches start together, so that the page does not wait for each in turn.
-  void _askAhead() {
-    final site = this.site;
-    if (site == null) return;
-    final isEligible = _eligibilityCheck();
-    final places = _cardsPerSite * _steps -
-        _favorites.where((v) => _isUsable(v, isEligible)).length;
-    if (places <= 0) return;
-    final next = <FeedSubject>{
-      for (final turn in _turns[site] ?? const <_TopicTurn>[]) turn.subject,
-      for (final tier in InterestTier.values)
-        ..._subjects.where((s) => s.tier == tier),
-    }.where((s) => _hasOpenSearch(site, s));
-    final count = min(_topicsAhead, (places / _cardsPerTopic).ceil());
-    for (final subject in next.take(count)) {
-      unawaited(
-        _fetchTopic(site, subject, _cardsPerTopic).catchError((Object _) {}),
-      );
-    }
-  }
-
-  Future<List<VideoItem>> _nextStep() async {
-    final cards = <VideoItem>[];
-    _takeFavorites(_favorites, cards);
-    await _takeTopics(cards);
-    await _takeRelated(cards);
-    _takeStarters(cards);
-    final sites = _enabledSites.toList();
-    for (final site in sites) {
-      _takePopular(site, _room(site, cards), cards);
-    }
-
-    final grid = [
-      for (final site in sites) ...cards.where((v) => _siteOf(v) == site),
-    ];
-    for (final card in grid) {
-      if (reasonFor(card)?.kind == FeedReasonKind.favorite) {
-        _lastFavoriteUrl = card.originalUrl;
-      }
-    }
-    final random = <VideoItem>[];
-    for (final site in sites) {
-      _takePopular(site, 1, random);
-    }
-    return [...grid, ...random];
-  }
-
-  /// How many of the places of [site] in the 2x2 are still empty.
-  static int _room(String site, List<VideoItem> cards) =>
-      _cardsPerSite - cards.where((v) => _siteOf(v) == site).length;
-
-  static String _siteOf(VideoItem item) =>
-      LocalRecommendationService._providerBucketKey(item);
-
-  // ---------------------------------------------------------------- Favorites
-
-  /// Each site's own favorites, in its own places.
-  void _takeFavorites(List<VideoItem> queue, List<VideoItem> cards) {
-    for (final site in _enabledSites) {
-      _take(
-        queue,
-        _room(site, cards),
-        cards,
-        reason: (_) => const FeedReason(FeedReasonKind.favorite),
-        where: (v) => _siteOf(v) == site,
-      );
-    }
-  }
-
-  /// Loads the favorites. Those that are late take the next favorite places
-  /// when they answer: no channel holds the Feed.
-  Future<void> _loadFavorites() async {
-    final extra = _fetchExtraTier2;
-    var isStarted = false;
-    final followed = extra == null
-        ? Future.value(const <VideoItem>[])
-        : _service._guardProvider(extra, timeout: const Duration(seconds: 8));
-    final hasFollowed = followed.then((items) {
-      _subscriptions = items;
-      if (isStarted && items.isNotEmpty) _arrangeLateFavorites();
-    });
-    final (cards, _) = await (
-      _service._fetchFavoriteCards(
-        site: site,
-        isLate: _lateFavorites.add,
-        onLate: (channel, cards) {
-          _lateFavorites.remove(channel);
-          if (cards != null) _favoriteCards.add(cards);
-          // Also without videos: old posts may have waited for this answer.
-          _arrangeLateFavorites();
-        },
-      ),
-      hasFollowed.timeout(const Duration(seconds: 3), onTimeout: () {}),
-    ).wait;
-    _favoriteCards.addAll(cards);
-    isStarted = true;
-    _arrangeFavorites();
-  }
-
-  void _arrangeLateFavorites() {
-    _arrangeFavorites();
-    _leaveToFavorites();
-  }
-
-  /// Videos read before their channel's own cards were known leave the lists.
-  void _leaveToFavorites() {
-    for (final pool in _pools.values) {
-      for (final list in [pool.fresh, pool.shown, pool.mentions]) {
-        list.removeWhere(_hasOwnCards);
-      }
-    }
-    for (final item in _passedFavorites) {
-      _sendToEnd(_siteOf(item), [item]);
-    }
-  }
-
-  /// Puts all the favorites that have answered in their order. Cards already
-  /// shown in this Feed are skipped when they are taken.
-  void _arrangeFavorites() {
-    _favorites.clear();
-    _laterFavorites.clear();
-    _passedFavorites.clear();
-    final isEligible = _eligibilityCheck();
-    final answered = _favoriteCards.where((c) => isEligible(c.first)).toList();
-    for (final c in answered) {
-      _fetchedFavoriteIds.add(c.channel.id);
-    }
-    // No Old Posts: a channel comes back with its next post.
-    final open = answered
-        .where((c) => !LocalRecommendationService.isTooOld(c.first))
-        .toList();
-    bool isOlder(VideoItem v) => LocalRecommendationService._isOlderThan(
-          LocalRecommendationService.freshPostWindow,
-          v,
-        );
-    // Quiet channels last. Active channels sort by newest post first,
-    // regardless of whether they were shown before, so a favorite's new
-    // post stays first until watched. Quiet channels keep today's order:
-    // not shown yet first, then newest first.
-    int compare(
-      ({VideoItem item, bool isQuiet}) a,
-      ({VideoItem item, bool isQuiet}) b,
-    ) {
-      if (a.isQuiet != b.isQuiet) return a.isQuiet ? 1 : -1;
-      if (!a.isQuiet) {
-        // Both active: newest first, ignore last-shown.
-        final aTime = a.item.publishedAt?.millisecondsSinceEpoch ?? 0;
-        final bTime = b.item.publishedAt?.millisecondsSinceEpoch ?? 0;
-        return bTime.compareTo(aTime);
-      }
-      // Both quiet: under 3 months first, then not shown yet, then newest.
-      final aOlder = isOlder(a.item);
-      if (aOlder != isOlder(b.item)) return aOlder ? 1 : -1;
-      final aShown = _lastShownAt?.call(a.item) ?? 0;
-      final bShown = _lastShownAt?.call(b.item) ?? 0;
-      final byShown = aShown.compareTo(bShown);
-      if (byShown != 0) return byShown;
-      final aTime = a.item.publishedAt?.millisecondsSinceEpoch ?? 0;
-      final bTime = b.item.publishedAt?.millisecondsSinceEpoch ?? 0;
-      return bTime.compareTo(aTime);
-    }
-
-    // A card passed by for its 7 days makes room for the next favorite. The
-    // channel comes first again with its next post.
-    bool isInPlace(VideoItem item) {
-      if (!_hasMadeRoom(item, FeedReasonKind.favorite)) return true;
-      _passedFavorites.add(item);
-      return false;
-    }
-
-    final firsts = [
-      for (final c in open)
-        if (isInPlace(c.first)) (item: c.first, isQuiet: c.isQuiet),
-    ]..sort(compare);
-    final seconds = [
-      for (final c in open)
-        if (c.second case final second?
-            when isEligible(second) && isInPlace(second))
-          second,
-    ];
-    LocalRecommendationService.sortNewestFirst(seconds);
-    final room = max(0, favoritePlaces - firsts.length);
-    final quietAt = firsts.indexWhere((f) => f.isQuiet);
-    final split = quietAt < 0 ? firsts.length : quietAt;
-    final active = firsts.sublist(0, split);
-    // Late Favorites: while favorites of a site are late, its old posts wait,
-    // so that new posts always come before them. On Archive, old is normal.
-    final lateSites = {
-      for (final c in _lateFavorites)
-        LocalRecommendationService._siteOfFavorite(c),
-    }..remove('archive');
-    final quiet = firsts
-        .sublist(split)
-        .where((f) => !lateSites.contains(_siteOf(f.item)))
-        .toList();
-    _favorites
-      ..addAll(active.map((f) => f.item))
-      ..addAll(seconds.take(room))
-      ..addAll(quiet.map((f) => f.item));
-    _laterFavorites.addAll(seconds.skip(room));
-
-    // Channels the user follows on a connected PeerTube account.
-    final followed = _newItems(_subscriptions)
-        .where((v) => !LocalRecommendationService.isTooOld(v) && isInPlace(v))
-        .toList();
-    LocalRecommendationService.sortNewestFirst(followed);
-    _favorites.addAll(followed);
-    _hadFavorites = _hadFavorites || _favorites.isNotEmpty;
-  }
-
-  // ------------------------------------------------------------------- Topics
-
-  void _readTopics() {
-    _subjects = _service.deriveInterests().subjects;
-    final known = {for (final s in _subjects) s.key: s};
-    for (final site in _turns.keys.toList()) {
-      _turns[site] = [
-        for (final turn in _turns[site]!)
-          if (known[turn.subject.key] case final subject?)
-            _TopicTurn(subject, turn.left),
-      ];
-    }
-  }
-
-  String _pairKey(String site, FeedSubject subject) => '$site|${subject.key}';
-
-  bool _hasOpenSearch(String site, FeedSubject subject) =>
-      !_emptyPairs.contains(_pairKey(site, subject)) &&
-      !_isHistoryDone(subject) &&
-      subject.queries.any((q) => !_cursor('$site|$q').isDry);
-
-  /// A history topic gives 2 cards in a Feed.
-  int _historyLeft(FeedSubject subject) =>
-      _cardsPerTopic - (_historyCards[subject.key] ?? 0);
-
-  /// How many of these may be new: 2 in all, also across refreshes. The same 2
-  /// keep their places until they have had their days.
-  int _newHistoryLeft(FeedSubject subject) {
-    final before = _oldHistoryCards.putIfAbsent(
-      subject.key,
-      () => _library.historyCardsShown(subject.sources),
-    );
-    return max(
-      0,
-      _cardsPerTopic -
-          max(
-            before + (_newHistoryCards[subject.key] ?? 0),
-            _library.historyCardsShown(subject.sources),
-          ),
-    );
-  }
-
-  static FeedReasonKind _kindOf(InterestTier tier) => switch (tier) {
-        InterestTier.bookmark => FeedReasonKind.bookmark,
-        InterestTier.boosted => FeedReasonKind.moreMyKind,
-        InterestTier.history => FeedReasonKind.history,
-      };
-
-  // ---------------------------------------------------------------- Make Room
-
-  /// Whether the user passed this card by for all the days it has as [kind].
-  bool _hasMadeRoom(VideoItem item, FeedReasonKind kind) =>
-      _library.hasMadeRoom(
-        LocalRecommendationService.videoIdentityKeys(item),
-        kind.daysInPlace,
-      );
-
-  /// The videos of [items] that may still have a place as [kind]. The others
-  /// go to the end of the random videos of [site].
-  List<VideoItem> _inPlace(
-    String site,
-    FeedReasonKind kind,
-    List<VideoItem> items,
-  ) {
-    final passed = items.where((v) => _hasMadeRoom(v, kind)).toSet();
-    if (passed.isEmpty) return items;
-    _sendToEnd(site, passed);
-    return items.where((v) => !passed.contains(v)).toList();
-  }
-
-  /// Nothing is lost: these come back when [site] has no other random video.
-  void _sendToEnd(String site, Iterable<VideoItem> items) {
-    final pool = _pool('$site|');
-    final known = {
-      for (final v in pool.shown)
-        ...LocalRecommendationService.videoIdentityKeys(v),
-    };
-    for (final item in items) {
-      final keys = LocalRecommendationService.videoIdentityKeys(item);
-      if (keys.any(known.contains)) continue;
-      known.addAll(keys);
-      pool.shown.add(item);
-    }
-    _sortByLongestAgo(pool.shown);
-  }
-
-  void _sortByLongestAgo(List<VideoItem> items) {
-    final times = {for (final v in items) v: _randomShownAt?.call(v) ?? 0};
-    items.sort((a, b) => times[a]!.compareTo(times[b]!));
-  }
-
-  bool _isHistoryDone(FeedSubject subject) =>
-      subject.tier == InterestTier.history && _historyLeft(subject) <= 0;
-
-  /// Gives each topic its turn on [site]. When its order starts over, its
-  /// favorites that still have a card come first.
-  void _startOrder(String site, List<VideoItem> cards) {
-    if (!_sitesWithOrder.add(site)) {
-      _favorites.addAll(_laterFavorites.where((v) => _siteOf(v) == site));
-      _laterFavorites.removeWhere((v) => _siteOf(v) == site);
-      _takeFavorites(_favorites, cards);
-    }
-    final disliked = _service._dislikedFamilies();
-    _turns[site] = [
-      for (final tier in InterestTier.values)
-        for (final subject in _subjects.where((s) => s.tier == tier))
-          if (!_isHistoryDone(subject) &&
-              !_emptyPairs.contains(_pairKey(site, subject)) &&
-              // Topics of a family the user wants less of skip some turns.
-              _random.nextInt(100) < disliked.keepPercentFor(subject.key))
-            _TopicTurn(subject, _cardsPerTopic),
-    ];
-  }
-
-  /// Fills the places of each site with its own next topics. One topic has 2
-  /// cards at most in a block, so a site skips a topic that another site has
-  /// just shown, and comes back to it in the next block.
-  Future<void> _takeTopics(List<VideoItem> cards) async {
-    final inBlock = <String, int>{};
-    final startedNow = <String>{};
-    // Sites whose search is late: their topic waits for a next block.
-    final lateSites = <String>{};
-    for (var attempt = 0; attempt < _maxTopicAttempts; attempt++) {
-      final jobs = <({String site, _TopicTurn turn, int count})>[];
-      final reserved = {...inBlock};
-      for (final site in _enabledSites) {
-        ({String site, _TopicTurn turn, int count})? next() {
-          for (final turn in _turns[site] ?? const <_TopicTurn>[]) {
-            final key = turn.subject.key;
-            final count = [
-              turn.left,
-              _room(site, cards),
-              _cardsPerTopic - (reserved[key] ?? 0),
-              if (turn.subject.tier == InterestTier.history)
-                _historyLeft(turn.subject),
-            ].reduce(min);
-            if (count > 0) return (site: site, turn: turn, count: count);
-          }
-          return null;
-        }
-
-        if (lateSites.contains(site) || _room(site, cards) <= 0) continue;
-        var job = next();
-        if (job == null &&
-            (_turns[site] ?? const []).isEmpty &&
-            startedNow.add(site)) {
-          _startOrder(site, cards);
-          if (_room(site, cards) <= 0) continue;
-          job = next();
-        }
-        if (job == null) continue;
-        jobs.add(job);
-        reserved.update(
-          job.turn.subject.key,
-          (n) => n + job!.count,
-          ifAbsent: () => job!.count,
-        );
-      }
-      if (jobs.isEmpty) return;
-
-      final answered = <String>{};
-      final left = _topicWait - _topicClock.elapsed;
-      _topicClock.start();
-      await Future.wait([
-        for (final j in jobs)
-          _fetchTopic(j.site, j.turn.subject, j.count)
-              .then((_) => answered.add(j.site)),
-      ]).timeout(
-        left > Duration.zero ? left : Duration.zero,
-        onTimeout: () => const <bool>[],
-      );
-      _topicClock.stop();
-      for (final (:site, :turn, :count) in jobs) {
-        final subject = turn.subject;
-        final pool = _pool(_pairKey(site, subject));
-        FeedReason reason(VideoItem item) => FeedReason(
-              _kindOf(subject.tier),
-              detail: subject.queries.firstWhere(
-                (q) => LocalRecommendationService.holdsAllWords(item, q),
-                orElse: () => subject.key,
-              ),
-              sources: subject.tier == InterestTier.history
-                  ? subject.sources
-                  : const {},
-            );
-        bool isSite(VideoItem v) => _siteOf(v) == site;
-        var taken = 0;
-        var wanted = count;
-        if (subject.tier == InterestTier.history) {
-          // First the cards it gave before, which still have their places.
-          bool isOld(VideoItem v) =>
-              isSite(v) &&
-              _library.wasGiven(LocalRecommendationService.videoIdentityKeys(v));
-          for (final list in [pool.fresh, pool.shown, pool.mentions]) {
-            taken += _take(list, count - taken, cards,
-                reason: reason, where: isOld);
-          }
-          wanted = min(count, taken + _newHistoryLeft(subject));
-        }
-        final old = taken;
-        // When the subject has no new video under 1 year left, the place goes
-        // to another one, not to videos shown before.
-        final isReadToOldest = subject.tier != InterestTier.history &&
-            subject.queries.every((q) => _readToOldest.contains('$site|$q'));
-        for (final list in [
-          pool.fresh,
-          if (!isReadToOldest) pool.shown,
-          pool.mentions,
-        ]) {
-          taken += _take(list, wanted - taken, cards,
-              reason: reason, where: isSite);
-        }
-        if (subject.tier == InterestTier.history) {
-          _newHistoryCards.update(subject.key, (n) => n + taken - old,
-              ifAbsent: () => taken - old);
-        }
-        inBlock.update(subject.key, (n) => n + taken, ifAbsent: () => taken);
-        if (subject.tier == InterestTier.history) {
-          _historyCards.update(subject.key, (n) => n + taken,
-              ifAbsent: () => taken);
-        }
-        turn.left -= taken;
-        if (taken < count && !answered.contains(site)) {
-          lateSites.add(site);
-          if (turn.left <= 0) _turns[site]!.remove(turn);
-          continue;
-        }
-        if (taken == 0) _emptyPairs.add(_pairKey(site, subject));
-        if (taken < count || turn.left <= 0) _turns[site]!.remove(turn);
-      }
-      for (final turns in _turns.values) {
-        turns.removeWhere((t) => _isHistoryDone(t.subject));
-      }
-    }
-  }
-
-  Future<void> _fetchTopic(String site, FeedSubject subject, int count) async {
-    final pool = _pool(_pairKey(site, subject));
-    for (var i = 0; i < _maxFetchesPerTopic; i++) {
-      final isEligible = _eligibilityCheck();
-      if (pool.fresh.where((v) => _isUsable(v, isEligible)).length >= count) {
-        return;
-      }
-      if (!await _fetchTopicPage(site, subject)) return;
-    }
-  }
-
-  /// Gets one more page of a topic. False when the site has no more.
-  Future<bool> _fetchTopicPage(String site, FeedSubject subject) {
-    final key = _pairKey(site, subject);
-    // Not `??=`: it is removed again when it is done.
-    final running = _topicLoading[key];
-    if (running != null) return running;
-    // A block, not `=>`: `remove` returns this same Future, and whenComplete
-    // would then wait for it, so for itself, forever.
-    final page = _readTopicPage(site, subject).whenComplete(() {
-      _topicLoading.remove(key);
-    });
-    return _topicLoading[key] = page;
-  }
-
-  /// Reads the next page too when the user has passed by all of this one, or
-  /// when all of it is too old.
-  Future<bool> _readTopicPage(String site, FeedSubject subject) async {
-    for (var more = _maxPassedPages; more > 0; more--) {
-      final found = await _readOneTopicPage(site, subject);
-      if (found != null) return found;
-    }
-    return await _readOneTopicPage(site, subject) ?? true;
-  }
-
-  /// False when the site has no more, null when the user has passed by every
-  /// video of the page, or when they are too old.
-  Future<bool?> _readOneTopicPage(String site, FeedSubject subject) async {
-    final pool = _pool(_pairKey(site, subject));
-    final open = subject.queries
-        .where((q) =>
-            !_cursor('$site|$q').isDry && !_readToOldest.contains('$site|$q'))
-        .toList()
-      ..sort((a, b) =>
-          _cursor('$site|$a').misses.compareTo(_cursor('$site|$b').misses));
-    if (open.isEmpty) return false;
-    final query = open.first;
-    final items = await _fetchPage(site, query);
-    if ((site == 'peertube' || site == 'odysee') &&
-        items.any(LocalRecommendationService.isTooOld)) {
-      _readToOldest.add('$site|$query');
-    }
-    final found = items
-        .where((v) => LocalRecommendationService.holdsAllWords(v, query))
-        .toList();
-    final matching =
-        found.where((v) => !LocalRecommendationService.isTooOld(v)).toList();
-    // A video that names the topic in its title or tags is about it; one that
-    // only mentions it in the description comes after.
-    bool isAbout(VideoItem v) => LocalRecommendationService.holdsAllWords(
-          v,
-          query,
-          withDescription: false,
-        );
-    final about = matching.where(isAbout).toList();
-    _learn(subject, about);
-    final kind = _kindOf(subject.tier);
-    final aboutInPlace = _inPlace(site, kind, about);
-    final mentions = _inPlace(
-      site,
-      kind,
-      matching.where((v) => !isAbout(v)).toList(),
-    );
-    _store(pool, aboutInPlace);
-    LocalRecommendationService.sortNewestFirst(mentions);
-    pool.mentions.addAll(mentions);
-    if (found.isNotEmpty && aboutInPlace.isEmpty && mentions.isEmpty) {
-      return null;
-    }
-    return true;
-  }
-
-  // ------------------------------------------------------------------ Related
-
-  /// The topics that may lead to related ones. Not history: a watched subject
-  /// gives its 2 cards and is then forgotten.
-  Iterable<FeedSubject> get _lastingTopics =>
-      _subjects.where((s) => s.tier != InterestTier.history);
-
-  static Set<String> _family(String phrase) =>
-      WordFamily.wordsOf(LocalRecommendationService._plain(phrase));
-
-  /// Keeps the tags of [videos], which are about [subject]. Only tags of 2 or 3
-  /// words: a single word says too little, and words are never cut apart.
-  void _learn(FeedSubject subject, Iterable<VideoItem> videos) {
-    if (subject.tier == InterestTier.history) return;
-    final own = subject.queries.map(_family).toList();
-    final tags = _tags.putIfAbsent(subject.key, () => {});
-    List<String> wordsOf(String text) =>
-        _service._tokenizeRaw(LocalRecommendationService._plain(text));
-    for (final video in videos) {
-      final channel = wordsOf(video.channelName).join(' ');
-      final isNamed =
-          channel.isNotEmpty && channel != 'odysee' && channel != 'internet archive';
-      for (final tag in video.tags) {
-        final words = wordsOf(tag);
-        if (words.length < 2 || words.length > 3) continue;
-        if (words.any((w) =>
-            LocalRecommendationService._stopWords.contains(w) ||
-            _service._isNoiseToken(w))) {
-          continue;
-        }
-        if (words.every(_formatWords.contains)) continue;
-        final phrase = words.join(' ');
-        if (phrase == channel) continue;
-        final family = _family(phrase);
-        // The topic itself, a part of it, or a longer name for it.
-        if (family.length < 2 ||
-            own.any((o) => o.containsAll(family) || family.containsAll(o))) {
-          continue;
-        }
-        tags
-            .putIfAbsent(phrase, () => {})
-            .add(isNamed ? channel : video.originalUrl);
-      }
-    }
-  }
-
-  void _learnFromBookmarks() {
-    for (final subject in _lastingTopics) {
-      _learn(
-        subject,
-        _library.bookmarks.where(
-          (v) => subject.queries.any(
-            (q) => LocalRecommendationService.holdsAllWords(
-              v,
-              q,
-              withDescription: false,
-            ),
-          ),
-        ),
-      );
-    }
-  }
-
-  /// Reads one page of a few topics on the sites that have tags, each topic on
-  /// another site. Its videos wait for the topic's own turn. A topic without
-  /// tags is tried again on the next site, with the next page of the Feed.
-  Future<void> _learnTags() async {
-    final sites = _taggedSites.where(_library.isProviderEnabled).toList();
-    if (sites.isEmpty) return;
-    final jobs = <({String site, FeedSubject topic})>[];
-    for (final (i, topic) in _lastingTopics.indexed) {
-      if (jobs.length >= _topicsLearnedPerPage) break;
-      final tries = _learnTries[topic.key] ?? 0;
-      if (tries >= sites.length || (_tags[topic.key]?.isNotEmpty ?? false)) {
-        continue;
-      }
-      _learnTries[topic.key] = tries + 1;
-      jobs.add((site: sites[(i + tries) % sites.length], topic: topic));
-    }
-    await Future.wait([
-      for (final (:site, :topic) in jobs)
-        () async {
-          try {
-            await _fetchTopicPage(site, topic);
-          } catch (_) {
-            // The Feed goes on without these tags.
-          }
-        }(),
-    ]);
-  }
-
-  /// The subjects closest to [subject]: tags that videos of 2 channels or more
-  /// share, or that have a word in common with it.
-  List<String> _relatedTo(FeedSubject subject) {
-    final tags = _tags[subject.key];
-    if (tags == null || tags.isEmpty) return const [];
-    final own = {for (final q in subject.queries) ..._family(q)};
-    final others = [
-      for (final s in _subjects)
-        for (final q in s.queries) _family(q),
-    ];
-    final disliked = _service._dislikedFamilies();
-    final channels = {
-      ..._service._collectTasteSuppressionSets().blockedChannelNames,
-      for (final c in _library.favoriteChannels)
-        LocalRecommendationService._normalizeChannelName(c.name),
-    };
-    final found = <({String phrase, int channels, bool shares, int order})>[];
-    for (final (i, entry) in tags.entries.indexed) {
-      final family = _family(entry.key);
-      final shares = family.any(own.contains);
-      if (entry.value.length < 2 && !shares) continue;
-      if (disliked.strengthFor(entry.key) > 0) continue;
-      if (channels.contains(
-        LocalRecommendationService._normalizeChannelName(entry.key),
-      )) {
-        continue;
-      }
-      // Already one of the user's own topics.
-      if (others.any((o) => o.length > 1 && family.containsAll(o))) continue;
-      found.add((
-        phrase: entry.key,
-        channels: entry.value.length,
-        shares: shares,
-        order: i,
-      ));
-    }
-    found.sort((a, b) {
-      final byChannels = b.channels.compareTo(a.channels);
-      if (byChannels != 0) return byChannels;
-      if (a.shares != b.shares) return a.shares ? -1 : 1;
-      return a.order.compareTo(b.order);
-    });
-    return [for (final f in found.take(_maxRelated)) f.phrase];
-  }
-
-  String _relatedKey(String site, String phrase) => '$site|~$phrase';
-
-  /// The related subjects, each once, those shown least first and then in the
-  /// order of the user's topics.
-  List<({String topic, String phrase})> _relatedOrder() {
-    final phrases = <String>{};
-    final related = [
-      for (final subject in _lastingTopics)
-        for (final phrase in _relatedTo(subject))
-          if (phrases.add(phrase)) (topic: subject.key, phrase: phrase),
-    ];
-    int given(String phrase) => _relatedGiven[phrase] ?? 0;
-    final order = [for (final (i, r) in related.indexed) (i: i, r: r)]
-      ..sort((a, b) {
-        final byGiven = given(a.r.phrase).compareTo(given(b.r.phrase));
-        return byGiven != 0 ? byGiven : a.i.compareTo(b.i);
-      });
-    return [for (final o in order) o.r];
-  }
-
-  /// Whether [site] can be asked for [phrase] now: one request at a time for a
-  /// site, and never again for a subject it had nothing on.
-  bool _canAsk(String site, String phrase) =>
-      !_relatedBusy.contains(site) &&
-      !_relatedEmpty.contains(_relatedKey(site, phrase)) &&
-      !_cursor('$site|$phrase').isDry;
-
-  /// Fills the places that a site's own topics left empty with that site's
-  /// videos on related subjects. What is still empty after that is for its
-  /// popular videos.
-  Future<void> _takeRelated(List<VideoItem> cards) async {
-    final sites = _enabledSites.where((s) => _room(s, cards) > 0).toList();
-    if (sites.isEmpty) return;
-    final order = _relatedOrder();
-    if (order.isEmpty) return;
-
-    // What each site should show now, so that a topic keeps to its 2 cards and
-    // two sites do not both wait for the same one.
-    final isEligible = _eligibilityCheck();
-    final planned = <String, int>{};
-    final requests = <Future<void>>[];
-    for (final site in sites) {
-      var need = _room(site, cards);
-      for (final (:topic, :phrase) in order) {
-        if (need <= 0) break;
-        var count = min(need, _relatedCardsPerTopic - (planned[topic] ?? 0));
-        if (count <= 0) continue;
-        final pool = _pool(_relatedKey(site, phrase));
-        int usable(List<VideoItem> list) =>
-            list.where((v) => _isUsable(v, isEligible)).length;
-        final waiting = usable(pool.fresh);
-        if (waiting < count) {
-          if (_canAsk(site, phrase)) {
-            requests.add(_fetchRelated(site, phrase));
-          } else {
-            // Only what is there. The rest is for the next subject.
-            count = min(count, waiting + usable(pool.shown));
-            if (count <= 0) continue;
-          }
-        }
-        planned.update(topic, (n) => n + count, ifAbsent: () => count);
-        need -= count;
-      }
-    }
-    await _waitForRelated(requests);
-
-    final used = <String, int>{};
-    for (final site in sites) {
-      for (final (:topic, :phrase) in order) {
-        final count = min(
-          _room(site, cards),
-          _relatedCardsPerTopic - (used[topic] ?? 0),
-        );
-        if (count <= 0) continue;
-        final pool = _pool(_relatedKey(site, phrase));
-        FeedReason reason(VideoItem _) =>
-            FeedReason(FeedReasonKind.related, detail: topic);
-        var taken = _take(pool.fresh, count, cards, reason: reason);
-        taken += _take(pool.shown, count - taken, cards, reason: reason);
-        if (taken == 0) continue;
-        used.update(topic, (n) => n + taken, ifAbsent: () => taken);
-        _relatedGiven.update(phrase, (n) => n + taken, ifAbsent: () => taken);
-      }
-    }
-  }
-
-  /// Waits for [requests], but no longer than what is left of [_relatedWait]
-  /// for this page. A late answer waits in its pool for a next block.
-  Future<void> _waitForRelated(List<Future<void>> requests) async {
-    if (requests.isEmpty) return;
-    final left = _relatedWait - _relatedClock.elapsed;
-    if (left <= Duration.zero) return;
-    _relatedClock.start();
-    await Future.wait(requests)
-        .timeout(left, onTimeout: () => const <void>[]);
-    _relatedClock.stop();
-  }
-
-  Future<void> _fetchRelated(String site, String phrase) async {
-    final key = _relatedKey(site, phrase);
-    _relatedBusy.add(site);
-    try {
-      final items = await _fetchPage(site, phrase);
-      final matching = _inPlace(
-        site,
-        FeedReasonKind.related,
-        items
-            .where((v) =>
-                !LocalRecommendationService.isTooOld(v) &&
-                LocalRecommendationService.holdsAllWords(
-                  v,
-                  phrase,
-                  withDescription: false,
-                ))
-            .toList(),
-      );
-      if (matching.isEmpty) _relatedEmpty.add(key);
-      _store(_pool(key), matching);
-    } catch (_) {
-      _relatedEmpty.add(key);
-    } finally {
-      _relatedBusy.remove(site);
-    }
-  }
-
-  // ----------------------------------------------------------------- New user
-
-  _FeedPool _starterPool(String site, String name) => _pool('$site|*$name');
-
-  int _startersOf(String site, bool Function(VideoItem) isEligible) => [
-        for (final name in _starterNames)
-          _starterPool(site, name)
-              .fresh
-              .where((v) => _isUsable(v, isEligible))
-              .length,
-      ].fold(0, (a, b) => a + b);
-
-  /// Reads more videos on the starter subjects when a site runs low.
-  Future<void> _refillStarters() async {
-    if (!_isNewUser) return;
-    final places = _cardsPerSite * _steps;
-    final isEligible = _eligibilityCheck();
-    bool hasAll(int count) =>
-        _enabledSites.every((s) => _startersOf(s, isEligible) >= count);
-    if (_startersLoading == null && hasAll(places)) return;
-    final running = _startersLoading ??= _readStarters().whenComplete(() {
-      _startersLoading = null;
-    });
-    await _waitEnough(running, () => hasAll(places));
-  }
-
-  Future<void> _readStarters() async {
-    final page = ++_starterPage;
-    final plan = await _service
-        ._buildColdStartQueries(LocalRecommendationService.resolvedDeviceLanguage());
-    await Future.wait([
-      for (final (i, category) in plan.indexed)
-        for (final site in _enabledSites.where((s) => s != 'twitch').toList())
-          _service
-              ._fetchCategoryAcrossEnabledProviders(
-                query: category.query,
-                platformFilter: site,
-                connectedPeerTubeHosts: _peerTubeHosts,
-                perProviderLimit: _starterLimit,
-                page: page,
-                sortByDate: category.sortByDate,
-              )
-              .then((items) => _storeStarters(site, _starterNames[i], items)),
-    ]);
-  }
-
-  /// Newest first, nothing over 1 year, and what he has already seen last.
-  void _storeStarters(String site, String name, List<VideoItem> items) {
-    final open = _newItems(items)
-        .where((v) =>
-            _siteOf(v) == site && !LocalRecommendationService.isTooOld(v))
-        .toList();
-    LocalRecommendationService.sortNewestFirst(open);
-    bool isSeen(VideoItem v) => _randomShownAt?.call(v) != null;
-    _starterPool(site, name).fresh.addAll(open.where((v) => !isSeen(v)));
-    _sendToEnd(site, open.where(isSeen));
-  }
-
-  /// One subject a block: News, Sports, Science, Trailers, and again.
-  void _takeStarters(List<VideoItem> cards) {
-    if (!_isNewUser) return;
-    final first = _block++;
-    for (final site in _enabledSites) {
-      for (var i = 0; i < _starterNames.length; i++) {
-        final name = _starterNames[(first + i) % _starterNames.length];
-        _take(
-          _starterPool(site, name).fresh,
-          _room(site, cards),
-          cards,
-          reason: (_) => FeedReason(FeedReasonKind.starter, detail: name),
-        );
-      }
-    }
-  }
-
-  // ------------------------------------------------------------------ Popular
-
-  /// Reads popular videos of every site. A site that is late goes on by itself,
-  /// for a next block.
-  Future<void> _refillPopular() {
-    for (final site in _enabledSites) {
-      if (_refilling.containsKey(site)) continue;
-      _refilling[site] = _refillSite(site).whenComplete(() {
-        _refilling.remove(site);
-      });
-    }
-    return _waitEnough(
-      Future.wait(_refilling.values.toList()),
-      () {
-        final isEligible = _eligibilityCheck();
-        return _enabledSites.every((site) {
-          if (!_refilling.containsKey(site)) return true;
-          final pool = _pool('$site|');
-          return pool.fresh
-                  .followedBy(pool.shown)
-                  .where((v) => _isUsable(v, isEligible))
-                  .length >=
-              (site == null ? _minPopular : stepsPerSitePage);
-        });
-      },
-    );
-  }
-
-  Future<void> _refillSite(String site) async {
-    final pool = _pool('$site|');
-    // Without favorites and topics, popular videos fill the 2x2 too.
-    final enough = this.site != null
-        ? _popularForPage
-        : _subjects.isEmpty && _library.favoriteChannels.isEmpty
-            ? _minPopular * 2
-            : _minPopular;
-    final clock = Stopwatch()..start();
-    for (var i = 0;
-        i < _maxPopularRounds && clock.elapsed < _popularTime;
-        i++) {
-      final isEligible = _eligibilityCheck();
-      if (_cursor('$site|').isDry ||
-          pool.fresh.where((v) => _isUsable(v, isEligible)).length >=
-              enough) {
-        return;
-      }
-      final pages = _popularPages
-          .putIfAbsent(
-            site,
-            () => _PopularPages(
-              _random,
-              hasOnePage: site == 'youtube' || site == 'twitch',
-            ),
-          )
-          .take(i == 0 ? 1 : _popularPagesTogether);
-      // Popular videos are all read: the site's newest ones.
-      if (pages.isEmpty) {
-        _storeRandom(pool, await _fetchPage(site, ''));
-        continue;
-      }
-      await Future.wait([
-        for (final request in pages)
-          _fetchPopular(site, request).then((v) => _storeRandom(pool, v)),
-      ]);
-    }
-  }
-
-  Future<List<VideoItem>> _fetchPopular(
-    String site,
-    ({int page, bool anyLanguage}) request,
-  ) async {
-    final items = await _service._fetchPopularPage(
-      site,
-      request.page,
-      anyLanguage: request.anyLanguage,
-    );
-    if (items.isEmpty) _popularPages[site]!.foundEmpty(request);
-    final fresh = <VideoItem>[];
-    for (final item in items) {
-      final keys = LocalRecommendationService.videoIdentityKeys(item);
-      // Also on a page read before.
-      if (keys.any(_fetchedVideoIds.contains)) continue;
-      _fetchedVideoIds.addAll(keys);
-      _popularUrls.add(item.originalUrl);
-      fresh.add(item);
-    }
-    return _newItems(fresh);
-  }
-
-  /// Random videos, those the user has already seen apart. They come back only
-  /// when the site has nothing else, the one seen longest ago first.
-  void _storeRandom(_FeedPool pool, List<VideoItem> items) {
-    int? shownAt(VideoItem v) => _randomShownAt?.call(v);
-    items.shuffle(_random);
-    for (final item in items) {
-      (shownAt(item) == null ? pool.fresh : pool.shown).add(item);
-    }
-    _sortByLongestAgo(pool.shown);
-  }
-
-  void _takePopular(String site, int count, List<VideoItem> cards) {
-    if (count <= 0) return;
-    FeedReason reason(VideoItem item) => _popularReason(site, item);
-    final pool = _pool('$site|');
-    final taken = _take(pool.fresh, count, cards, reason: reason);
-    _take(pool.shown, count - taken, cards, reason: reason);
-  }
-
-  FeedReason _popularReason(String site, VideoItem item) => FeedReason(
-        _popularUrls.contains(item.originalUrl)
-            ? FeedReasonKind.popular
-            : FeedReasonKind.fresh,
-        detail: _siteNames[site]!,
-      );
-
-  // ---------------------------------------------------------- One Long Feed
-
-  static const int _spareFavorites = 4;
-  static const int _sparePopular = 8;
-
-  /// Videos already read and not given yet. At the next opening they take the
-  /// places of cards that left the last Feed, so that its blocks stay whole.
-  List<({VideoItem video, FeedReason reason})> spareCards() {
-    final isEligible = _eligibilityCheck();
-    bool isFree(VideoItem v) =>
-        _isUsable(v, isEligible) && !_isCopyFromOtherSite(v);
-    return [
-      for (final site in _enabledSites) ...[
-        for (final v in _favorites
-            .followedBy(_laterFavorites)
-            .where((v) => _siteOf(v) == site && isFree(v))
-            .take(_spareFavorites))
-          (video: v, reason: const FeedReason(FeedReasonKind.favorite)),
-        for (final v in _pool('$site|').fresh.where(isFree).take(_sparePopular))
-          (video: v, reason: _popularReason(site, v)),
-      ],
-    ];
-  }
-
-  /// [page], the first one of this Feed, to go on below the cards [onScreen].
-  /// A video that is there already leaves its place to another of its site.
-  List<VideoItem> continueBelow(
-    List<VideoItem> page,
-    List<VideoItem> onScreen,
-  ) {
-    Set<String> keys(VideoItem v) =>
-        LocalRecommendationService.videoIdentityKeys(v);
-    final shown = {for (final v in onScreen) ...keys(v)};
-    final given = {for (final v in page) ...keys(v)};
-    _seenVideoIds.addAll(shown);
-    for (final v in onScreen) {
-      if (keys(v).any(given.contains)) continue;
-      for (final key in LocalRecommendationService._normalizedChannelKeys(
-        v,
-        _library.favoriteChannels,
-      )) {
-        _channelCounts[key] = (_channelCounts[key] ?? 0) + 1;
-      }
-    }
-    final isEligible = _eligibilityCheck();
-    final cards = <VideoItem>[];
-    for (final v in page) {
-      if (isEligible(v) && !keys(v).any(shown.contains)) {
-        cards.add(v);
-        continue;
-      }
-      final site = _siteOf(v);
-      var taken = 0;
-      if (!(reasonFor(v)?.kind.isRandom ?? true)) {
-        for (final queue in [_favorites, _laterFavorites]) {
-          taken += _take(
-            queue,
-            1 - taken,
-            cards,
-            reason: (_) => const FeedReason(FeedReasonKind.favorite),
-            where: (v) => _siteOf(v) == site,
-          );
-        }
-      }
-      _takePopular(site, 1 - taken, cards);
-    }
-    return cards;
-  }
-
-  // ------------------------------------------------------------------- Shared
-
-  _FeedPool _pool(String key) => _pools.putIfAbsent(key, _FeedPool.new);
-
-  _FeedCursor _cursor(String key) =>
-      _cursors.putIfAbsent(key, _FeedCursor.new);
-
-  /// The next page of a site for [query], or of its newest videos when empty.
-  Future<List<VideoItem>> _fetchPage(String site, String query) async {
-    final cursor = _cursor('$site|$query');
-    bool isNew(VideoItem item) =>
-        !LocalRecommendationService.videoIdentityKeys(item)
-            .any(_fetchedVideoIds.contains);
-    final items = await _service._fetchProviderPage(
-      site,
-      query: query,
-      page: cursor.nextPage,
-      peerTubeHosts: _peerTubeHosts,
-      isNew: isNew,
-    );
-    var gotNewItems = false;
-    for (final item in items) {
-      if (isNew(item)) gotNewItems = true;
-      _fetchedVideoIds
-          .addAll(LocalRecommendationService.videoIdentityKeys(item));
-    }
-    cursor.advance(gotItems: items.isNotEmpty, gotNewItems: gotNewItems);
-    return _newItems(items);
-  }
-
-  void _store(_FeedPool pool, List<VideoItem> items) {
-    LocalRecommendationService.sortNewestFirst(items);
-    for (final item in items) {
-      final wasShown = _lastShownAt?.call(item) != null;
-      (wasShown ? pool.shown : pool.fresh).add(item);
-    }
-  }
-
-  /// Moves up to [count] videos from [queue] to [cards].
-  int _take(
-    List<VideoItem> queue,
-    int count,
-    List<VideoItem> cards, {
-    required FeedReason Function(VideoItem item) reason,
-    bool Function(VideoItem item)? where,
-  }) {
-    if (count <= 0) return 0;
-    final isEligible = _eligibilityCheck();
-    var taken = 0;
-    var i = 0;
-    while (taken < count && i < queue.length) {
-      final item = queue[i];
-      if (where != null && !where(item)) {
-        i++;
-        continue;
-      }
-      queue.removeAt(i);
-      if (!_isUsable(item, isEligible) || _isCopyFromOtherSite(item)) continue;
-      _seenVideoIds.addAll(LocalRecommendationService.videoIdentityKeys(item));
-      for (final key in LocalRecommendationService._normalizedChannelKeys(
-        item,
-        _library.favoriteChannels,
-      )) {
-        _channelCounts[key] = (_channelCounts[key] ?? 0) + 1;
-      }
-      _titles.putIfAbsent(_titleKey(item), () => []).add(
-        (site: _siteOf(item), seconds: item.durationSeconds),
-      );
-      _reasons[item.originalUrl] = reason(item);
-      cards.add(item);
-      taken++;
-    }
-    return taken;
-  }
-
-  static String _titleKey(VideoItem item) => item.title
-      .toLowerCase()
-      .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ')
-      .trim();
-
-  /// Whether the same video already has a card from another site: the same
-  /// title and almost the same length.
-  bool _isCopyFromOtherSite(VideoItem item) {
-    final title = _titleKey(item);
-    if (title.length < 12 || item.durationSeconds <= 0) return false;
-    return (_titles[title] ?? const []).any(
-      (t) =>
-          t.site != _siteOf(item) &&
-          (t.seconds - item.durationSeconds).abs() <= 3,
-    );
-  }
-
-  /// The user's current filters, applied the same way to every card.
-  bool Function(VideoItem) _eligibilityCheck() {
-    final disliked = _service._dislikedFamilies();
-    final watched =
-        _library.hideWatchedInFeed ? _library.watchedKeys : const <String>{};
-    final notToday = _library.notTodayKeys();
-    return (item) {
-      final site = _siteOf(item);
-      if (!_library.isProviderEnabled(site) || _library.isBlockedVideo(item)) {
-        return false;
-      }
-      if (_service._isLessened(item, disliked)) return false;
-      if (!_library.includeShorts &&
-          LocalRecommendationService.isShortVideo(item)) {
-        return false;
-      }
-      if (watched.isNotEmpty &&
-          LocalLibrary.watchKeysFor(item).any(watched.contains)) {
-        return false;
-      }
-      if (notToday.isNotEmpty &&
-          LocalRecommendationService.videoIdentityKeys(item)
-              .any(notToday.contains)) {
-        return false;
-      }
-      return _isAllowed?.call(item) ?? true;
-    };
-  }
-
-  /// Also keeps to 2 cards per channel in one Feed.
-  bool _isUsable(VideoItem item, bool Function(VideoItem) isEligible) {
-    return isEligible(item) &&
-        !LocalRecommendationService.videoIdentityKeys(item)
-            .any(_seenVideoIds.contains) &&
-        !LocalRecommendationService._normalizedChannelKeys(
-          item,
-          _library.favoriteChannels,
-        ).any(
-          (k) =>
-              (_channelCounts[k] ?? 0) >=
-              LocalRecommendationService.favoriteChannelUploadLimit,
-        );
-  }
-
-  /// Whether [item] is an upload of a ★ Favorite that already gives its cards.
-  bool _hasOwnCards(VideoItem item) {
-    final favorite = LocalRecommendationService._findMatchingFavoriteChannel(
-      item,
-      _library.favoriteChannels,
-    );
-    return favorite != null && _fetchedFavoriteIds.contains(favorite.id);
-  }
-
-  /// Drops filtered videos, and more uploads of a ★ Favorite, which has its own
-  /// cards.
-  List<VideoItem> _newItems(List<VideoItem> items) {
-    final isEligible = _eligibilityCheck();
-    return items
-        .where((item) => !_hasOwnCards(item) && _isUsable(item, isEligible))
-        .toList();
-  }
 }
