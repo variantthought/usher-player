@@ -543,9 +543,10 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       return;
     }
 
+    final all = _tabFeeds['all'];
     final fromAll = platform == 'all'
         ? const <VideoItem>[]
-        : keep(_tabFeeds['all']?.items ?? const [])
+        : keep(all?.items ?? const [])
             .where(
               (v) => LocalRecommendationService.sourceKeyOf(v) == platform,
             )
@@ -556,7 +557,12 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       _feedCycle = null;
       _isFreshBrowseFeed = false;
       _showingSavedFeed = false;
-      _savedReasons = {};
+      _savedReasons = {
+        for (final v in fromAll)
+          if (all?.cycle?.reasonFor(v) ?? all?.savedReasons[v.originalUrl]
+              case final reason?)
+            v.originalUrl: reason,
+      };
       _savedLastFavoriteUrl = null;
       _activeTopicLabel = _recommendationService.deriveQueryFromHistory();
       _currentPage = 1;
@@ -1072,17 +1078,49 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         return;
       }
 
-      final results = await _recommendationService.fetchFeed(
-        query: queryText.isEmpty ? null : queryText,
-        platformFilter: _selectedPlatform,
-        connectedPeerTubeHosts: connectedHosts,
-        page: 1,
-        fetchExtraTier2: fetchExtraTier2,
-      );
+      // A site's own tab: the same Feed as "All", with that site alone. Twitch
+      // has its own list, and a search is not a Feed.
+      FeedCycleSession? siteCycle;
+      if (queryText.isEmpty &&
+          !isFreshBrowse &&
+          _selectedPlatform != 'all' &&
+          _selectedPlatform != 'twitch') {
+        final onScreen = {
+          if (isBehind)
+            for (final v in _items)
+              ...LocalRecommendationService.videoIdentityKeys(v),
+        };
+        final openedAt = DateTime.now().millisecondsSinceEpoch;
+        siteCycle = _recommendationService.startFeedCycle(
+          site: _selectedPlatform,
+          seenVideoIds: seenVideoIds,
+          connectedPeerTubeHosts: connectedHosts,
+          fetchExtraTier2: fetchExtraTier2,
+          isAllowed: (item) => !_dismissedUrls.contains(item.originalUrl),
+          lastShownAt: (item) => widget.library.lastShownInFeed(
+            LocalRecommendationService.videoIdentityKeys(item),
+          ),
+          randomShownAt: (item) =>
+              LocalRecommendationService.videoIdentityKeys(item)
+                      .any(onScreen.contains)
+                  ? openedAt
+                  : _randomSeenAt(item),
+        );
+      }
+
+      final results = siteCycle != null
+          ? await siteCycle.nextPage()
+          : await _recommendationService.fetchFeed(
+              query: queryText.isEmpty ? null : queryText,
+              platformFilter: _selectedPlatform,
+              connectedPeerTubeHosts: connectedHosts,
+              page: 1,
+              fetchExtraTier2: fetchExtraTier2,
+            );
       if (!mounted || generation != _loadGeneration) return;
 
       final combined = <VideoItem>[];
-      for (final item in results) {
+      for (final item in siteCycle != null ? const <VideoItem>[] : results) {
         if (!_isItemAllowedByProviderSettings(item)) {
           continue;
         }
@@ -1105,7 +1143,10 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       );
 
       final List<VideoItem> balancedCombined;
-      if (isFreshBrowse && _selectedPlatform != 'twitch') {
+      if (siteCycle != null) {
+        // Already in the order of the rule, and filtered.
+        balancedCombined = results;
+      } else if (isFreshBrowse && _selectedPlatform != 'twitch') {
         // Preserve cold-start category showcase (News -> Sports -> Science -> Trailers)
         // while enforcing maxConsecutivePerProvider = 2 on "All" without artificial host truncation.
         balancedCombined = _selectedPlatform == 'all'
@@ -1151,7 +1192,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
           for (final v in _items)
             ...LocalRecommendationService.videoIdentityKeys(v),
         };
-        final below = [
+        final below = siteCycle?.continueBelow(balancedCombined, _items) ?? [
           for (final v in balancedCombined)
             if (!_dismissedUrls.contains(v.originalUrl) &&
                 !LocalRecommendationService.videoIdentityKeys(v)
@@ -1159,13 +1200,19 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
               v,
         ];
         setState(() {
+          _savedReasons = {
+            for (final v in _items)
+              if (_reasonOf(v) case final reason?) v.originalUrl: reason,
+          };
           _items = [..._items, ...below];
-          _seenVideoIds = {...seenVideoIds, ...onScreen};
-          _feedCycle = null;
+          _seenVideoIds =
+              siteCycle != null ? seenVideoIds : {...seenVideoIds, ...onScreen};
+          _feedCycle = siteCycle;
           _activeTopicLabel = topic;
           _isFreshBrowseFeed = isFreshBrowse;
           _currentPage = 1;
-          _hasMoreResults = _selectedPlatform != 'twitch';
+          _hasMoreResults =
+              siteCycle?.hasMore ?? _selectedPlatform != 'twitch';
           _isLoadingMore = false;
           _appendWhenReady = false;
           _behindGeneration = null;
@@ -1182,13 +1229,15 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         setState(() {
           _items = balancedCombined;
           _seenVideoIds = seenVideoIds;
-          _feedCycle = null;
+          _feedCycle = siteCycle;
+          _savedReasons = {};
+          _feedStartedAt = DateTime.now();
           _activeTopicLabel = topic;
           _activeSearchQuery = queryText;
           _isFreshBrowseFeed = isFreshBrowse;
           _currentPage = 1;
-          _hasMoreResults =
-              _selectedPlatform != 'twitch' && balancedCombined.isNotEmpty;
+          _hasMoreResults = balancedCombined.isNotEmpty &&
+              (siteCycle?.hasMore ?? _selectedPlatform != 'twitch');
           _isLoading = false;
           _isLoadingMore = false;
           _behindGeneration = null;
@@ -1271,8 +1320,10 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
         }
         if (!identical(_feedCycle, cycle)) {
           // The user went to another tab meanwhile: it waits for him there.
-          final feed = _tabFeeds['all'];
-          if (feed != null && identical(feed.cycle, cycle)) {
+          final feed = _tabFeeds.values
+              .where((f) => identical(f.cycle, cycle))
+              .firstOrNull;
+          if (feed != null) {
             feed
               ..items = [...feed.items, ...page]
               ..page = nextPage
@@ -1704,7 +1755,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     );
   }
 
-  /// Remembers a card of the "All" Feed once it is drawn, so videos the user
+  /// Remembers a card of the Feed, of "All" or of a site's tab, once it is drawn, so videos the user
   /// never scrolled to still count as new later.
   ///
   /// The last Feed shown at opening counts too, also when the user never goes
@@ -2051,7 +2102,10 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                           child: Text(
                             _activeSearchQuery.isEmpty
                                 ? (_feedCycle != null ||
-                                        _showingSavedFeed
+                                        _showingSavedFeed ||
+                                        (_selectedPlatform != 'all' &&
+                                            _selectedPlatform != 'twitch' &&
+                                            !_isFreshBrowseFeed)
                                     ? 'Your favorites first, then your topics'
                                     : _selectedPlatform == 'twitch'
                                         ? 'Your starred channels first, then popular live streams'

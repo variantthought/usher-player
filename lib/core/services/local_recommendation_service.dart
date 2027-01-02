@@ -1309,8 +1309,11 @@ class LocalRecommendationService {
     caseSensitive: false,
   );
 
-  /// Starts a new personalized "All" Feed. Call [FeedCycleSession.nextPage] for
-  /// the first page and for each Load More.
+  /// Starts a new personalized Feed. Call [FeedCycleSession.nextPage] for the
+  /// first page and for each Load More.
+  ///
+  /// [site] makes it the Feed of that site's own tab: the same rules as "All",
+  /// with the videos of that site only.
   ///
   /// [lastShownAt] tells when an earlier Feed showed a video, or null. That
   /// never hides a video: it only comes after the ones not shown yet.
@@ -1319,6 +1322,7 @@ class LocalRecommendationService {
   /// back while their site has others. Without it, [lastShownAt] is used.
   FeedCycleSession startFeedCycle({
     required Set<String> seenVideoIds,
+    String? site,
     List<String> connectedPeerTubeHosts = const [],
     Future<List<VideoItem>> Function()? fetchExtraTier2,
     bool Function(VideoItem item)? isAllowed,
@@ -1329,6 +1333,7 @@ class LocalRecommendationService {
     _pipedNextPageTokens.clear();
     return FeedCycleSession._(
       this,
+      site: site,
       seenVideoIds: seenVideoIds,
       peerTubeHosts: connectedPeerTubeHosts.isNotEmpty
           ? connectedPeerTubeHosts
@@ -2810,12 +2815,13 @@ class LocalRecommendationService {
   /// quiet and has only its latest upload.
   /// A favorite that is late comes with [onLate], also when it has nothing.
   Future<List<_FavoriteCards>> _fetchFavoriteCards({
+    String? site,
     required void Function(FavoriteChannel channel) isLate,
     required void Function(FavoriteChannel channel, _FavoriteCards? cards)
         onLate,
   }) async {
     final lists = await _fetchFavoriteLists(
-      'all',
+      site ?? 'all',
       isLate: isLate,
       onLate: (late) =>
           onLate(late.channel, _cardsOf(late.channel, late.uploads)),
@@ -5242,6 +5248,9 @@ class _TopicTurn {
 /// bookmarks, "More My Kind" and history, then what comes closest to these,
 /// then its popular videos. Each site goes through all of these at its own
 /// pace, and never takes the places of another.
+///
+/// A site's own tab is the same Feed with that site alone: 2 cards, then 1
+/// random, and repeat (JP, 2027-01-01: every tab proceeds from the main rule).
 /// No Long Wait: waits for [all], but no longer than [soon] when what is there
 /// is enough, and never longer than [late]. What is late goes on by itself.
 Future<void> _waitEnough(
@@ -5273,6 +5282,12 @@ typedef _FavoriteCards = ({
 
 class FeedCycleSession {
   static const int stepsPerPage = 2;
+
+  /// A block of one site has 3 cards, so its page of 24 has 8 blocks.
+  static const int stepsPerSitePage = 8;
+
+  /// Searches on topics made ready together for the page of one site.
+  static const int _topicsAhead = 5;
   static const int _cardsPerSite = 2;
   static const int _cardsPerTopic = 2;
 
@@ -5308,6 +5323,7 @@ class FeedCycleSession {
     'public', 'domain', 'classic', 'music', 'tv', 'television', 'color',
     'black', 'white', 'silent', 'home', 'english', 'french', 'spanish',
   };
+  /// Random videos that are enough to go on while a site is still answering.
   static const int _minPopular = 6;
   static const List<String> _sites = [
     'youtube',
@@ -5325,6 +5341,9 @@ class FeedCycleSession {
   };
 
   final LocalRecommendationService _service;
+
+  /// The site of this Feed's tab, or null for "All".
+  final String? site;
   final Set<String> _seenVideoIds;
   final List<String> _peerTubeHosts;
   final Future<List<VideoItem>> Function()? _fetchExtraTier2;
@@ -5398,6 +5417,7 @@ class FeedCycleSession {
 
   FeedCycleSession._(
     this._service, {
+    required this.site,
     required Set<String> seenVideoIds,
     required List<String> peerTubeHosts,
     required Future<List<VideoItem>> Function()? fetchExtraTier2,
@@ -5415,8 +5435,14 @@ class FeedCycleSession {
 
   LocalLibrary get _library => _service.library;
 
-  Iterable<String> get _enabledSites =>
-      _sites.where(_library.isProviderEnabled);
+  Iterable<String> get _enabledSites => _sites.where(
+        (s) => (site == null || s == site) && _library.isProviderEnabled(s),
+      );
+
+  int get _steps => site == null ? stepsPerPage : stepsPerSitePage;
+
+  /// The random videos a site may need for a whole page: all its places.
+  int get _popularForPage => (_cardsPerSite + 1) * _steps;
 
   FeedReason? reasonFor(VideoItem item) => _reasons[item.originalUrl];
 
@@ -5468,13 +5494,36 @@ class FeedCycleSession {
       unawaited(_learnTags());
       await _refillPopular();
     }
+    _askAhead();
     final page = <VideoItem>[];
-    for (var step = 0; step < stepsPerPage; step++) {
+    for (var step = 0; step < _steps; step++) {
       final cards = await _nextStep();
       if (cards.isEmpty) break;
       page.addAll(cards);
     }
     return page;
+  }
+
+  /// One site's page goes through many topics, one after the other. Their
+  /// searches start together, so that the page does not wait for each in turn.
+  void _askAhead() {
+    final site = this.site;
+    if (site == null) return;
+    final isEligible = _eligibilityCheck();
+    final places = _cardsPerSite * _steps -
+        _favorites.where((v) => _isUsable(v, isEligible)).length;
+    if (places <= 0) return;
+    final next = <FeedSubject>{
+      for (final turn in _turns[site] ?? const <_TopicTurn>[]) turn.subject,
+      for (final tier in InterestTier.values)
+        ..._subjects.where((s) => s.tier == tier),
+    }.where((s) => _hasOpenSearch(site, s));
+    final count = min(_topicsAhead, (places / _cardsPerTopic).ceil());
+    for (final subject in next.take(count)) {
+      unawaited(
+        _fetchTopic(site, subject, _cardsPerTopic).catchError((Object _) {}),
+      );
+    }
   }
 
   Future<List<VideoItem>> _nextStep() async {
@@ -5538,6 +5587,7 @@ class FeedCycleSession {
     });
     final (cards, _) = await (
       _service._fetchFavoriteCards(
+        site: site,
         isLate: _lateFavorites.add,
         onLate: (channel, cards) {
           _lateFavorites.remove(channel);
@@ -6265,7 +6315,7 @@ class FeedCycleSession {
                   .followedBy(pool.shown)
                   .where((v) => _isUsable(v, isEligible))
                   .length >=
-              _minPopular;
+              (site == null ? _minPopular : stepsPerSitePage);
         });
       },
     );
@@ -6274,9 +6324,11 @@ class FeedCycleSession {
   Future<void> _refillSite(String site) async {
     final pool = _pool('$site|');
     // Without favorites and topics, popular videos fill the 2x2 too.
-    final enough = _subjects.isEmpty && _library.favoriteChannels.isEmpty
-        ? _minPopular * 2
-        : _minPopular;
+    final enough = this.site != null
+        ? _popularForPage
+        : _subjects.isEmpty && _library.favoriteChannels.isEmpty
+            ? _minPopular * 2
+            : _minPopular;
     final clock = Stopwatch()..start();
     for (var i = 0;
         i < _maxPopularRounds && clock.elapsed < _popularTime;

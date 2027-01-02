@@ -114,6 +114,13 @@ class _LateLibrary extends _TestLibrary {
       gate.isCompleted ? const [_favorite] : const [];
 }
 
+/// The videos in its history were watched today.
+class _WatchedTodayLibrary extends _TestLibrary {
+  _WatchedTodayLibrary({super.store});
+  @override
+  bool wasWatchedToday(VideoItem item, {DateTime? now}) => true;
+}
+
 /// The Twitch toggle on.
 class _TwitchLibrary extends _TestLibrary {
   _TwitchLibrary({super.store}) {
@@ -1248,5 +1255,67 @@ void main() {
         expect(asked, isEmpty);
       });
     });
+  });
+
+  testWidgets("Same Rules in Every Tab (v0.55): a site's tab, as it opens",
+      (tester) async {
+    tester.view.physicalSize = const Size(500, 20000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final tracking = _TrackingStore();
+    await _saveIntoStore(tracking, LastFeedData(cards: [
+      LastFeedCard(
+        video: _savedVideo('s0', 'Saved clip 0', 'Saved Chan 0'),
+        reason: const FeedReason(FeedReasonKind.favorite),
+      ),
+    ]));
+    final library = _WatchedTodayLibrary(store: tracking.store)
+      ..history = [_savedVideo('h0', 'Doctor Doom', 'Someone')]
+      ..boostedTopics = ['jazz piano'];
+    library.disabled.remove('odysee');
+    List<Map<String, dynamic>> videos(String name, int page) => [
+          for (var i = 0; i < 20; i++)
+            {
+              'type': 'video',
+              'videoId': '${name.hashCode.abs() % 100000}p${page}i$i'
+                  .padLeft(11, '0'),
+              'title': '$name $page $i',
+              'author': '$name $page $i',
+              'authorId': 'UC$name$page$i',
+              'lengthSeconds': 600,
+            },
+        ];
+    await http.runWithClient(() async {
+      Future<void> wait(int seconds) async {
+        for (var i = 0; i < seconds * 2; i++) {
+          await tester.pump(const Duration(milliseconds: 500));
+        }
+      }
+
+      await tester.pumpWidget(_screen(library));
+      await wait(1);
+      await tester.tap(find.widgetWithText(ChoiceChip, 'YouTube'));
+      await tester.pump();
+      // The cards of All keep their words while the tab's own are on their way.
+      expect(find.textContaining('More My Kind: jazz'), findsWidgets);
+      await wait(20);
+      expect(find.textContaining('Suggested from'), findsNothing);
+      expect(find.textContaining('More My Kind: jazz'), findsWidgets);
+      final watched = find.textContaining('From your history');
+      expect(watched.evaluate().length, inInclusiveRange(1, 2));
+      expect(find.textContaining(' on YouTube'), findsWidgets);
+      await tester.tap(find.text('Load More'));
+      await wait(20);
+      expect(watched.evaluate().length, inInclusiveRange(1, 2));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 60));
+    }, () => MockClient((r) async {
+          final q = r.url.queryParameters;
+          if (r.url.host != 'yewtu.be') return http.Response('', 404);
+          return http.Response(
+            jsonEncode(videos(q['q'] ?? 'popular', int.parse(q['page'] ?? '1'))),
+            200,
+          );
+        }));
   });
 }

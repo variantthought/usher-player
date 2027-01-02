@@ -2483,6 +2483,115 @@ void main() {
     });
   });
 
+  group("Same Rules in Every Tab (v0.55): a site's own tab", () {
+    String idOf(int i) => 'UC${'$i'.padLeft(22, 'a')}';
+    Future<void> withTab(
+      String site,
+      _FakeLibrary library,
+      _FakeWeb web,
+      Future<void> Function(FeedCycleSession tab) body, {
+      int seed = 7,
+    }) =>
+        http.runWithClient(() async {
+          Set<String> keys(VideoItem v) =>
+              LocalRecommendationService.videoIdentityKeys(v);
+          await body(
+            LocalRecommendationService(library: library).startFeedCycle(
+              site: site,
+              seenVideoIds: {},
+              random: Random(seed),
+              lastShownAt: (v) => library.lastShownInFeed(keys(v)),
+              randomShownAt: (v) => library.randomSeenAt(keys(v)),
+            ),
+          );
+        }, () => MockClient(web.handle));
+
+    for (final site in _sites) {
+      test('$site: 2 of the user, 1 random, and repeat, 24 cards', () async {
+        await withTab(site, _FakeLibrary(), _FakeWeb(), (tab) async {
+          final feed = <VideoItem>[];
+          for (var page = 0; page < 3; page++) {
+            final cards = await tab.nextPage();
+            expect(cards.length, 24, reason: 'page $page');
+            expect(cards.map(_provider).toSet(), {site});
+            for (final (i, card) in cards.indexed) {
+              if (i % 3 == 2) {
+                expect(tab.reasonFor(card)!.kind.isRandom, isTrue);
+              }
+            }
+            expect(
+              cards.where((v) =>
+                  tab.reasonFor(v)!.kind == FeedReasonKind.moreMyKind),
+              hasLength(greaterThanOrEqualTo(6)),
+              reason: 'page $page',
+            );
+            feed.addAll(cards);
+          }
+          _expectNoRepeats(feed);
+        });
+      });
+
+      test('$site: random cards already seen do not come back', () async {
+        final library = _FakeLibrary()..boostedTopics = [];
+        final seen = <String>{};
+        for (var visit = 0; visit < 3; visit++) {
+          await withTab(site, library, _FakeWeb(), seed: visit, (tab) async {
+            for (final v in await tab.nextPage()) {
+              expect(seen.add(v.originalUrl), isTrue, reason: 'visit $visit');
+              library.markRandomSeen(
+                  LocalRecommendationService.videoIdentityKeys(v));
+            }
+          });
+        }
+      });
+    }
+
+    test('a video watched once gives 2 cards, not half of the tab', () async {
+      final library = _FakeLibrary()
+        ..favoriteChannels = _channels(3)
+        ..history = [video('Doctor Doom')];
+      await withTab('youtube', library, _FakeWeb(), (tab) async {
+        final feed = [
+          for (var page = 0; page < 4; page++) ...await tab.nextPage(),
+        ];
+        expect(
+          feed.where((v) => v.title.toLowerCase().contains('doom')),
+          hasLength(2),
+        );
+      });
+    });
+
+    test('favorites that answer late are not lost', () async {
+      final library = _FakeLibrary()..favoriteChannels = _channels(12);
+      final web = _FakeWeb()
+        ..slowChannels = {for (var i = 3; i < 12; i++) idOf(i)};
+      await withTab('youtube', library, web, (tab) async {
+        final first = await tab.nextPage();
+        expect(tab.reasonFor(first.first)?.kind, FeedReasonKind.favorite);
+        await Future<void>.delayed(const Duration(seconds: 3));
+        final feed = [
+          ...first,
+          ...await tab.nextPage(),
+        ];
+        final channels = {
+          for (final v in feed)
+            if (tab.reasonFor(v)?.kind == FeedReasonKind.favorite)
+              v.channelName,
+        };
+        expect(channels, hasLength(12));
+      });
+    });
+
+    test('only the favorites of the site are asked for', () async {
+      final library = _FakeLibrary()..favoriteChannels = _channels(4);
+      await withTab('odysee', library, _FakeWeb(), (tab) async {
+        final cards = await tab.nextPage();
+        expect(cards.map(_provider).toSet(), {'odysee'});
+        expect(tab.lastFavoriteUrl, isNull);
+      });
+    });
+  });
+
   group('No Long Wait (v0.49)', () {
     String idOf(int i) => 'UC${'$i'.padLeft(22, 'a')}';
     bool isFavorite(VideoItem v, int i) => v.channelName == 'Fav ${idOf(i)}';
