@@ -1685,6 +1685,13 @@ class _Dealer {
     }
 
     final popular = site.popular;
+
+    /// Rather a popular video on a subject that is there already than an empty
+    /// place. Never one of his topics: these keep to their 2 cards.
+    bool takeAny() =>
+        take(popular, _Level.popular, seen: false) ||
+        take(popular, _Level.popular, seen: true);
+
     if (slot.isRandom) {
       for (final seen in [false, true]) {
         if (take(close, _Level.close, seen: seen, where: isSurprise) ||
@@ -1695,7 +1702,7 @@ class _Dealer {
           return true;
         }
       }
-      return false;
+      return takeAny();
     }
     if (take(favorites.queue, _Level.favorite)) return true;
     if (take(
@@ -1713,6 +1720,6 @@ class _Dealer {
         return true;
       }
     }
-    return false;
+    return takeAny();
   }
 }
