@@ -180,8 +180,10 @@ void _testApp(
         await body(app);
         await app.close();
       },
-      () => MockClient((r) async =>
-          app.isOnline ? web.handle(r) : http.Response('', 503)),
+      () => MockClient((r) async {
+        if (!app.isOnline) return http.Response('', 503);
+        return web.handle(r);
+      }),
     );
   });
 }
