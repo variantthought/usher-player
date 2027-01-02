@@ -663,37 +663,6 @@ class LocalRecommendationService implements FeedSource {
     );
   }
 
-  ({
-    Set<String> dislikedPhrases,
-    Set<String> dislikedTokens,
-    Set<String> blockedChannelTokens,
-    Set<String> blockedChannelNames,
-      for (final tok in _tokenizeRaw(phrase)) {
-        if (tok.length >= 3) dislikedTokens.add(tok);
-      }
-    }
-
-    final blockedChannelTokens = <String>{};
-    final blockedChannelNames = <String>{};
-    for (final blocked in library.blockedChannels) {
-      final normName = _normalizeChannelName(blocked.name);
-      if (normName.isNotEmpty) blockedChannelNames.add(normName);
-      final normId = _normalizeChannelId(blocked.channelId);
-      if (normId.isNotEmpty) blockedChannelNames.add(normId);
-      blockedChannelTokens.addAll(_tokenizeRaw(blocked.name));
-      if (blocked.channelId != null) {
-        blockedChannelTokens.addAll(_tokenizeRaw(blocked.channelId!));
-      }
-    }
-
-    return (
-      dislikedPhrases: dislikedPhrases,
-      dislikedTokens: dislikedTokens,
-      blockedChannelTokens: blockedChannelTokens,
-      blockedChannelNames: blockedChannelNames,
-    );
-  }
-
   List<String> _tokenizeRaw(String text) {
     return text
         .toLowerCase()

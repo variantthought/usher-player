@@ -478,7 +478,7 @@ class FeedEngine {
           for (final uploads in site.uploads.values)
             for (final v in uploads.take(15)) (video: v, group: v.originalUrl),
       ],
-      (videos) => videos >= 2 ? min(2, 0.5 + videos * 0.25) : 0.5,
+      (videos) => videos >= 2 ? min(2.0, 0.5 + videos * 0.25) : 0.5,
     );
     final order = {for (final (i, f) in found.indexed) f: i};
     found.sort((a, b) {
@@ -1034,9 +1034,10 @@ class FeedEngine {
                   (jobs.isEmpty ? max(0, missing) : 0);
           if (weak > 0) {
             final open = _closePhrases()
-                .where((p) => site.close[p.phrase]?.page == null ||
-                    site.close[p.phrase]!.isOpen &&
-                        site.close[p.phrase]!.page < 2)
+                .where((p) {
+                  final pool = site.close[p.phrase];
+                  return pool == null || pool.isOpen && pool.page < 2;
+                })
                 .take(min(3, weak));
             for (final p in open) {
               jobs.add(_readClose(site, p));

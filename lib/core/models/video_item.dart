@@ -78,6 +78,7 @@ class VideoItem {
     List<String>? tags,
     bool? isBookmarked,
     bool? isAiDeclared,
+    int? viewCount,
   }) {
     return VideoItem(
       id: id ?? this.id,
@@ -95,7 +96,7 @@ class VideoItem {
       tags: tags ?? this.tags,
       isBookmarked: isBookmarked ?? this.isBookmarked,
       isAiDeclared: isAiDeclared ?? this.isAiDeclared,
-      viewCount: viewCount,
+      viewCount: viewCount ?? this.viewCount,
     );
   }
 
