@@ -67,6 +67,9 @@ class SubjectFinder {
     'en', 'vs',
   };
 
+  /// What is joined by these may also be two subjects.
+  static const Set<String> _joins = {'and', 'et', 'y', 'e', 'und', 'en', 'vs'};
+
   /// Words about the video itself, a date, or what titles shout. In any title,
   /// they are not the subject.
   static final Set<String> _emptyWords = _split(
@@ -98,7 +101,7 @@ class SubjectFinder {
     'thurs fri sat sun '
     'vidéo vidéos officiel officielle direct actualités actualité actu jt '
     'émission émissions épisode épisodes saison partie chapitre complet '
-    'complète intégrale extrait extraits bande annonce résumé nouveau '
+    'expliqué expliquée expliqués complète intégrale extrait extraits bande annonce résumé nouveau '
     'nouvelle nouveaux nouvelles meilleur meilleurs meilleure grand grande '
     'premier première dernier dernière jour jours semaine mois année années '
     'ans heure heures matin soir nuit aujourd hui hier demain janvier février '
@@ -125,7 +128,10 @@ class SubjectFinder {
     'meets visit visits talk talks speaks speech says reveals shows turns '
     'gets wins loses vs against inside open opens close monde vie histoire '
     'homme femme maison jeu jeux musique chanson hidden perfect simple easy '
-    'why how still better worse',
+    'better worse changed changes announces announced leads lead beats beat '
+    'hits hit calls called warns warned faces faced keeps kept brings wanted '
+    'killed kills dies died happening looking doing playing plays play '
+    'rencontre annonce parle révèle découvre raconte revient face',
   );
 
   static Set<String> _split(String words) =>
@@ -201,6 +207,7 @@ class SubjectFinder {
         most = hits;
       }
     }
+    if (best == null && unknown > 0) return null;
     return best ?? (_small.containsKey(language) ? language : 'en');
   }
 
@@ -213,7 +220,7 @@ class SubjectFinder {
     final code = _languageOf(title, language);
     if (code == null) return const [];
     final small = _small[code]!;
-    final cleaned = title.replaceAll(_noise, ' | ');
+    final cleaned = title.replaceAll(_noise, ' ');
     final parts = <List<_Word>>[];
     for (final part in cleaned.split(_breaks)) {
       var words = <_Word>[];
@@ -223,6 +230,7 @@ class SubjectFinder {
       }
 
       var gap = 0;
+      var isJoined = false;
       // "l'histoire" is "histoire", "Trump's" is "Trump", "don't" is small.
       final text = part
           .replaceAllMapped(
@@ -253,7 +261,7 @@ class SubjectFinder {
               !words.last.isNumber &&
               !(n >= 1900 && n <= 2100) &&
               n <= 9999) {
-            words.add(_Word(raw, lower, isName: true, isNumber: true));
+            words.add(_Word(lower, isName: true, isNumber: true));
           } else {
             cut();
           }
@@ -264,6 +272,7 @@ class SubjectFinder {
             cut();
           } else {
             gap++;
+            isJoined |= _joins.contains(lower);
           }
           continue;
         }
@@ -273,11 +282,15 @@ class SubjectFinder {
             channelWords.contains(key)) {
           cut();
           gap = 0;
+          isJoined = false;
           continue;
         }
         if (gap > 2) cut();
+        words.add(
+          _Word(lower, isName: isName, isAfterAnd: isJoined && words.isNotEmpty),
+        );
         gap = 0;
-        words.add(_Word(key, lower, isName: isName));
+        isJoined = false;
       }
       cut();
     }
@@ -384,6 +397,7 @@ class SubjectFinder {
           )) {
             score += 0.5;
           }
+          if (group.skip(1).any((w) => w.isAfterAnd)) score -= 0.2;
           // The first words of a title say most.
           score -= 0.02 * i + 0.05 * parts.indexOf(part);
           if (score > bestScore) {
@@ -444,12 +458,16 @@ class SubjectFinder {
 }
 
 class _Word {
-  final String key;
-
   /// As in the title, in lower case, for the search.
   final String text;
   final bool isName;
   final bool isNumber;
+  final bool isAfterAnd;
 
-  _Word(this.key, this.text, {required this.isName, this.isNumber = false});
+  _Word(
+    this.text, {
+    required this.isName,
+    this.isNumber = false,
+    this.isAfterAnd = false,
+  });
 }
