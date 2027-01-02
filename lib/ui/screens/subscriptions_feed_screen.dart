@@ -722,6 +722,8 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     required bool hasStopped,
   }) {
     tab.onScreen.remove(item.originalUrl);
+    // He went to another tab, where this one waits for him.
+    if (!identical(tab, _tab)) return;
     if (_chosenUrls.remove(item.originalUrl)) return;
     widget.library.markPassed(item, hasStopped: hasStopped);
     _saveFeedMemorySoon();
@@ -1485,11 +1487,15 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       child: Row(
         children: [
           line,
-          Padding(
-            padding: EdgeInsets.symmetric(horizontal: 10),
-            child: Text(
-              'You are up to date with your favorites',
-              style: TextStyle(color: Colors.white70, fontSize: 12.5),
+          Flexible(
+            flex: 8,
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: 10),
+              child: Text(
+                'You are up to date with your favorites',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Colors.white70, fontSize: 12.5),
+              ),
             ),
           ),
           line,

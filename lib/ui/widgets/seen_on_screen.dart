@@ -44,11 +44,15 @@ class _SeenOnScreenState extends State<SeenOnScreen> {
   Duration _stopped = Duration.zero;
   bool _isOn = false;
 
+  /// Where the list was at the last look.
+  double _place = 0;
+
   @override
   void initState() {
     super.initState();
     _timer = Timer.periodic(_step, (_) {
       _look();
+      if (_isOn && (_position?.hasPixels ?? false)) _place = _position!.pixels;
       if (_isOn && widget.isActive()) _stopped += _step;
     });
   }
@@ -67,7 +71,18 @@ class _SeenOnScreenState extends State<SeenOnScreen> {
   void dispose() {
     _timer?.cancel();
     _position?.removeListener(_look);
-    if (_isOn) widget.onGone?.call();
+    if (_isOn) {
+      // A jump of the list takes a card away before it can be looked at again.
+      final position = _position;
+      final hasMoved = position != null &&
+          position.hasPixels &&
+          (position.pixels - _place).abs() > 1;
+      if (hasMoved) {
+        widget.onLeave(hasStopped: _stopped >= SeenOnScreen.stopTime);
+      } else {
+        widget.onGone?.call();
+      }
+    }
     super.dispose();
   }
 

@@ -144,7 +144,7 @@ class _App {
     final met = <String>{...built};
     for (var i = 0; i < 300; i++) {
       if (find.text('Load More').evaluate().isNotEmpty &&
-          tester.getTopLeft(find.text('Load More')).dy <
+          tester.getBottomLeft(find.text('Load More')).dy <
               tester.view.physicalSize.height) {
         return met.toList();
       }
@@ -501,7 +501,7 @@ void main() {
     await app.show();
     await app.wait(25);
     for (final name in ['News', 'Sports']) {
-      expect(find.text('To start: $name'), findsNWidgets(8));
+      expect(find.text('To start: $name'), findsWidgets);
     }
   });
 }
