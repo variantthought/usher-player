@@ -164,6 +164,7 @@ class SubjectFinder {
   static final Set<String> _plainWeak = {for (final w in _weakWords) plain(w)};
 
   static final RegExp _noise = RegExp(
+    r'\b\d{1,3}\s*[-–:]\s*\d{1,3}\b|'
     r'https?://\S+|www\.\S+|[#@]\S+|\[[^\]]*\]|\([^)]*\)|\{[^}]*\}',
   );
 
@@ -446,6 +447,36 @@ class SubjectFinder {
   static Set<String> keysOf(String text) => {
         for (final m in _word.allMatches(text)) plain(m[0]!),
       };
+
+  /// Whether the [words] stand close together somewhere in [text].
+  static bool holdsTogether(String text, Set<String> words) {
+    final found = [for (final m in _word.allMatches(text)) plain(m[0]!)];
+    for (var i = 0; i < found.length; i++) {
+      if (!words.contains(found[i])) continue;
+      if (found.skip(i).take(words.length + 2).toSet().containsAll(words)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Whether the small words of [title] are those of a language that is none of
+  /// [languages]. Without such words, nobody can tell, and it is not.
+  static bool isOther(String title, List<String> languages) {
+    final words = [
+      for (final m in _word.allMatches(title.toLowerCase())) m[0]!,
+    ];
+    if (words.isEmpty) return false;
+    int hitsOf(String code) =>
+        words.where(_small[code]?.contains ?? (_) => false).length;
+    final own = languages.map(hitsOf).fold(0, max);
+    if (languages.any((l) => !_small.containsKey(l))) return false;
+    final unknown = words.where((w) => !_knownLetters.hasMatch(w)).length;
+    if (unknown * 2 > words.length) return true;
+    return _small.keys
+        .where((code) => !languages.contains(code))
+        .any((code) => hitsOf(code) > own + (own > 0 ? 1 : 0));
+  }
 
   /// Two subjects are the same when two of their words are.
   static bool isSame(Set<String> a, Set<String> b) =>

@@ -722,7 +722,7 @@ class LocalRecommendationService implements FeedSource {
   }
 
   /// The user's languages, the phone's or the browser's first choice first.
-  static List<String> _languages() => {
+  static List<String> languages() => {
         resolvedDeviceLanguage(),
         for (final locale in PlatformDispatcher.instance.locales)
           locale.languageCode.toLowerCase(),
@@ -1555,7 +1555,7 @@ class LocalRecommendationService implements FeedSource {
     int page, {
     required bool anyLanguage,
   }) {
-    final languages = anyLanguage ? const <String>[] : _languages();
+    final languages = anyLanguage ? const <String>[] : languages();
     return _guardProvider(() async {
       switch (site) {
         case 'youtube':

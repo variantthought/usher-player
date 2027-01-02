@@ -68,4 +68,37 @@ void main() {
     expect(topic.queries, ['iphone 17 pro', 'iphone 17']);
     expect(FeedTopic(['red', 'car'], InterestTier.boosted).queries, ['red car']);
   });
+
+  test('a score is not a name', () {
+    expect(_find('Al Ahli 1 - 3 Al Nassr All Goals'), isNot(contains('1')));
+  });
+
+  test('the title tells another language', () {
+    const own = ['en'];
+    expect(SubjectFinder.isOther('The war and the peace', own), isFalse);
+    expect(SubjectFinder.isOther('Hannah Montana', own), isFalse);
+    expect(
+      SubjectFinder.isOther("Faut-il craindre les ingérences de l'été ?", own),
+      isTrue,
+    );
+    expect(
+      SubjectFinder.isOther('Les secrets de la tour', ['en', 'fr']),
+      isFalse,
+    );
+  });
+
+  test('words far apart in a text are not a subject', () {
+    final words = SubjectFinder.keysOf('electric bike');
+    expect(
+      SubjectFinder.holdsTogether('I ride my electric mountain bike', words),
+      isTrue,
+    );
+    expect(
+      SubjectFinder.holdsTogether(
+        'electric guitars are loud and my brother has a bike',
+        words,
+      ),
+      isFalse,
+    );
+  });
 }

@@ -158,8 +158,10 @@ class FeedEngine {
     Iterable<FeedCard> saved = const [],
     this.isAllowed,
     this.language = 'en',
+    List<String>? languages,
     Random? random,
-  }) : _random = random ?? Random() {
+  })  : languages = {language, ...?languages}.toList(),
+        _random = random ?? Random() {
     readTopics();
     saved.forEach(_putBack);
   }
@@ -210,6 +212,9 @@ class FeedEngine {
   final FeedSource source;
   final bool Function(VideoItem video)? isAllowed;
   final String language;
+
+  /// All the languages of the phone or the browser.
+  final List<String> languages;
   final Random _random;
 
   final Map<String, _Site> _sites = {for (final s in sites) s: _Site(s)};
@@ -490,7 +495,7 @@ class FeedEngine {
           for (final uploads in site.uploads.values)
             for (final v in uploads.take(15)) (video: v, group: v.originalUrl),
       ],
-      (videos) => videos >= 2 ? min(2.0, 0.5 + videos * 0.25) : 0.5,
+      (videos) => videos >= 2 ? min(2.0, 0.5 + videos * 0.25) : 0,
     );
     final order = {for (final (i, f) in found.indexed) f: i};
     found.sort((a, b) {
@@ -789,11 +794,14 @@ class FeedEngine {
     });
   }
 
-  static bool _holds(VideoItem v, Set<String> words, {bool anywhere = false}) {
-    final text = SubjectFinder.keysOf(
-      [v.title, ...v.tags, if (anywhere) v.description ?? ''].join(' '),
-    );
-    return text.containsAll(words);
+  /// How a video is about [words]: in its title, in one of its tags, or only
+  /// close together in its text. Null when it is not. Words spread over many
+  /// tags say nothing: "electric" in one and "bike" in another.
+  static int? _matchOf(VideoItem v, Set<String> words) {
+    if (SubjectFinder.keysOf(v.title).containsAll(words)) return 0;
+    if (v.tags.any((t) => SubjectFinder.keysOf(t).containsAll(words))) return 1;
+    final text = v.description ?? '';
+    return SubjectFinder.holdsTogether(text, words) ? 2 : null;
   }
 
   /// One more page of a topic on a site: the 3 words first, then 2 of them.
@@ -815,24 +823,19 @@ class FeedEngine {
         return found;
       },
       (videos) {
-        final about = <FeedCard>[];
-        final mentions = <FeedCard>[];
+        final found = [<FeedCard>[], <FeedCard>[], <FeedCard>[]];
         _sortNewest(videos = [...videos]);
         for (final v in videos) {
           if (siteOf(v) != site.name || !known.add(v.originalUrl)) continue;
           for (final query in queries) {
-            final words = SubjectFinder.keysOf(query);
-            final card = FeedCard(v, _topicReason(topic, query));
-            if (_holds(v, words)) {
-              about.add(card);
-              break;
-            }
-            if (_holds(v, words, anywhere: true)) {
-              mentions.add(card);
-              break;
-            }
+            final match = _matchOf(v, SubjectFinder.keysOf(query));
+            if (match == null) continue;
+            found[match].add(FeedCard(v, _topicReason(topic, query)));
+            break;
           }
         }
+        final about = [...found[0], ...found[1]];
+        final mentions = found[2];
         pool.cards.addAll(about);
         pool.mentions.addAll(mentions);
         if (topic.tier != InterestTier.history) {
@@ -854,7 +857,7 @@ class FeedEngine {
         final cards = [
           for (final v in videos)
             if (siteOf(v) == site.name &&
-                _holds(v, words) &&
+                (_matchOf(v, words) ?? 2) < 2 &&
                 known.add(v.originalUrl))
               FeedCard(
                 v,
@@ -867,6 +870,15 @@ class FeedEngine {
     );
   }
 
+  /// The user's language first, where a title tells another one.
+  List<VideoItem> _ownLanguageFirst(List<VideoItem> videos) {
+    bool isOther(VideoItem v) => SubjectFinder.isOther(v.title, languages);
+    return [
+      ...videos.where((v) => !isOther(v)),
+      ...videos.where(isOther),
+    ];
+  }
+
   Future<void> _readStarter(_Site site, int subject) {
     final pool = site.starters.putIfAbsent(subject, _Pool.new);
     final known = {for (final c in pool.cards) c.video.originalUrl};
@@ -874,9 +886,8 @@ class FeedEngine {
       pool,
       (page) => source.starter(site.name, subject, page),
       (videos) {
-        _sortNewest(videos = [...videos]);
         final cards = [
-          for (final v in videos)
+          for (final v in _ownLanguageFirst(videos))
             if (siteOf(v) == site.name && known.add(v.originalUrl))
               FeedCard(
                 v,
@@ -937,7 +948,16 @@ class FeedEngine {
                     known.add(c.video.originalUrl))
                   c,
             ]..shuffle(_random);
-            site.popular.addAll(cards);
+            bool isOther(FeedCard c) =>
+                SubjectFinder.isOther(c.video.title, languages);
+            // Before the videos in other languages that wait already.
+            final at = site.popular.indexWhere(isOther);
+            site.popular
+              ..insertAll(
+                at < 0 ? site.popular.length : at,
+                cards.where((c) => !isOther(c)),
+              )
+              ..addAll(cards.where(isOther));
           } catch (_) {
             // The next page may answer.
           }
@@ -969,7 +989,7 @@ class FeedEngine {
           _learn(
             interest.name,
             interest.keys,
-            videos.where((v) => _holds(v, interest.keys)),
+            videos.where((v) => (_matchOf(v, interest.keys) ?? 2) < 2),
           );
         } catch (_) {
           // Without phrases, popular videos take the random places.

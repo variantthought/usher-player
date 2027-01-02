@@ -161,6 +161,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       saved: waiting,
       isAllowed: (v) => !_dismissedUrls.contains(v.originalUrl),
       language: LocalRecommendationService.resolvedDeviceLanguage(),
+      languages: LocalRecommendationService.languages(),
     );
     _engineAt = _now();
   }

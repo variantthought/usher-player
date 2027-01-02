@@ -116,6 +116,7 @@ class _Sites implements FeedSource {
   /// Searches that find nothing, by site.
   Set<String> noSearch = {};
   Set<String> noPopular = {};
+  List<VideoItem> Function(String site, String query)? extra;
   List<VideoItem> subscriptions = [];
   final List<String> asked = [];
   int running = 0;
@@ -155,6 +156,7 @@ class _Sites implements FeedSource {
         if (noSearch.contains(site)) return const [];
         final other = '${_adjectives[query.length % 20]} ${_nouns[page % 25]}';
         return [
+          ...?extra?.call(site, query),
           for (var i = 0; i < 20; i++)
             _video(
               site,
@@ -715,6 +717,21 @@ void main() {
         run.cards.where((c) => c.reason.kind == FeedReasonKind.related),
         isNotEmpty,
         reason: 'close to what he likes',
+      );
+    });
+
+    test('words in separate tags do not make a subject', () async {
+      final feed = _Feed()..library.boostedTopics = ['electric bike'];
+      feed.sites.extra = (site, query) => [
+            if (query == 'electric bike')
+              _video(site, 'A rally in town',
+                  tags: ['electric', 'bike', 'news'], id: '${site}00rally'),
+          ];
+      feed.start();
+      final run = await feed.open(null);
+      expect(
+        run.cards.map((c) => c.video.title),
+        isNot(contains('A rally in town')),
       );
     });
 
