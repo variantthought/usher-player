@@ -10,19 +10,16 @@ import '../models/video_item.dart';
 import '../storage/local_library.dart';
 import 'ai_content_detector.dart';
 import 'source_health.dart';
-import 'feed_balance.dart';
+import 'feed_engine.dart';
+import 'feed_subjects.dart';
 import 'word_families.dart';
 
-class LocalRecommendationService {
+/// Asks the sites for videos: for a search, for Twitch's own tab, and for the
+/// Feed, which [FeedEngine] makes.
+class LocalRecommendationService implements FeedSource {
   static const int favoriteChannelUploadLimit = 2;
   static const int quietChannelUploadLimit = 1;
   static const Duration recentUploadWindow = Duration(days: 14);
-
-  static const Set<String> _sitesWithoutOldPosts = {
-    'youtube',
-    'peertube',
-    'odysee',
-  };
 
   static const String _browserUserAgent =
       'Mozilla/5.0 (Linux; Android 13; SM-N986B) AppleWebKit/537.36 '
@@ -135,11 +132,6 @@ class LocalRecommendationService {
     'internet', 'direct', 'web', 'untitled', 'unknown', 'creator',
     'uploaded', 'upload', 'www', 'http', 'https', 'com', 'org', 'net',
   };
-
-  static final RegExp _placeholderTitleRegex = RegExp(
-    r'^(youtube|peertube|odysee|direct|web)\s*[•\-|:]\s*\S+$',
-    caseSensitive: false,
-  );
 
   static final RegExp _quotedPhraseRegex = RegExp(r'["“]([^"”]+)["”]');
 
@@ -676,16 +668,6 @@ class LocalRecommendationService {
     Set<String> dislikedTokens,
     Set<String> blockedChannelTokens,
     Set<String> blockedChannelNames,
-  }) _collectTasteSuppressionSets() {
-    final dislikedPhrases = library.dislikedTopics
-        .map((t) => t.trim().toLowerCase())
-        .where((t) => t.isNotEmpty)
-        .toSet();
-
-    // Words of a larger family stay usable on their own.
-    final dislikedTokens = <String>{};
-    for (final phrase in dislikedPhrases) {
-      if (phrase.contains(' ')) continue;
       for (final tok in _tokenizeRaw(phrase)) {
         if (tok.length >= 3) dislikedTokens.add(tok);
       }
@@ -765,7 +747,6 @@ class LocalRecommendationService {
     final safePage = page < 1 ? 1 : page;
     if (safePage == 1) {
       _pipedNextPageTokens.clear();
-      _lastBrowseUsedYouTubeTrending = false;
     }
 
     final hasExplicitQuery = query != null && query.trim().isNotEmpty;
@@ -792,24 +773,20 @@ class LocalRecommendationService {
   /// streams of the moment, so it is never empty for lack of a star.
   Future<List<VideoItem>> _fetchTwitchBrowse() async {
     final (favorites, popular) = await (
-      _guardProvider(() => _fetchFavoriteChannelUploads('twitch')),
+      _guardProvider(() => _fetchFavoriteUploads('twitch')),
       _guardProvider(_fetchTwitchPopular),
     ).wait;
     final disliked = _dislikedFamilies();
     final seenUrls = <String>{};
     return [
-      for (final item in filterWatched([...favorites, ...popular], library))
+      for (final item in [...favorites, ...popular]
+          .where((v) => !library.isHiddenInFeed(v)))
         if (!library.isBlockedVideo(item) &&
             !_isLessened(item, disliked) &&
             seenUrls.add(item.originalUrl))
           item,
     ];
   }
-
-  static final RegExp _uuidRegex = RegExp(
-    r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}',
-    caseSensitive: false,
-  );
 
   /// The user's languages, the phone's or the browser's first choice first.
   static List<String> _languages() => {
@@ -1010,7 +987,6 @@ class LocalRecommendationService {
             connectedPeerTubeHosts: connectedPeerTubeHosts,
             limit: providerPageLimit,
             page: page,
-            recentOnly: false,
           );
 
     final shouldCheckFavorites = page == 1 &&
@@ -1020,7 +996,7 @@ class LocalRecommendationService {
               (c) => _channelMatchesFilter(c, normalizedFilter),
             ));
     final favoriteFuture = shouldCheckFavorites
-        ? _guardProvider(() => _fetchFavoriteChannelUploads(normalizedFilter))
+        ? _guardProvider(() => _fetchFavoriteUploads(normalizedFilter))
         : Future.value(const <VideoItem>[]);
 
     final results = await Future.wait<List<VideoItem>>([
@@ -1143,7 +1119,6 @@ class LocalRecommendationService {
     required List<String> connectedPeerTubeHosts,
     required int limit,
     required int page,
-    required bool recentOnly,
   }) async {
     final futures = <Future<List<VideoItem>>>[];
 
@@ -1183,7 +1158,7 @@ class LocalRecommendationService {
           limit: limit,
           page: page,
           // A search the user typed shows everything.
-          holdNewUploads: recentOnly,
+          holdNewUploads: false,
         ),
       );
     }
@@ -1194,7 +1169,7 @@ class LocalRecommendationService {
           rawQuery,
           rows: limit,
           page: page,
-          sortByNewest: recentOnly,
+          sortByNewest: false,
         ),
       );
     }
@@ -1209,11 +1184,8 @@ class LocalRecommendationService {
     final items = <VideoItem>[];
     final seen = <String>{};
     for (final group in groups) {
-      final candidates =
-          recentOnly ? _preferRecentOrTopUpProviderGroup(group) : group;
-      for (final item in candidates) {
+      for (final item in group) {
         if (library.isBlockedVideo(item)) continue;
-        if (recentOnly && _isLessened(item, disliked)) continue;
         if (!library.includeShorts && isShortVideo(item)) continue;
         if (seen.add(item.originalUrl)) {
           items.add(item);
@@ -1510,113 +1482,212 @@ class LocalRecommendationService {
         .toList();
   }
 
-  Future<List<({FavoriteChannel channel, List<VideoItem> uploads})>>
-      _fetchFavoriteLists(
-    String normalizedFilter, {
-    void Function(FavoriteChannel channel)? isLate,
-    void Function(({FavoriteChannel channel, List<VideoItem> uploads}) late)?
-        onLate,
-  }) async {
+  /// The uploads of the favorites of a site, one channel after the other as
+  /// they answer. All are asked at once: a slow one never holds the others.
+  @override
+  Future<void> favorites(
+    String site,
+    void Function(FavoriteChannel channel, List<VideoItem> uploads) onAnswer,
+  ) async {
     final seenTwitchSlugs = <String>{};
-    final favorites = <FavoriteChannel>[];
+    final channels = <FavoriteChannel>[];
     for (final channel in library.favoriteChannels) {
-      if (!_channelMatchesFilter(channel, normalizedFilter)) continue;
+      if (!_channelMatchesFilter(channel, site)) continue;
       if (channel.platform == VideoPlatform.twitch) {
         final slug = channel.channelId.trim().toLowerCase();
         if (slug.isEmpty || !seenTwitchSlugs.add(slug)) continue;
       }
-      favorites.add(channel);
+      channels.add(channel);
     }
-    if (favorites.isEmpty) return const [];
+    if (channels.isEmpty) return;
 
     final webYouTube = needsHelperForYouTubeChannels
-        ? favorites.where(_isYouTubeChannel).toList()
+        ? channels.where(_isYouTubeChannel).toList()
         : const <FavoriteChannel>[];
     final youTube = _startYouTubeApi(webYouTube);
     final helperSites = _fetchYouTubeUploadsFromHelperSites(webYouTube);
-    final running = [
-      ...favorites.map(
-        (c) => needsHelperForYouTubeChannels && _isYouTubeChannel(c)
-            ? _guardProvider(
-                () => _fetchYouTubeUploadsForWeb(
-                  c,
-                  youTube: youTube[c.channelId.trim()],
-                  helperSites: helperSites,
-                ),
-                timeout: const Duration(seconds: 16),
-              )
-            : _guardProvider(
-                () => _fetchUploadsForChannel(c),
-                timeout: const Duration(seconds: 12),
-              ),
-      ),
-    ];
-    final answers = List<List<VideoItem>?>.filled(running.length, null);
-    for (final (i, answer) in running.indexed) {
-      answer.then((list) => answers[i] = list);
-    }
-
-    ({FavoriteChannel channel, List<VideoItem> uploads}) listOf(
-      int i,
-      List<VideoItem> list,
-    ) {
-      final disliked = _dislikedFamilies();
-      return (
-          channel: favorites[i],
-          // Watched and "Not Today" videos leave their place to the channel's
-          // next.
-          uploads: filterWatched(list, library)
-              .where((item) =>
-                  !library.isBlockedVideo(item) &&
-                  !_isLessened(item, disliked) &&
-                  (library.includeShorts || !isShortVideo(item)))
-              .toList(),
-      );
-    }
-
-    if (onLate == null) {
-      await Future.wait(running);
-    } else {
-      // Enough: 2 favorites with new posts on each site that has some, or all
-      // the answers of that site. One slow channel does not hold the others,
-      // and old posts do not take the first places from the late ones.
-      final sites = favorites.map(_siteOfFavorite).toSet();
-      final cutoff = DateTime.now().toUtc().subtract(recentUploadWindow);
-      bool hasNewPost(String site, List<VideoItem>? uploads) =>
-          uploads != null &&
-          uploads.any((v) =>
-              site == 'archive' ||
-              site == 'twitch' ||
-              v.publishedAt == null ||
-              !v.publishedAt!.toUtc().isBefore(cutoff));
-      await _waitEnough(
-        Future.wait(running),
-        () => sites.every((site) {
-          var found = 0;
-          var isAll = true;
-          for (final (i, channel) in favorites.indexed) {
-            if (_siteOfFavorite(channel) != site) continue;
-            final answer = answers[i];
-            if (answer == null) isAll = false;
-            if (hasNewPost(site, answer)) found++;
-          }
-          return isAll || found >= 2;
-        }),
-      );
-    }
-    final ready = [...answers];
-    if (onLate != null) {
-      for (final (i, answer) in running.indexed) {
-        if (ready[i] != null) continue;
-        isLate?.call(favorites[i]);
-        answer.then((list) => onLate(listOf(i, list)));
-      }
-    }
-    return [
-      for (final (i, list) in ready.indexed)
-        if (list != null) listOf(i, list),
-    ];
+    await Future.wait([
+      for (final c in channels)
+        (needsHelperForYouTubeChannels && _isYouTubeChannel(c)
+                ? _guardProvider(
+                    () => _fetchYouTubeUploadsForWeb(
+                      c,
+                      youTube: youTube[c.channelId.trim()],
+                      helperSites: helperSites,
+                    ),
+                    timeout: const Duration(seconds: 16),
+                  )
+                : _guardProvider(
+                    () => _fetchUploadsForChannel(c),
+                    timeout: const Duration(seconds: 12),
+                  ))
+            .then((uploads) => onAnswer(c, uploads)),
+    ]);
   }
+
+  /// The latest uploads of the favorites, for a search and for Twitch's tab.
+  Future<List<VideoItem>> _fetchFavoriteUploads(String filter) async {
+    final found = <VideoItem>[];
+    final seenUrls = <String>{};
+    final disliked = _dislikedFamilies();
+    await favorites(filter, (_, uploads) {
+      final open = uploads
+          .where((v) =>
+              !library.isHiddenInFeed(v) &&
+              !library.isBlockedVideo(v) &&
+              !_isLessened(v, disliked) &&
+              (library.includeShorts || !isShortVideo(v)))
+          .toList();
+      for (final v in selectChannelUploadsWithQuietFallback(open)) {
+        if (seenUrls.add(v.originalUrl)) found.add(v);
+      }
+    });
+    sortNewestFirst(found);
+    return found;
+  }
+
+  // -------------------------------------------------------------- For the Feed
+
+  /// The PeerTube sites to search.
+  List<String> peerTubeHosts = const [];
+
+  /// Gives the videos of the channels followed on a connected PeerTube account.
+  Future<List<VideoItem>> Function()? fetchFollowed;
+
+  /// Videos already given for a search, so that YouTube tries other helper
+  /// sites when a later page only repeats.
+  final Map<String, Set<String>> _givenFor = {};
+
+  List<String> get _hosts =>
+      peerTubeHosts.isNotEmpty ? peerTubeHosts : _defaultPeerTubeHosts;
+
+  @override
+  Future<List<VideoItem>> followed() async {
+    final fetch = fetchFollowed;
+    if (fetch == null) return const [];
+    return _guardProvider(fetch, timeout: const Duration(seconds: 8));
+  }
+
+  @override
+  Future<List<VideoItem>> search(String site, String query, int page) =>
+      _searchSite(site, query, page, newestFirst: false);
+
+  Future<List<VideoItem>> _searchSite(
+    String site,
+    String query,
+    int page, {
+    required bool newestFirst,
+  }) {
+    const limit = providerPageLimit;
+    return _guardProvider(() async {
+      switch (site) {
+        case 'youtube':
+          final given = _givenFor.putIfAbsent(query, () => {});
+          final found = await _searchYouTubeMirrors(
+            query,
+            limit: limit,
+            page: page,
+            sortByDate: newestFirst,
+            isNew: page > 1 ? (v) => !given.contains(v.originalUrl) : null,
+          );
+          given.addAll(found.map((v) => v.originalUrl));
+          return found;
+        case 'peertube':
+          return _searchPeerTube(query, _hosts, limit: limit, page: page);
+        case 'odysee':
+          return _odyseeProvider.searchVideos(
+            query,
+            limit: limit,
+            page: page,
+            holdNewUploads: true,
+          );
+        case 'archive':
+          return _searchInternetArchive(
+            query,
+            rows: limit,
+            page: page,
+            sortByNewest: true,
+          );
+        default:
+          return const [];
+      }
+    }, source: site == 'youtube' ? 'youtube' : null);
+  }
+
+  /// The popular videos of one site: in the user's languages, or with
+  /// [anyLanguage] the site's general list. YouTube and Twitch have one page,
+  /// without a language.
+  @override
+  Future<List<VideoItem>> popular(
+    String site,
+    int page, {
+    required bool anyLanguage,
+  }) {
+    final languages = anyLanguage ? const <String>[] : _languages();
+    return _guardProvider(() async {
+      switch (site) {
+        case 'youtube':
+          return _fetchYouTubePopular();
+        case 'peertube':
+          return _fetchPeerTubePopular(page, languages);
+        case 'odysee':
+          return _odyseeProvider.fetchPopular(
+            limit: providerPageLimit,
+            page: page,
+            languages: languages,
+          );
+        case 'archive':
+          return _searchInternetArchive(
+            '',
+            rows: providerPageLimit,
+            page: page,
+            popularIn: languages,
+          );
+        case 'twitch':
+          return _fetchTwitchPopular();
+        default:
+          return const [];
+      }
+    });
+  }
+
+  /// YouTube has no list of its newest videos for a helper site: the starter
+  /// subjects take turns, in the user's language.
+  @override
+  Future<List<VideoItem>> newest(String site, int page) => site == 'youtube'
+      ? starter(site, (page - 1) % 4, (page - 1) ~/ 4 + 1)
+      : _searchSite(site, '', page, newestFirst: true);
+
+  Future<List<({String query, bool sortByDate})>>? _starterPlan;
+
+  @override
+  Future<List<VideoItem>> starter(String site, int subject, int page) async {
+    final plan = await (_starterPlan ??=
+        _buildColdStartQueries(resolvedDeviceLanguage()));
+    final (:query, sortByDate: newestFirst) = plan[subject];
+    return _searchSite(site, query, page, newestFirst: newestFirst);
+  }
+
+  /// The topic "👍 More My Kind" saves for a video: 2 or 3 words that stay
+  /// together, or nothing when its title says too little.
+  String extractTopicPhraseForVideo(VideoItem item) => SubjectFinder.find(
+        item.title,
+        tags: item.tags,
+        channel: item.channelName,
+        repeated:
+            library.records.repeatedWords(FeedEngine.channelKey(item)),
+        language: resolvedDeviceLanguage(),
+      ).join(' ');
+
+  /// The subject words of a video that "Less Like This" lowers as one family.
+  List<String> extractWordFamilyForVideo(VideoItem item) =>
+      SubjectFinder.wordsOf(
+        item.title,
+        channel: item.channelName,
+        repeated:
+            library.records.repeatedWords(FeedEngine.channelKey(item)),
+        language: resolvedDeviceLanguage(),
+      );
 
   Future<List<VideoItem>> _fetchUploadsForChannel(FavoriteChannel channel) {
     if (channel.instanceHost == 'archive.org') {
@@ -3424,17 +3495,17 @@ class LocalRecommendationService {
   };
 
   static const Map<String, String> _trailerQueryByLang = {
-    'en': 'official trailer 2026',
-    'fr': 'bande annonce officielle 2026',
-    'es': 'tráiler oficial 2026',
-    'de': 'offizieller trailer 2026',
-    'pt': 'trailer oficial 2026',
-    'it': 'trailer ufficiale 2026',
-    'ja': '公式トレーラー 2026',
-    'ko': '공식 예고편 2026',
-    'ar': 'إعلان رسمي 2026',
-    'hi': 'आधिकारिक ट्रेलर 2026',
-    'zh': '官方预告片 2026',
+    'en': 'official trailer',
+    'fr': 'bande annonce officielle',
+    'es': 'tráiler oficial',
+    'de': 'offizieller trailer',
+    'pt': 'trailer oficial',
+    'it': 'trailer ufficiale',
+    'ja': '公式トレーラー',
+    'ko': '공식 예고편',
+    'ar': 'إعلان رسمي',
+    'hi': 'आधिकारिक ट्रेलर',
+    'zh': '官方预告片',
   };
 
   static const Map<String, List<String>> _rssFeedsByLang = {
@@ -3540,7 +3611,8 @@ class LocalRecommendationService {
     final scienceQuery =
         _sciencePresetsByLang[effectiveLang] ?? _sciencePresetsByLang['en']!;
     final trailerQuery =
-        _trailerQueryByLang[effectiveLang] ?? _trailerQueryByLang['en']!;
+        '${_trailerQueryByLang[effectiveLang] ?? _trailerQueryByLang['en']!} '
+        '${DateTime.now().year}';
 
     return [
       (query: newsQuery, sortByDate: true),
