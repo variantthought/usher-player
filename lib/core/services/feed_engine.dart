@@ -1415,6 +1415,23 @@ class FeedRun {
 
   // ------------------------------------------------------------ Single cards
 
+  /// The user sees [video]: a watched subject has given one of its 2 cards.
+  void noteShown(VideoItem video) {
+    final slot = _slots
+        .where((s) => s.card?.video.originalUrl == video.originalUrl)
+        .firstOrNull;
+    final topic = _engine._topics
+        .where((t) =>
+            t.key == slot?.topic && t.tier == InterestTier.history)
+        .firstOrNull;
+    if (topic == null) return;
+    _engine.library.records.noteSubjectCard(
+      topic.key,
+      topic.watchedAt,
+      _engine._factsOf(video).keys,
+    );
+  }
+
   /// Takes [video] out. Another of the same site takes its place, so that the
   /// pattern and the number of cards stay. Gives the place, for [putBack].
   FeedSlot? replace(VideoItem video) {
@@ -1447,7 +1464,14 @@ class FeedRun {
           slot,
     ];
     if (gone.isEmpty) return false;
+    final records = _engine.library.records;
+    final now = _engine.library.clock();
     for (final slot in gone) {
+      final keys = _engine._factsOf(slot.card!.video).keys;
+      // "Not Today" in the player: this is the card that comes back.
+      if (records.isNotToday(keys, now)) {
+        records.notToday(keys, now, card: slot.card);
+      }
       slot
         ..card = null
         ..topic = null;
