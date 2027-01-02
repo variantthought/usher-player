@@ -1031,7 +1031,7 @@ class FeedEngine {
         if (!isNewUser) {
           final weak =
               random.where((s) => s._level > _Level.close).length +
-                  (jobs.isEmpty ? max(0, missing) : 0);
+                  (jobs.isEmpty ? max<int>(0, missing) : 0);
           if (weak > 0) {
             final open = _closePhrases()
                 .where((p) {
