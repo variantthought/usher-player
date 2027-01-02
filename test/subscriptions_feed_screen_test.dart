@@ -1264,4 +1264,55 @@ void main() {
           );
         }));
   });
+
+  testWidgets('New User (v0.56): the first opening follows the rule too',
+      (tester) async {
+    tester.view.physicalSize = const Size(500, 20000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final library = _TestLibrary(store: _TrackingStore().store)..history = [];
+    await http.runWithClient(() async {
+      Future<void> wait(int seconds) async {
+        for (var i = 0; i < seconds * 2; i++) {
+          await tester.pump(const Duration(milliseconds: 500));
+        }
+      }
+
+      await tester.pumpWidget(_screen(library));
+      await wait(25);
+      // YouTube alone here: 2 blocks of 2 starter cards and 1 random.
+      expect(find.text('To start: News'), findsNWidgets(2));
+      expect(find.text('To start: Sports'), findsNWidgets(2));
+      expect(find.textContaining(' on YouTube'), findsNWidgets(2));
+      await tester.tap(find.text('Load More'));
+      await wait(25);
+      expect(find.text('To start: Science'), findsNWidgets(2));
+      expect(find.text('To start: Trailers'), findsNWidgets(2));
+      await tester.tap(find.widgetWithText(ChoiceChip, 'YouTube'));
+      await wait(25);
+      expect(find.textContaining('To start: '), findsWidgets);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 60));
+    }, () => MockClient((r) async {
+          final q = r.url.queryParameters;
+          if (r.url.host != 'yewtu.be') return http.Response('', 404);
+          final name = q['q'] ?? 'popular';
+          return http.Response(
+            jsonEncode([
+              for (var i = 0; i < 20; i++)
+                {
+                  'type': 'video',
+                  'videoId':
+                      '${name.hashCode.abs() % 100000}p${q['page'] ?? 1}i$i'
+                          .padLeft(11, '0'),
+                  'title': '$name ${q['page']} $i',
+                  'author': '$name ${q['page']} $i',
+                  'authorId': 'UC$name${q['page']}$i',
+                  'lengthSeconds': 600,
+                },
+            ]),
+            200,
+          );
+        }));
+  });
 }

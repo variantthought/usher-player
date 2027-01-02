@@ -53,10 +53,14 @@ enum FeedReasonKind {
   /// A subject close to one of the user's own.
   related,
   popular,
-  fresh;
+  fresh,
 
-  /// A popular video, not one of the user's preferences.
-  bool get isRandom => this == popular || this == fresh;
+  /// A starter subject (News, Sports, Science, Trailers), for a new user who
+  /// has no favorites and no topics yet.
+  starter;
+
+  /// Not one of the user's preferences.
+  bool get isRandom => this == popular || this == fresh || this == starter;
 
   /// "Make Room", JP's rule of 2026-12-31: how many days a card that the user
   /// passes by keeps its place. Only days on which he passed it count. Null for
@@ -66,7 +70,7 @@ enum FeedReasonKind {
         moreMyKind => 4,
         history => 3,
         bookmark || related => 1,
-        popular || fresh => null,
+        popular || fresh || starter => null,
       };
 }
 
@@ -91,5 +95,6 @@ class FeedReason {
         FeedReasonKind.related => 'Close to: $detail',
         FeedReasonKind.popular => 'Popular on $detail',
         FeedReasonKind.fresh => 'New on $detail',
+        FeedReasonKind.starter => 'To start: $detail',
       };
 }
