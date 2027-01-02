@@ -456,6 +456,12 @@ VideoItem video(String title, {List<String> tags = const []}) => VideoItem(
       tags: tags,
     );
 
+/// Known to Usher, but with nothing left on his own subjects.
+_FakeLibrary _withoutTopics() => _FakeLibrary()
+  ..boostedTopics = []
+  ..history = [video('Long ago')]
+  ..watchedToday = false;
+
 void main() {
   group('12-card Feed cycle', () {
     test('repeats 2x2 + 4 random interest within and across pages', () async {
@@ -1601,7 +1607,7 @@ void main() {
 
     test('keeps the pattern when there are favorites but no topics yet',
         () async {
-      final library = _FakeLibrary()..boostedTopics = [];
+      final library = _withoutTopics();
       await _withSession(library, _FakeWeb(), (session, _) async {
         final cards = await session.nextPage();
         expect(cards.map(_provider).toList(), [..._fullCycle, ..._fullCycle]);
@@ -1807,7 +1813,7 @@ void main() {
 
       test('30 restarts in 3 months: no random video comes back', () async {
         // No preferences: the 2x2 is random too.
-        final library = _FakeLibrary()..boostedTopics = [];
+        final library = _withoutTopics();
         final web = _FakeWeb();
         final all = <VideoItem>[];
         for (var visit = 0; visit < 30; visit++) {
@@ -1833,7 +1839,7 @@ void main() {
         final firstPages = <String>{};
         for (var visit = 0; visit < 10; visit++) {
           final web = _FakeWeb();
-          await restart(_FakeLibrary()..boostedTopics = [], web, visit);
+          await restart(_withoutTopics(), web, visit);
           firstPages.add(
             web.calls.firstWhere((c) => c.startsWith('peertube|browse|')),
           );
@@ -1842,8 +1848,7 @@ void main() {
       });
 
       test('nothing else left: the one seen longest ago comes first', () async {
-        final library = _FakeLibrary()
-          ..boostedTopics = []
+        final library = _withoutTopics()
           ..disabled = {'twitch', 'peertube', 'odysee', 'archive'};
         final web = _FakeWeb(videosPerPage: 12)..youTubeIgnoresPage = true;
         Future<List<String>> open(int day) => http.runWithClient(
@@ -1962,6 +1967,7 @@ void main() {
             'related': 1,
             'popular': null,
             'fresh': null,
+            'starter': null,
           },
         );
       });
@@ -2588,6 +2594,70 @@ void main() {
         final cards = await tab.nextPage();
         expect(cards.map(_provider).toSet(), {'odysee'});
         expect(tab.lastFavoriteUrl, isNull);
+      });
+    });
+  });
+
+  group('New User (v0.56): no favorites, no topics, no history', () {
+    for (final site in [null, ..._sites]) {
+      test('${site ?? 'All'}: the same rule, with the starter subjects',
+          () async {
+        final library = _FakeLibrary()..boostedTopics = [];
+        final block =
+            site == null ? _fullCycle : List.filled(3, site);
+        final random = site == null ? 4 : 1;
+        final seen = <String>{};
+        for (var visit = 0; visit < 2; visit++) {
+          await http.runWithClient(() async {
+            final session = LocalRecommendationService(library: library)
+                .startFeedCycle(
+              site: site,
+              seenVideoIds: {},
+              random: Random(visit),
+              randomShownAt: (v) => library.randomSeenAt(
+                  LocalRecommendationService.videoIdentityKeys(v)),
+            );
+            final subjects = <String>[];
+            for (var page = 0; page < 3; page++) {
+              final cards = await session.nextPage();
+              _expectBlocks(cards, block, blocks: 24 ~/ block.length);
+              for (final (i, v) in cards.indexed) {
+                final isStarterPlace =
+                    i % block.length < block.length - random;
+                final reason = session.reasonFor(v)!;
+                expect(
+                  reason.kind == FeedReasonKind.starter,
+                  isStarterPlace,
+                  reason: 'page $page, card $i',
+                );
+                expect(reason.kind.isRandom, isTrue);
+                if (isStarterPlace && !subjects.contains(reason.detail)) {
+                  subjects.add(reason.detail);
+                }
+                expect(seen.add(v.originalUrl), isTrue);
+                library.markRandomSeen(
+                    LocalRecommendationService.videoIdentityKeys(v));
+              }
+            }
+            expect(subjects, ['News', 'Sports', 'Science', 'Trailers']);
+          }, () => MockClient(_FakeWeb().handle));
+        }
+      });
+    }
+
+    test('the first favorite ends it', () async {
+      final library = _FakeLibrary()
+        ..boostedTopics = []
+        ..favoriteChannels = _channels(1);
+      await _withSession(library, _FakeWeb(), (session, _) async {
+        final cards = await session.nextPage();
+        _expectBlocks(cards, _fullCycle, blocks: 2);
+        expect(session.reasonFor(cards.first)?.kind, FeedReasonKind.favorite);
+        expect(
+          cards.where((v) =>
+              session.reasonFor(v)!.kind == FeedReasonKind.starter),
+          isEmpty,
+        );
       });
     });
   });

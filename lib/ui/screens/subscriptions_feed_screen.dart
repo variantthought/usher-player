@@ -295,6 +295,11 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     }
   }
 
+  /// No favorites, topics or history yet: starter subjects fill the Feed.
+  bool get _isNewUser =>
+      _selectedPlatform != 'twitch' &&
+      !_recommendationService.hasLocalTasteSignals;
+
   bool get _canPaginateFeed => _selectedPlatform != 'twitch';
 
   /// A new Feed waits, or is on its way, behind the cards on screen. Load More
@@ -555,7 +560,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       _items = fromAll;
       _seenVideoIds = <String>{};
       _feedCycle = null;
-      _isFreshBrowseFeed = false;
+      _isFreshBrowseFeed = _isNewUser;
       _showingSavedFeed = false;
       _savedReasons = {
         for (final v in fromAll)
@@ -844,7 +849,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       _currentPage = 1;
       _hasMoreResults = cycle.hasMore;
       _isLoadingMore = false;
-      _isFreshBrowseFeed = false;
+      _isFreshBrowseFeed = _isNewUser;
       _lastFeedConfigSignature = _computeFeedConfigSignature();
       _savedLastFavoriteUrl = null;
       _dropPreparedFeed();
@@ -901,7 +906,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       _activeTopicLabel = _recommendationService.deriveQueryFromHistory();
       _currentPage = 1;
       _hasMoreResults = cycle.hasMore;
-      _isFreshBrowseFeed = false;
+      _isFreshBrowseFeed = _isNewUser;
       _lastFeedConfigSignature = _computeFeedConfigSignature();
       _savedReasons.clear();
       _savedLastFavoriteUrl = null;
@@ -967,8 +972,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
     final isBehind = behind &&
         !isSearch &&
         _items.isNotEmpty &&
-        (_selectedPlatform != 'all' ||
-            !_recommendationService.hasLocalTasteSignals);
+        _selectedPlatform != 'all';
     final generation = ++_loadGeneration;
     _seenCards.clear();
     // A refresh, chip, search or return cancels any waiting prepared Feed.
@@ -1009,7 +1013,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       final isFreshBrowse =
           queryText.isEmpty && !_recommendationService.hasLocalTasteSignals;
       final topic = isFreshBrowse
-          ? 'Starter vibe: News, Sports, Science & Trailers'
+          ? 'To start: News, Sports, Science and Trailers'
           : _recommendationService.deriveQueryFromHistory(
               explicitQuery: queryText,
             );
@@ -1042,7 +1046,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       }
 
       final seenVideoIds = <String>{};
-      if (_selectedPlatform == 'all' && queryText.isEmpty && !isFreshBrowse) {
+      if (_selectedPlatform == 'all' && queryText.isEmpty) {
         final cycle = _recommendationService.startFeedCycle(
           seenVideoIds: seenVideoIds,
           connectedPeerTubeHosts: connectedHosts,
@@ -1064,7 +1068,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
           _loadedAt = _now();
           _activeTopicLabel = topic;
           _activeSearchQuery = queryText;
-          _isFreshBrowseFeed = false;
+          _isFreshBrowseFeed = isFreshBrowse;
           _currentPage = 1;
           _hasMoreResults = firstPage.isNotEmpty && cycle.hasMore;
           _isLoading = false;
@@ -1082,7 +1086,6 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
       // has its own list, and a search is not a Feed.
       FeedCycleSession? siteCycle;
       if (queryText.isEmpty &&
-          !isFreshBrowse &&
           _selectedPlatform != 'all' &&
           _selectedPlatform != 'twitch') {
         final onScreen = {
@@ -1115,7 +1118,6 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
               platformFilter: _selectedPlatform,
               connectedPeerTubeHosts: connectedHosts,
               page: 1,
-              fetchExtraTier2: fetchExtraTier2,
             );
       if (!mounted || generation != _loadGeneration) return;
 
@@ -1824,9 +1826,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
   }
 
   /// Whether a card is there by chance, not for a preference of the user.
-  static bool _isRandom(FeedReason reason) =>
-      reason.kind == FeedReasonKind.popular ||
-      reason.kind == FeedReasonKind.fresh;
+  static bool _isRandom(FeedReason reason) => reason.kind.isRandom;
 
   int? _randomSeenAt(VideoItem item) => widget.library
       .randomSeenAt(LocalRecommendationService.videoIdentityKeys(item));
@@ -2104,8 +2104,7 @@ class _SubscriptionsFeedScreenState extends State<SubscriptionsFeedScreen> {
                                 ? (_feedCycle != null ||
                                         _showingSavedFeed ||
                                         (_selectedPlatform != 'all' &&
-                                            _selectedPlatform != 'twitch' &&
-                                            !_isFreshBrowseFeed)
+                                            _selectedPlatform != 'twitch')
                                     ? 'Your favorites first, then your topics'
                                     : _selectedPlatform == 'twitch'
                                         ? 'Your starred channels first, then popular live streams'
