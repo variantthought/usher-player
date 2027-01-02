@@ -265,10 +265,22 @@ class FeedEngine {
       .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ')
       .trim();
 
+  /// One key for each channel. Uploads without a creator have only a general
+  /// name: they are not one channel.
   static String channelKey(VideoItem v) {
+    final site = siteOf(v);
+    final host = site == 'peertube' ? v.instanceHost?.toLowerCase() ?? '' : '';
     final id = v.channelId?.trim() ?? '';
-    final name = v.channelName.trim().toLowerCase();
-    return '${siteOf(v)}:${id.isNotEmpty ? id : name}';
+    final name = v.channelName.trim().toLowerCase().replaceFirst('@', '');
+    final isNamed = name.isNotEmpty &&
+        !(id.isEmpty &&
+            const {'odysee', 'internet archive', 'youtube', 'peertube'}
+                .contains(name));
+    return isNamed
+        ? '$site:$host:$name'
+        : id.isNotEmpty
+            ? '$site:$host:$id'
+            : v.originalUrl;
   }
 
   _Facts _factsOf(VideoItem v) => _facts.putIfAbsent(v.originalUrl, () {
