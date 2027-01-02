@@ -215,22 +215,6 @@ class LocalRecommendationService implements FeedSource {
         .toList();
   }
 
-  /// Filters search hits to recent uploads within [window] when a timestamp is
-  /// available; items without a timestamp are preserved.
-  static List<VideoItem> filterRecentUploads(
-    List<VideoItem> items, {
-    DateTime? now,
-    Duration window = recentUploadWindow,
-  }) {
-    if (items.isEmpty) return const [];
-    final cutoff = (now ?? DateTime.now().toUtc()).subtract(window);
-    return items.where((item) {
-      final published = item.publishedAt;
-      if (published == null) return true;
-      return !published.toUtc().isBefore(cutoff);
-    }).toList();
-  }
-
   /// Selects up to [activeLimit] recent uploads for an active channel, or falls
   /// back to at most [quietLimit] (1) latest upload from the channel's own feed
   /// sorted newest-first when the channel has no recent uploads.
@@ -407,25 +391,6 @@ class LocalRecommendationService implements FeedSource {
       return 'archive';
     }
     return item.source.name;
-  }
-
-  /// Caps items per provider bucket (e.g., max 2 per enabled provider on the
-  /// cold-start initial viewport) while preserving round-robin order.
-  static List<VideoItem> capPerProviderItems(
-    List<VideoItem> items, {
-    int maxPerProvider = favoriteChannelUploadLimit,
-  }) {
-    if (items.isEmpty || maxPerProvider <= 0) return const [];
-    final providerCounts = <String, int>{};
-    final capped = <VideoItem>[];
-    for (final item in items) {
-      final providerKey = _providerBucketKey(item);
-      final count = providerCounts[providerKey] ?? 0;
-      if (count >= maxPerProvider) continue;
-      providerCounts[providerKey] = count + 1;
-      capped.add(item);
-    }
-    return capped;
   }
 
   /// Enforces a post-merge consecutive provider cap on "All" Feed results:

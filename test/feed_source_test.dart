@@ -406,7 +406,6 @@ Future<void> _on(_FakeWeb web, Future<void> Function() body) =>
     http.runWithClient(body, () => MockClient(web.handle));
 
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
 
   group('The Feed on the real requests', () {
     for (final tab in <String?>[null, ..._four]) {
