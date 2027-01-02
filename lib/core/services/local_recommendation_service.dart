@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math';
 import 'dart:ui' show PlatformDispatcher;
 import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:http/http.dart' as http;
@@ -1149,7 +1148,6 @@ class LocalRecommendationService implements FeedSource {
       futures.map((f) => _guardProvider(() => f)),
     );
 
-    final disliked = _dislikedFamilies();
     final items = <VideoItem>[];
     final seen = <String>{};
     for (final group in groups) {

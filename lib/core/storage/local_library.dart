@@ -688,7 +688,7 @@ class LocalLibrary {
     final hasName = channelName != null && channelName.trim().isNotEmpty;
     if (!hasId && !hasName) return false;
 
-    return _favoriteChannels.any(
+    return favoriteChannels.any(
       (c) => _matchesChannel(
         c,
         platform: platform,
